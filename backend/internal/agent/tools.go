@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -64,4 +65,33 @@ func (r *ToolRegistry) Definitions() []ToolDefinition {
 func (r *ToolRegistry) lookup(name string) (Tool, bool) {
 	tool, ok := r.tools[name]
 	return tool, ok
+}
+
+// ErrUnknownTool is returned by Call when no tool has the requested name.
+var ErrUnknownTool = errors.New("unknown tool")
+
+// Call runs one registered tool outside the model loop, applying the same
+// checks the loop does: the arguments must be valid JSON and the result must
+// satisfy ToolResult.Validate. It exists so other front ends (the MCP server)
+// reuse these handlers, and their user scoping and confirmation rules, instead
+// of reimplementing them. Empty arguments are treated as an empty object.
+func (r *ToolRegistry) Call(ctx context.Context, name string, arguments json.RawMessage) (ToolResult, error) {
+	tool, ok := r.lookup(name)
+	if !ok {
+		return ToolResult{}, ErrUnknownTool
+	}
+	if len(arguments) == 0 {
+		arguments = json.RawMessage(`{}`)
+	}
+	if !json.Valid(arguments) {
+		return ToolResult{}, errors.New("tool arguments must be valid JSON")
+	}
+	result, err := tool.Handler(ctx, arguments)
+	if err != nil {
+		return ToolResult{}, err
+	}
+	if err := result.Validate(); err != nil {
+		return ToolResult{}, fmt.Errorf("tool %q returned an invalid result: %w", name, err)
+	}
+	return result, nil
 }

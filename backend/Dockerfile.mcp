@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1
+
+# MCP server image. Same toolchain pin and hardening as backend/Dockerfile;
+# the only differences are the binary and a self-contained HEALTHCHECK.
+FROM golang:1.26.11-bookworm AS builder
+
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# Static binary: pgx and the MCP SDK are pure Go, so it runs on distroless.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/mcp ./cmd/mcp
+
+FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+
+WORKDIR /app
+COPY --from=builder /out/mcp /app/mcp
+
+# Supabase's pooler chain needs this CA for sslmode=verify-full; reference it
+# from DATABASE_URL with sslrootcert=/app/certs/supabase-root-2021-ca.pem.
+COPY certs/supabase-root-2021-ca.pem /app/certs/supabase-root-2021-ca.pem
+
+USER nonroot:nonroot
+
+EXPOSE 8081
+
+# Distroless has no shell or curl, so the binary probes itself. The probe reads
+# PORT, matching the server.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/app/mcp", "-healthcheck"]
+
+ENTRYPOINT ["/app/mcp"]

@@ -21,6 +21,7 @@ coverage.out
 
 # Generated local artifacts
 /backend/api
+/backend/mcp
 /backend/coverage.out
 /graphify-out/
 
