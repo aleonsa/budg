@@ -92,7 +92,9 @@ jobs:
         run: go test -race -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: go build
-        run: go build ./cmd/api
+        run: |
+          go build ./cmd/api
+          go build ./cmd/mcp
 
       - name: Install pinned govulncheck
         env:

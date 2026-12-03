@@ -21,119 +21,6 @@ import (
 	"github.com/aleonsa/budg/backend/internal/store"
 )
 
-// agentStore composes the repository methods the agent's tools depend on
-// (see internal/agent.Store). It exists only because AccountRepository,
-// CategoryRepository, and TransactionRepository each expose same-named
-// List/Create/Update/Delete methods: one struct embedding all three could not
-// satisfy an interface requiring distinctly named methods without this small
-// adapter. It carries no logic of its own.
-type agentStore struct {
-	accounts     *store.AccountRepository
-	categories   *store.CategoryRepository
-	transactions *store.TransactionRepository
-	budgets      *store.BudgetRepository
-	savingsGoals *store.SavingsGoalRepository
-	recurring    *store.RecurringTransactionRepository
-	msiPurchases *store.MSIPurchaseRepository
-	yields       *store.AccountYieldRepository
-}
-
-func (s *agentStore) ListYieldReconciliations(ctx context.Context, userID string) ([]store.YieldReconciliation, error) {
-	return s.yields.List(ctx, userID)
-}
-
-func (s *agentStore) ReconcileYield(ctx context.Context, userID, accountID string, in store.YieldReconciliationInput) (store.YieldReconciliationResult, error) {
-	return s.yields.Reconcile(ctx, userID, accountID, in)
-}
-
-func (s *agentStore) ListAccounts(ctx context.Context, userID string) ([]store.Account, error) {
-	return s.accounts.List(ctx, userID)
-}
-
-func (s *agentStore) ListCategories(ctx context.Context, userID string) ([]store.Category, error) {
-	return s.categories.List(ctx, userID)
-}
-
-func (s *agentStore) ListTransactions(ctx context.Context, userID string) ([]store.Transaction, error) {
-	return s.transactions.List(ctx, userID)
-}
-
-func (s *agentStore) ListBudgets(ctx context.Context, userID string) ([]store.Budget, error) {
-	return s.budgets.List(ctx, userID)
-}
-
-func (s *agentStore) ListSavingsGoals(ctx context.Context, userID string) ([]store.SavingsGoal, error) {
-	return s.savingsGoals.List(ctx, userID)
-}
-
-func (s *agentStore) ListRecurringTransactions(ctx context.Context, userID string) ([]store.RecurringTransaction, error) {
-	return s.recurring.List(ctx, userID)
-}
-
-func (s *agentStore) ListMSIPurchases(ctx context.Context, userID string) ([]store.MSIPurchase, error) {
-	return s.msiPurchases.List(ctx, userID)
-}
-
-func (s *agentStore) CreateTransaction(ctx context.Context, userID string, in store.TransactionInput) (store.Transaction, error) {
-	return s.transactions.Create(ctx, userID, in)
-}
-
-func (s *agentStore) UpdateTransaction(ctx context.Context, userID, id string, patch store.TransactionPatch) (store.Transaction, error) {
-	return s.transactions.Update(ctx, userID, id, patch)
-}
-
-func (s *agentStore) DeleteTransaction(ctx context.Context, userID, id string) error {
-	return s.transactions.Delete(ctx, userID, id)
-}
-
-func (s *agentStore) CreateBudget(ctx context.Context, userID string, in store.BudgetInput) (store.Budget, error) {
-	return s.budgets.Create(ctx, userID, in)
-}
-
-func (s *agentStore) UpdateBudget(ctx context.Context, userID, id string, patch store.BudgetPatch) (store.Budget, error) {
-	return s.budgets.Update(ctx, userID, id, patch)
-}
-
-func (s *agentStore) DeleteBudget(ctx context.Context, userID, id string) error {
-	return s.budgets.Delete(ctx, userID, id)
-}
-
-func (s *agentStore) CreateSavingsGoal(ctx context.Context, userID string, in store.SavingsGoalInput) (store.SavingsGoal, error) {
-	return s.savingsGoals.Create(ctx, userID, in)
-}
-
-func (s *agentStore) UpdateSavingsGoal(ctx context.Context, userID, id string, patch store.SavingsGoalPatch) (store.SavingsGoal, error) {
-	return s.savingsGoals.Update(ctx, userID, id, patch)
-}
-
-func (s *agentStore) DeleteSavingsGoal(ctx context.Context, userID, id string) error {
-	return s.savingsGoals.Delete(ctx, userID, id)
-}
-
-func (s *agentStore) CreateRecurringTransaction(ctx context.Context, userID string, in store.RecurringTransactionInput) (store.RecurringTransaction, error) {
-	return s.recurring.Create(ctx, userID, in)
-}
-
-func (s *agentStore) UpdateRecurringTransaction(ctx context.Context, userID, id string, in store.RecurringTransactionUpdateInput) (store.RecurringTransaction, error) {
-	return s.recurring.Update(ctx, userID, id, in)
-}
-
-func (s *agentStore) DeleteRecurringTransaction(ctx context.Context, userID, id string) error {
-	return s.recurring.Delete(ctx, userID, id)
-}
-
-func (s *agentStore) CreateMSIPurchase(ctx context.Context, userID string, in store.MSIPurchaseInput) (store.MSIPurchase, error) {
-	return s.msiPurchases.Create(ctx, userID, in)
-}
-
-func (s *agentStore) UpdateMSIPurchase(ctx context.Context, userID, id string, in store.MSIPurchaseInput) (store.MSIPurchase, error) {
-	return s.msiPurchases.Update(ctx, userID, id, in)
-}
-
-func (s *agentStore) DeleteMSIPurchase(ctx context.Context, userID, id string) error {
-	return s.msiPurchases.Delete(ctx, userID, id)
-}
-
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -186,16 +73,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 
 		client := openai.NewClient(option.WithAPIKey(cfg.Agent.APIKey))
 		provider := agent.NewOpenAIProvider(&client, cfg.Agent.Model)
-		combinedStore := &agentStore{
-			accounts:     store.NewAccountRepository(pool),
-			categories:   store.NewCategoryRepository(pool),
-			transactions: store.NewTransactionRepository(pool),
-			budgets:      store.NewBudgetRepository(pool),
-			savingsGoals: store.NewSavingsGoalRepository(pool),
-			recurring:    store.NewRecurringTransactionRepository(pool),
-			msiPurchases: store.NewMSIPurchaseRepository(pool),
-			yields:       store.NewAccountYieldRepository(pool),
-		}
+		combinedStore := store.NewAgentStore(pool)
 		agentService, err = agent.NewService(provider, combinedStore, confirmer, cfg.Agent)
 		if err != nil {
 			return err
