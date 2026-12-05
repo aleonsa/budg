@@ -123,8 +123,10 @@ van a stdout y su retención la define Coolify/Docker.
 
 ## Riesgos conocidos
 
-- El proceso usa el DSN de `budg_api` (BYPASSRLS, DML completo). Un compromiso
-  del servidor casero expone la base de datos. Mitigación pendiente: rol
+- El proceso usa el DSN de `budg_api` (`NOBYPASSRLS`, DML completo sobre las
+  tablas de la app; RLS sigue activo y el store fija el usuario por transacción).
+  Un compromiso del servidor casero expone igualmente los datos del usuario
+  configurado y permite conectarse a la base como `budg_api`. Mitigación pendiente: rol
   dedicado `budg_mcp` con privilegios mínimos (requiere migración y aprobación).
 - Token estático sin rotación automática ni limitación de intentos. Aceptable
   solo detrás de Tailscale.
