@@ -112,7 +112,8 @@ func TestMSIPurchaseRepositoryCreateSchedulesExactInstallments(t *testing.T) {
 		t.Fatalf("create category: %v", err)
 	}
 
-	repo := store.NewMSIPurchaseRepository(pool)
+	now := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
+	repo := store.NewMSIPurchaseRepository(pool).WithNow(func() time.Time { return now })
 	idempotencyKey := "msi-create-1"
 	createInput := store.MSIPurchaseInput{
 		AccountID:        account.ID,
@@ -130,9 +131,28 @@ func TestMSIPurchaseRepositoryCreateSchedulesExactInstallments(t *testing.T) {
 	if created.TotalAmount != 100000 || created.InstallmentAmount != 33333 || created.InstallmentCount != 3 {
 		t.Fatalf("created purchase = %+v", created)
 	}
-	if created.NextInstallmentDate == nil || *created.NextInstallmentDate != "2026-01-31" {
-		t.Fatalf("next installment date = %+v, want 2026-01-31", created.NextInstallmentDate)
+	if created.InstallmentsPaid != 0 || created.Status != "active" || created.NextInstallmentDate == nil || *created.NextInstallmentDate != "2026-01-31" {
+		t.Fatalf("created progress = %+v, want paid=0 active next=2026-01-31", created)
 	}
+
+	now = time.Date(2026, 2, 28, 12, 0, 0, 0, time.UTC)
+	midway, err := repo.List(ctx, userID)
+	if err != nil {
+		t.Fatalf("list midway: %v", err)
+	}
+	if len(midway) != 1 || midway[0].InstallmentsPaid != 2 || midway[0].Status != "active" || midway[0].NextInstallmentDate == nil || *midway[0].NextInstallmentDate != "2026-03-31" {
+		t.Fatalf("midway progress = %+v, want paid=2 active next=2026-03-31", midway)
+	}
+
+	now = time.Date(2026, 3, 31, 12, 0, 0, 0, time.UTC)
+	completed, err := repo.List(ctx, userID)
+	if err != nil {
+		t.Fatalf("list completed: %v", err)
+	}
+	if len(completed) != 1 || completed[0].InstallmentsPaid != 3 || completed[0].Status != "completed" || completed[0].NextInstallmentDate != nil {
+		t.Fatalf("completed progress = %+v, want paid=3 completed next=nil", completed)
+	}
+	now = time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
 
 	var amounts []int64
 	var dates []string

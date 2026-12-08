@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
+	// The runtime image has no zoneinfo; embed it so America/Mexico_City loads.
+	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -51,6 +54,20 @@ const msiPurchaseColumns = `id, user_id, account_id, category_id, description, m
 	total_amount, installment_amount, installment_count, installments_paid,
 	start_date::text, next_installment_date::text, status, created_at, updated_at`
 
+const msiPurchaseSelectColumns = `m.id, m.user_id, m.account_id, m.category_id, m.description, m.merchant,
+	m.total_amount, m.installment_amount, m.installment_count, m.installments_paid,
+	m.start_date::text, m.next_installment_date::text, m.status, m.created_at, m.updated_at`
+
+func normalizeMSIPurchaseDates(m *MSIPurchase) {
+	if len(m.StartDate) >= 10 {
+		m.StartDate = m.StartDate[:10]
+	}
+	if m.NextInstallmentDate != nil && len(*m.NextInstallmentDate) >= 10 {
+		truncated := (*m.NextInstallmentDate)[:10]
+		m.NextInstallmentDate = &truncated
+	}
+}
+
 func scanMSIPurchase(row pgx.Row, m *MSIPurchase) error {
 	err := row.Scan(
 		&m.ID, &m.UserID, &m.AccountID, &m.CategoryID, &m.Description, &m.Merchant,
@@ -60,35 +77,155 @@ func scanMSIPurchase(row pgx.Row, m *MSIPurchase) error {
 	if err != nil {
 		return err
 	}
-	if len(m.StartDate) >= 10 {
-		m.StartDate = m.StartDate[:10]
-	}
-	if m.NextInstallmentDate != nil && len(*m.NextInstallmentDate) >= 10 {
-		truncated := (*m.NextInstallmentDate)[:10]
-		m.NextInstallmentDate = &truncated
-	}
+	normalizeMSIPurchaseDates(m)
 	return nil
+}
+
+func scanMSIPurchaseWithProgress(row pgx.Row, m *MSIPurchase, asOf string) error {
+	var installmentDates []string
+	err := row.Scan(
+		&m.ID, &m.UserID, &m.AccountID, &m.CategoryID, &m.Description, &m.Merchant,
+		&m.TotalAmount, &m.InstallmentAmount, &m.InstallmentCount, &m.InstallmentsPaid,
+		&m.StartDate, &m.NextInstallmentDate, &m.Status, &m.CreatedAt, &m.UpdatedAt,
+		&installmentDates,
+	)
+	if err != nil {
+		return err
+	}
+	normalizeMSIPurchaseDates(m)
+	*m = DeriveMSIPurchaseProgress(*m, installmentDates, asOf)
+	return nil
+}
+
+// DeriveMSIPurchaseProgress computes installmentsPaid, nextInstallmentDate, and
+// status from generated installment transaction dates as of asOf (YYYY-MM-DD).
+// Purchases with no linked installment transactions preserve their stored values.
+func DeriveMSIPurchaseProgress(m MSIPurchase, installmentDates []string, asOf string) MSIPurchase {
+	if len(installmentDates) == 0 {
+		return m
+	}
+	paid := 0
+	var nextDate *string
+	for _, rawDate := range installmentDates {
+		d := rawDate
+		if len(d) >= 10 {
+			d = d[:10]
+		}
+		if d <= asOf {
+			paid++
+		} else if nextDate == nil || d < *nextDate {
+			candidate := d
+			nextDate = &candidate
+		}
+	}
+	if paid > m.InstallmentCount {
+		paid = m.InstallmentCount
+	}
+	m.InstallmentsPaid = paid
+	// Generated installments are managed atomically (never edited or deleted
+	// individually), so having no future installment date means the schedule is done.
+	if paid >= m.InstallmentCount || nextDate == nil {
+		m.Status = "completed"
+		m.NextInstallmentDate = nil
+	} else {
+		m.Status = "active"
+		m.NextInstallmentDate = nextDate
+	}
+	return m
+}
+
+func sortMSIPurchases(items []MSIPurchase) {
+	sort.Slice(items, func(i, j int) bool {
+		iDone := items[i].Status == "completed"
+		jDone := items[j].Status == "completed"
+		if iDone != jDone {
+			return !iDone
+		}
+		iNext := items[i].NextInstallmentDate
+		jNext := items[j].NextInstallmentDate
+		if (iNext == nil) != (jNext == nil) {
+			return iNext != nil
+		}
+		if iNext != nil && jNext != nil && *iNext != *jNext {
+			return *iNext < *jNext
+		}
+		if items[i].StartDate != items[j].StartDate {
+			return items[i].StartDate > items[j].StartDate
+		}
+		return items[i].ID < items[j].ID
+	})
 }
 
 // MSIPurchaseRepository is the concrete pgx implementation.
 type MSIPurchaseRepository struct {
 	pool *pgxpool.Pool
+	now  func() time.Time
 }
 
 // NewMSIPurchaseRepository builds an MSIPurchaseRepository bound to the pool.
 func NewMSIPurchaseRepository(pool *pgxpool.Pool) *MSIPurchaseRepository {
-	return &MSIPurchaseRepository{pool: pool}
+	return &MSIPurchaseRepository{pool: pool, now: time.Now}
 }
 
-// List returns every MSI purchase owned by the user.
+// WithNow overrides the clock used to derive MSI installment progress.
+func (r *MSIPurchaseRepository) WithNow(now func() time.Time) *MSIPurchaseRepository {
+	if now == nil {
+		now = time.Now
+	}
+	r.now = now
+	return r
+}
+
+// msiProgressLocation is the user's time zone: an installment dated today
+// counts as paid from local midnight in Mexico City, not UTC midnight.
+var msiProgressLocation = mustLoadLocation("America/Mexico_City")
+
+func mustLoadLocation(name string) *time.Location {
+	loc, err := time.LoadLocation(name)
+	if err != nil {
+		panic(fmt.Sprintf("load time zone %s: %v", name, err))
+	}
+	return loc
+}
+
+func (r *MSIPurchaseRepository) currentDate() string {
+	now := r.now
+	if now == nil {
+		now = time.Now
+	}
+	return now().In(msiProgressLocation).Format("2006-01-02")
+}
+
+func loadMSIPurchaseWithProgress(ctx context.Context, tx pgx.Tx, userID, id, asOf string, m *MSIPurchase) error {
+	return scanMSIPurchaseWithProgress(tx.QueryRow(ctx, `
+		SELECT `+msiPurchaseSelectColumns+`, COALESCE(inst.dates, ARRAY[]::text[])
+		FROM public.msi_purchases AS m
+		LEFT JOIN (
+			SELECT msi_purchase_id, ARRAY_AGG(date::text ORDER BY date ASC) AS dates
+			FROM public.transactions
+			WHERE user_id = $1 AND msi_purchase_id = $2
+			GROUP BY msi_purchase_id
+		) AS inst ON inst.msi_purchase_id = m.id
+		WHERE m.user_id = $1 AND m.id = $2
+	`, userID, id), m, asOf)
+}
+
+// List returns every MSI purchase owned by the user with installment progress
+// derived from generated installment transactions as of today.
 func (r *MSIPurchaseRepository) List(ctx context.Context, userID string) ([]MSIPurchase, error) {
+	asOf := r.currentDate()
 	out := make([]MSIPurchase, 0)
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT `+msiPurchaseColumns+`
-			FROM public.msi_purchases
-			WHERE user_id = $1
-			ORDER BY start_date DESC, id DESC
+			SELECT `+msiPurchaseSelectColumns+`, COALESCE(inst.dates, ARRAY[]::text[])
+			FROM public.msi_purchases AS m
+			LEFT JOIN (
+				SELECT msi_purchase_id, ARRAY_AGG(date::text ORDER BY date ASC) AS dates
+				FROM public.transactions
+				WHERE user_id = $1 AND msi_purchase_id IS NOT NULL
+				GROUP BY msi_purchase_id
+			) AS inst ON inst.msi_purchase_id = m.id
+			WHERE m.user_id = $1
 		`, userID)
 		if err != nil {
 			return fmt.Errorf("list msi purchases: %w", err)
@@ -97,7 +234,7 @@ func (r *MSIPurchaseRepository) List(ctx context.Context, userID string) ([]MSIP
 
 		for rows.Next() {
 			var m MSIPurchase
-			if err := scanMSIPurchase(rows, &m); err != nil {
+			if err := scanMSIPurchaseWithProgress(rows, &m, asOf); err != nil {
 				return fmt.Errorf("scan msi purchase: %w", err)
 			}
 			out = append(out, m)
@@ -107,6 +244,7 @@ func (r *MSIPurchaseRepository) List(ctx context.Context, userID string) ([]MSIP
 	if err != nil {
 		return nil, err
 	}
+	sortMSIPurchases(out)
 	return out, nil
 }
 
@@ -114,6 +252,7 @@ func (r *MSIPurchaseRepository) List(ctx context.Context, userID string) ([]MSIP
 // schedules historical-only monthly expenses. This avoids charging the card
 // again when future installments appear in reports.
 func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MSIPurchaseInput) (MSIPurchase, error) {
+	asOf := r.currentDate()
 	var m MSIPurchase
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
 		replayID, replay, err := beginIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "msi_purchase", in)
@@ -121,7 +260,7 @@ func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MS
 			return err
 		}
 		if replay {
-			err := scanMSIPurchase(tx.QueryRow(ctx, `SELECT `+msiPurchaseColumns+` FROM public.msi_purchases WHERE user_id = $1 AND id = $2`, userID, replayID), &m)
+			err := loadMSIPurchaseWithProgress(ctx, tx, userID, replayID, asOf, &m)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return newIdempotencyReplayDeletedError(replayID)
 			}
@@ -173,6 +312,9 @@ func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MS
 			return err
 		}
 		if !inserted {
+			if err := loadMSIPurchaseWithProgress(ctx, tx, userID, m.ID, asOf, &m); err != nil {
+				return err
+			}
 			return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "msi_purchase", m.ID)
 		}
 
@@ -180,6 +322,9 @@ func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MS
 			return err
 		}
 		if err := insertMSIInstallments(ctx, tx, userID, m.ID, in); err != nil {
+			return err
+		}
+		if err := loadMSIPurchaseWithProgress(ctx, tx, userID, m.ID, asOf, &m); err != nil {
 			return err
 		}
 		return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "msi_purchase", m.ID)
@@ -194,6 +339,7 @@ func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MS
 // purchase that originally affected tracked credit keeps affecting it; legacy
 // or pre-tracking purchases remain historical to avoid double charging.
 func (r *MSIPurchaseRepository) Update(ctx context.Context, userID, id string, in MSIPurchaseInput) (MSIPurchase, error) {
+	asOf := r.currentDate()
 	var m MSIPurchase
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
 		var existing MSIPurchase
@@ -277,7 +423,10 @@ func (r *MSIPurchaseRepository) Update(ctx context.Context, userID, id string, i
 				return err
 			}
 		}
-		return insertMSIInstallments(ctx, tx, userID, id, in)
+		if err := insertMSIInstallments(ctx, tx, userID, id, in); err != nil {
+			return err
+		}
+		return loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &m)
 	})
 	if err != nil {
 		return MSIPurchase{}, fmt.Errorf("update msi purchase: %w", err)

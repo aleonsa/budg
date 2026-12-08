@@ -667,3 +667,141 @@ func TestCashFlowForecastToolRejectsInvalidDaysAhead(t *testing.T) {
 		}
 	}
 }
+
+func TestListMSIPurchasesAndForecastDeriveProgressFromInstallmentTransactions(t *testing.T) {
+	data := sampleStore()
+	data.msiPurchases = []store.MSIPurchase{
+		{
+			ID: "msi-partial", AccountID: "acc-banamex", Description: "Laptop",
+			TotalAmount: 100000, InstallmentAmount: 33333, InstallmentCount: 3,
+			InstallmentsPaid: 0, StartDate: "2026-09-16",
+			NextInstallmentDate: strptr("2026-09-16"), Status: "active",
+		},
+		{
+			ID: "msi-finished", AccountID: "acc-banamex", Description: "Audífonos",
+			TotalAmount: 90000, InstallmentAmount: 30000, InstallmentCount: 3,
+			InstallmentsPaid: 0, StartDate: "2026-08-16",
+			NextInstallmentDate: strptr("2026-08-16"), Status: "active",
+		},
+	}
+	data.transactions = []store.Transaction{
+		{ID: "p1", AccountID: "acc-banamex", Type: "expense", Amount: 33333, Date: "2026-09-16", Description: "Laptop (1/3)", MSIPurchaseID: strptr("msi-partial")},
+		{ID: "p2", AccountID: "acc-banamex", Type: "expense", Amount: 33333, Date: "2026-10-16", Description: "Laptop (2/3)", MSIPurchaseID: strptr("msi-partial")},
+		{ID: "p3", AccountID: "acc-banamex", Type: "expense", Amount: 33334, Date: "2026-12-16", Description: "Laptop (3/3)", MSIPurchaseID: strptr("msi-partial")},
+		{ID: "f1", AccountID: "acc-banamex", Type: "expense", Amount: 30000, Date: "2026-08-16", Description: "Audífonos (1/3)", MSIPurchaseID: strptr("msi-finished")},
+		{ID: "f2", AccountID: "acc-banamex", Type: "expense", Amount: 30000, Date: "2026-09-16", Description: "Audífonos (2/3)", MSIPurchaseID: strptr("msi-finished")},
+		{ID: "f3", AccountID: "acc-banamex", Type: "expense", Amount: 30000, Date: "2026-10-16", Description: "Audífonos (3/3)", MSIPurchaseID: strptr("msi-finished")},
+	}
+	data.recurring = nil
+
+	registry, err := NewReadOnlyToolRegistry(data, testUser, "2026-12-08")
+	if err != nil {
+		t.Fatalf("build registry: %v", err)
+	}
+
+	result := callTool(t, registry, "list_msi_purchases", `{}`)
+	var payload struct {
+		MSIPurchases []struct {
+			ID                    string  `json:"id"`
+			InstallmentsPaid      int     `json:"installmentsPaid"`
+			InstallmentsRemaining int     `json:"installmentsRemaining"`
+			NextInstallmentDate   *string `json:"nextInstallmentDate"`
+			Status                string  `json:"status"`
+		} `json:"msiPurchases"`
+		ActiveDebtRemainingCents int64 `json:"activeDebtRemainingCents"`
+		ActiveMonthlyBurdenCents int64 `json:"activeMonthlyBurdenCents"`
+	}
+	if err := json.Unmarshal(result.Data, &payload); err != nil {
+		t.Fatalf("decode list_msi_purchases: %v", err)
+	}
+	if len(payload.MSIPurchases) != 2 {
+		t.Fatalf("count = %d, want 2", len(payload.MSIPurchases))
+	}
+	byID := map[string]struct {
+		paid      int
+		remaining int
+		next      *string
+		status    string
+	}{}
+	for _, p := range payload.MSIPurchases {
+		byID[p.ID] = struct {
+			paid      int
+			remaining int
+			next      *string
+			status    string
+		}{p.InstallmentsPaid, p.InstallmentsRemaining, p.NextInstallmentDate, p.Status}
+	}
+	if p := byID["msi-partial"]; p.paid != 2 || p.remaining != 1 || p.status != "active" || p.next == nil || *p.next != "2026-12-16" {
+		t.Fatalf("msi-partial = %+v, want paid=2 remaining=1 status=active next=2026-12-16", p)
+	}
+	if p := byID["msi-finished"]; p.paid != 3 || p.remaining != 0 || p.status != "completed" || p.next != nil {
+		t.Fatalf("msi-finished = %+v, want paid=3 remaining=0 status=completed next=nil", p)
+	}
+	if payload.ActiveMonthlyBurdenCents != 33333 {
+		t.Fatalf("activeMonthlyBurdenCents = %d, want 33333 (excludes completed)", payload.ActiveMonthlyBurdenCents)
+	}
+	if payload.ActiveDebtRemainingCents != 33334 {
+		t.Fatalf("activeDebtRemainingCents = %d, want 33334 (remaining final installment)", payload.ActiveDebtRemainingCents)
+	}
+
+	forecast := callTool(t, registry, "get_cash_flow_forecast", `{"daysAhead":30}`)
+	var forecastPayload struct {
+		TotalMSIOutflowCents int64 `json:"totalMSIOutflowCents"`
+		UpcomingPayments     []struct {
+			Date        string `json:"date"`
+			Description string `json:"description"`
+		} `json:"upcomingPayments"`
+	}
+	if err := json.Unmarshal(forecast.Data, &forecastPayload); err != nil {
+		t.Fatalf("decode forecast: %v", err)
+	}
+	if len(forecastPayload.UpcomingPayments) != 1 || forecastPayload.UpcomingPayments[0].Date != "2026-12-16" || forecastPayload.UpcomingPayments[0].Description != "Laptop (3/3)" {
+		t.Fatalf("upcomingPayments = %+v, want [2026-12-16 Laptop (3/3)]", forecastPayload.UpcomingPayments)
+	}
+}
+
+func TestSearchTransactionsToolIncludesTransfersMatchingDestinationAccount(t *testing.T) {
+	data := sampleStore()
+	data.transactions = append(data.transactions, store.Transaction{
+		ID:                "tx-transfer",
+		AccountID:         "acc-bbva",
+		Type:              "transfer",
+		Amount:            50000,
+		Date:              "2026-07-15",
+		Description:       "Pago tarjeta",
+		TransferToAccount: strptr("acc-banamex"),
+	})
+	registry := mustRegistry(t, data)
+
+	destResult := callTool(t, registry, "search_transactions", `{"accountId":"acc-banamex","type":"transfer"}`)
+	var destPayload struct {
+		Count        int   `json:"count"`
+		TotalCents   int64 `json:"totalCents"`
+		Transactions []struct {
+			ID                  string  `json:"id"`
+			AccountID           string  `json:"accountId"`
+			TransferToAccountID *string `json:"transferToAccountId"`
+		} `json:"transactions"`
+	}
+	if err := json.Unmarshal(destResult.Data, &destPayload); err != nil {
+		t.Fatalf("decode destination result: %v", err)
+	}
+	if destPayload.Count != 1 || destPayload.TotalCents != 50000 || len(destPayload.Transactions) != 1 {
+		t.Fatalf("destination transfer search = %+v, want 1 match of 50000", destPayload)
+	}
+	tx := destPayload.Transactions[0]
+	if tx.ID != "tx-transfer" || tx.AccountID != "acc-bbva" || tx.TransferToAccountID == nil || *tx.TransferToAccountID != "acc-banamex" {
+		t.Fatalf("matched transfer = %+v", tx)
+	}
+
+	sourceResult := callTool(t, registry, "search_transactions", `{"accountId":"acc-bbva","type":"transfer"}`)
+	var sourcePayload struct {
+		Count int `json:"count"`
+	}
+	if err := json.Unmarshal(sourceResult.Data, &sourcePayload); err != nil {
+		t.Fatalf("decode source result: %v", err)
+	}
+	if sourcePayload.Count != 1 {
+		t.Fatalf("source transfer search count = %d, want 1", sourcePayload.Count)
+	}
+}

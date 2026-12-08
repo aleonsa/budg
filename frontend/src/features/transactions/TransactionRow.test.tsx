@@ -79,6 +79,51 @@ describe('TransactionRow', () => {
     expect(screen.getByText('−$123.45')).toBeInTheDocument()
     expect(screen.queryByText('+$123.45')).not.toBeInTheDocument()
   })
+
+  it('shows an incoming transfer as positive when viewed from the destination account', () => {
+    const destination: Account = {
+      id: 'savings',
+      name: 'Cuenta Ahorro',
+      type: 'debit',
+      institution: 'Banco Uno',
+      last4: '9876',
+      currency: 'MXN',
+      isActive: true,
+    }
+    const transfer = transaction({
+      type: 'transfer',
+      categoryId: null,
+      merchant: undefined,
+      transferToAccountId: 'savings',
+      isReconciled: true,
+    })
+
+    const { rerender } = render(
+      <TransactionRow
+        transaction={transfer}
+        account={account}
+        transferAccount={destination}
+        perspectiveAccountId="savings"
+        showAccount
+      />,
+    )
+
+    expect(screen.getByText('+$123.45')).toBeInTheDocument()
+    expect(screen.getByText('Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
+
+    rerender(
+      <TransactionRow
+        transaction={transfer}
+        account={account}
+        transferAccount={destination}
+        perspectiveAccountId="checking"
+        showAccount
+      />,
+    )
+
+    expect(screen.getByText('−$123.45')).toBeInTheDocument()
+    expect(screen.getByText('Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
+  })
 })
 
 describe('DayGroupHeader', () => {

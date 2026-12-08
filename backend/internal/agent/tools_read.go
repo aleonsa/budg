@@ -62,7 +62,7 @@ func RegisterReadOnlyTools(registry *ToolRegistry, data ReadStore, userID, curre
 		newListBudgetsTool(data, userID, currentDate),
 		newListSavingsGoalsTool(data, userID),
 		newListRecurringTransactionsTool(data, userID),
-		newListMSIPurchasesTool(data, userID),
+		newListMSIPurchasesTool(data, userID, currentDate),
 		newCashFlowForecastTool(data, userID, currentDate),
 		newListAccountYieldsTool(data, userID, currentDate),
 	}
@@ -242,13 +242,14 @@ func newListCategoriesTool(data ReadStore, userID string) Tool {
 }
 
 type transactionView struct {
-	ID          string  `json:"id"`
-	Type        string  `json:"type"`
-	AmountCents int64   `json:"amountCents"`
-	AccountID   string  `json:"accountId"`
-	CategoryID  *string `json:"categoryId,omitempty"`
-	Date        string  `json:"date"`
-	Description string  `json:"description"`
+	ID                  string  `json:"id"`
+	Type                string  `json:"type"`
+	AmountCents         int64   `json:"amountCents"`
+	AccountID           string  `json:"accountId"`
+	TransferToAccountID *string `json:"transferToAccountId,omitempty"`
+	CategoryID          *string `json:"categoryId,omitempty"`
+	Date                string  `json:"date"`
+	Description         string  `json:"description"`
 }
 
 type searchTransactionsArgs struct {
@@ -329,13 +330,14 @@ func newSearchTransactionsTool(data ReadStore, userID, currentDate string) Tool 
 			views := make([]transactionView, 0, resultCount)
 			for _, tx := range filtered[:resultCount] {
 				views = append(views, transactionView{
-					ID:          tx.ID,
-					Type:        tx.Type,
-					AmountCents: tx.Amount,
-					AccountID:   tx.AccountID,
-					CategoryID:  tx.CategoryID,
-					Date:        tx.Date,
-					Description: tx.Description,
+					ID:                  tx.ID,
+					Type:                tx.Type,
+					AmountCents:         tx.Amount,
+					AccountID:           tx.AccountID,
+					TransferToAccountID: tx.TransferToAccount,
+					CategoryID:          tx.CategoryID,
+					Date:                tx.Date,
+					Description:         tx.Description,
 				})
 			}
 
@@ -427,7 +429,8 @@ func matchesTransactionFilter(tx store.Transaction, args searchTransactionsArgs)
 	if args.Type != "" && tx.Type != args.Type {
 		return false
 	}
-	if args.AccountID != "" && tx.AccountID != args.AccountID {
+	if args.AccountID != "" && tx.AccountID != args.AccountID &&
+		!(tx.Type == "transfer" && tx.TransferToAccount != nil && *tx.TransferToAccount == args.AccountID) {
 		return false
 	}
 	if args.CategoryID != "" {
@@ -796,7 +799,21 @@ type listMSIPurchasesArgs struct {
 	Status string `json:"status"`
 }
 
-func newListMSIPurchasesTool(data ReadStore, userID string) Tool {
+func deriveMSIPurchasesForDate(purchases []store.MSIPurchase, transactions []store.Transaction, currentDate string) []store.MSIPurchase {
+	datesByPurchase := make(map[string][]string)
+	for _, tx := range transactions {
+		if tx.MSIPurchaseID != nil {
+			datesByPurchase[*tx.MSIPurchaseID] = append(datesByPurchase[*tx.MSIPurchaseID], tx.Date)
+		}
+	}
+	derived := make([]store.MSIPurchase, len(purchases))
+	for i, p := range purchases {
+		derived[i] = store.DeriveMSIPurchaseProgress(p, datesByPurchase[p.ID], currentDate)
+	}
+	return derived
+}
+
+func newListMSIPurchasesTool(data ReadStore, userID, currentDate string) Tool {
 	return Tool{
 		Definition: ToolDefinition{
 			Name:        "list_msi_purchases",
@@ -822,6 +839,14 @@ func newListMSIPurchasesTool(data ReadStore, userID string) Tool {
 				}
 				return storeError(), nil
 			}
+			transactions, err := data.ListTransactions(ctx, userID)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ToolResult{}, ctxErr
+				}
+				return storeError(), nil
+			}
+			purchases = deriveMSIPurchasesForDate(purchases, transactions, currentDate)
 
 			views := make([]msiPurchaseView, 0, len(purchases))
 			var totalRemaining int64
@@ -835,7 +860,14 @@ func newListMSIPurchasesTool(data ReadStore, userID string) Tool {
 					remaining = 0
 				}
 				if purchase.Status == "active" {
-					totalRemaining += int64(remaining) * purchase.InstallmentAmount
+					if remaining > 0 {
+						remDebt := purchase.TotalAmount - int64(purchase.InstallmentsPaid)*purchase.InstallmentAmount
+						if remDebt > 0 && purchase.TotalAmount >= int64(purchase.InstallmentCount)*purchase.InstallmentAmount {
+							totalRemaining += remDebt
+						} else {
+							totalRemaining += int64(remaining) * purchase.InstallmentAmount
+						}
+					}
 					monthlyBurden += purchase.InstallmentAmount
 				}
 				views = append(views, msiPurchaseView{
@@ -933,6 +965,14 @@ func newCashFlowForecastTool(data ReadStore, userID, currentDate string) Tool {
 				}
 				return storeError(), nil
 			}
+			transactions, err := data.ListTransactions(ctx, userID)
+			if err != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return ToolResult{}, ctxErr
+				}
+				return storeError(), nil
+			}
+			msi = deriveMSIPurchasesForDate(msi, transactions, currentDate)
 
 			var startingLiquidBalance int64
 			for _, acc := range accounts {

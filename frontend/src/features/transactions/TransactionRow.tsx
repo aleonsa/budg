@@ -8,6 +8,8 @@ interface TransactionRowProps {
   transaction: Transaction
   category?: Category
   account?: Account
+  transferAccount?: Account
+  perspectiveAccountId?: string
   showAccount?: boolean
   onClick?: () => void
 }
@@ -17,11 +19,23 @@ export function TransactionRow({
   transaction: tx,
   category,
   account,
+  transferAccount,
+  perspectiveAccountId,
   showAccount = false,
   onClick,
 }: TransactionRowProps) {
-  const isIncome = tx.type === 'income'
+  const isIncomingTransfer =
+    tx.type === 'transfer' &&
+    perspectiveAccountId !== undefined &&
+    tx.transferToAccountId === perspectiveAccountId
+  const isInflow = tx.type === 'income' || isIncomingTransfer
   const isMSI = !!tx.msiPurchaseId
+  const accountLabel =
+    showAccount && account
+      ? tx.type === 'transfer' && transferAccount
+        ? `${account.name} → ${transferAccount.name}`
+        : account.name
+      : null
 
   return (
     <button
@@ -40,12 +54,12 @@ export function TransactionRow({
           )}
         </div>
         <div className="flex items-center gap-1.5">
-          {showAccount && account && (
-            <span className="truncate text-[11px] text-muted-foreground">{account.name}</span>
+          {accountLabel && (
+            <span className="truncate text-[11px] text-muted-foreground">{accountLabel}</span>
           )}
           {tx.merchant && (
             <span className="truncate text-[11px] text-muted-foreground">
-              {showAccount && account ? '· ' : ''}
+              {accountLabel ? '· ' : ''}
               {tx.merchant}
             </span>
           )}
@@ -53,7 +67,7 @@ export function TransactionRow({
       </div>
 
       <div className="shrink-0 text-right">
-        <Amount value={isIncome ? tx.amount : -tx.amount} signed size="sm" />
+        <Amount value={isInflow ? tx.amount : -tx.amount} signed size="sm" />
         {!tx.isReconciled && <p className="text-[10px] text-muted-foreground">pendiente</p>}
       </div>
     </button>

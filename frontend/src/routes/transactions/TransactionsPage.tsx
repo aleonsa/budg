@@ -458,7 +458,7 @@ function TransactionsList({
   onSelect: (tx: Transaction) => void
   onAdd: () => void
 }) {
-  const { filtered } = useFilteredTransactions(transactions, accounts, categories)
+  const { filtered, filters } = useFilteredTransactions(transactions, accounts, categories)
 
   if (filtered.length === 0) {
     return (
@@ -501,6 +501,10 @@ function TransactionsList({
                     transaction={tx}
                     category={tx.categoryId ? categoryMap.get(tx.categoryId) : undefined}
                     account={accountMap.get(tx.accountId)}
+                    transferAccount={
+                      tx.transferToAccountId ? accountMap.get(tx.transferToAccountId) : undefined
+                    }
+                    perspectiveAccountId={filters.accountId ?? undefined}
                     showAccount
                     onClick={() => onSelect(tx)}
                   />
