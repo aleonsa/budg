@@ -585,4 +585,32 @@ describe('TransactionsPage', () => {
     expect(mocks.deleteReset).toHaveBeenCalledTimes(3)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
+
+  it('shows incoming transfers as positive when filtering by destination account without skewing totals', async () => {
+    loadedQueries([
+      ...transactions,
+      {
+        id: 'transfer-1',
+        accountId: 'checking',
+        type: 'transfer',
+        amount: 40000,
+        categoryId: null,
+        date: '2026-07-05',
+        description: 'Ahorro mensual',
+        transferToAccountId: 'savings',
+        isReconciled: true,
+        createdAt: '2026-07-05',
+      },
+    ])
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.selectOptions(screen.getByLabelText('Filtrar por cuenta'), 'savings')
+
+    expect(screen.getByText('1 movimiento')).toBeInTheDocument()
+    expect(screen.getByText('Ahorro mensual')).toBeInTheDocument()
+    expect(screen.getByText('Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
+    expect(screen.getByText('+$400.00')).toBeInTheDocument()
+    expect(screen.getByText('−$0.00')).toBeInTheDocument()
+  })
 })

@@ -641,6 +641,7 @@ export default function CreditCardDetailPage() {
                     transaction.categoryId ? categoryMap.get(transaction.categoryId) : undefined
                   }
                   account={account}
+                  perspectiveAccountId={account.id}
                 />
               ))
             )}

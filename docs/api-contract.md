@@ -259,7 +259,7 @@ Supported query parameters:
 | --- | --- | --- |
 | `from` | `YYYY-MM-DD` | Include transactions on or after this date |
 | `to` | `YYYY-MM-DD` | Include transactions on or before this date |
-| `account_id` | UUID | Filter by source account |
+| `account_id` | UUID | Filter by account (source or transfer destination) |
 | `category_id` | UUID | Filter by category |
 | `type` | enum | `expense`, `income`, or `transfer` |
 | `limit` | integer | Page size; default `50`, minimum `1`, maximum `100` |
@@ -322,7 +322,11 @@ currency, so aggregate totals never combine unlike monetary units.
 ### `GET /v1/msi-purchases`
 
 Returns `MSIPurchase[]`, sorted with active purchases first, then by
-`nextInstallmentDate ASC NULLS LAST`, then `id ASC`.
+`nextInstallmentDate ASC NULLS LAST`, then `startDate DESC`, then `id ASC`.
+Progress fields (`installmentsPaid`, `nextInstallmentDate`, `status`) are
+derived on read from generated installment transaction dates (`date <= today`
+in `America/Mexico_City`, so an installment counts as paid from local
+midnight).
 
 ### `POST /v1/msi-purchases`
 
@@ -336,9 +340,11 @@ The credit card must have balance tracking enabled. Clients send a stable
 
 ### `PUT /v1/msi-purchases/:id`
 
-Replaces editable purchase fields and regenerates the installment schedule. A
-tracked principal charge is reversed and reapplied atomically for the updated
-account and amount. Purchases created before tracking remain historical.
+Replaces editable purchase fields and regenerates the full installment
+schedule, including past-dated installments (matching the agent
+`update_msi_purchase` tool). A tracked principal charge is reversed and
+reapplied atomically for the updated account and amount. Purchases created
+before tracking remain historical.
 
 ### `DELETE /v1/msi-purchases/:id`
 

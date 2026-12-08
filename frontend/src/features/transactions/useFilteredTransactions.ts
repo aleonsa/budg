@@ -32,8 +32,14 @@ export function useFilteredTransactions(
       // Type filter
       if (filters.type !== 'all' && tx.type !== filters.type) return false
 
-      // Account filter
-      if (filters.accountId && tx.accountId !== filters.accountId) return false
+      // Account filter (transfers belong to both source and destination accounts)
+      if (
+        filters.accountId &&
+        tx.accountId !== filters.accountId &&
+        !(tx.type === 'transfer' && tx.transferToAccountId === filters.accountId)
+      ) {
+        return false
+      }
 
       // Category filter
       if (filters.categoryId && tx.categoryId !== filters.categoryId) return false

@@ -195,6 +195,9 @@ describe('CreditCardDetailPage', () => {
     )
     expect(screen.getByText('Saldo automático pendiente')).toBeInTheDocument()
     expect(screen.queryByText('Compra futura')).not.toBeInTheDocument()
+    expect(
+      within(screen.getByText('Disposición de efectivo').closest('button')!).getByText('−$50.00'),
+    ).toBeInTheDocument()
   })
 
   it('warns prominently when the last cut passed without confirmation', async () => {
@@ -242,6 +245,7 @@ describe('CreditCardDetailPage', () => {
       screen.getByText('Compras del ciclo -$25.00 + saldo anterior $300.00'),
     ).toBeInTheDocument()
     expect(screen.getByText('Abono a tarjeta')).toBeInTheDocument()
+    expect(screen.getByText('+$200.00')).toBeInTheDocument()
   })
 
   it('flags overdue statements with a red banner and payment action', async () => {

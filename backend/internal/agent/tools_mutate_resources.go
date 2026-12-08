@@ -940,7 +940,7 @@ func newUpdateMSIPurchaseTool(data Store, confirmer *Confirmer, userID string) T
 	const toolName = "update_msi_purchase"
 	return Tool{
 		Definition: ToolDefinition{
-			Name: toolName, Description: "Reemplaza todos los campos de una compra MSI sin mensualidades pagadas. Usa list_msi_purchases para conservar campos no mencionados. Requiere confirmación explícita.",
+			Name: toolName, Description: "Reemplaza todos los campos de una compra MSI y regenera su calendario de mensualidades. Usa list_msi_purchases para conservar campos no mencionados. Requiere confirmación explícita.",
 			InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["msiPurchaseId","accountId","categoryId","description","merchant","totalAmountCents","installmentCount","startDate"],"properties":{"msiPurchaseId":{"type":"string"},` + msiInputSchemaProperties + `}}`),
 		},
 		Handler: func(ctx context.Context, raw json.RawMessage) (ToolResult, error) {
@@ -962,9 +962,6 @@ func newUpdateMSIPurchaseTool(data Store, confirmer *Confirmer, userID string) T
 			existing, ok := findMSIPurchaseByID(items, args.MSIPurchaseID)
 			if !ok {
 				return errorResult("La compra MSI indicada no existe.", false), nil
-			}
-			if existing.InstallmentsPaid > 0 {
-				return errorResult("No se puede reemplazar una compra MSI que ya tiene mensualidades pagadas.", false), nil
 			}
 			balanceOrScheduleChanged := args.AccountID != existing.AccountID ||
 				args.TotalAmountCents != existing.TotalAmount ||

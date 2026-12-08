@@ -26,7 +26,7 @@ func TestPlanningMutationToolsProposeThenExecute(t *testing.T) {
 		{name: "update recurring", toolName: "update_recurring_transaction", arguments: `{"recurringId":"rec-netflix","accountId":"acc-banamex","categoryId":"cat-food","description":"Streaming","merchant":"Netflix","amountCents":24900,"frequency":"monthly","startDate":"2026-01-05","isActive":false}`, calls: func(s *fakeWriteStore) int { return s.recurringUpdateCalls }},
 		{name: "delete recurring", toolName: "delete_recurring_transaction", arguments: `{"recurringId":"rec-netflix"}`, calls: func(s *fakeWriteStore) int { return s.recurringDeleteCalls }},
 		{name: "create msi", toolName: "create_msi_purchase", arguments: `{"accountId":"acc-banamex","categoryId":"cat-food","description":"Monitor","merchant":"Tienda","totalAmountCents":1200000,"installmentCount":12,"startDate":"2026-09-01"}`, calls: func(s *fakeWriteStore) int { return s.msiCreateCalls }},
-		{name: "update msi", toolName: "update_msi_purchase", arguments: `{"msiPurchaseId":"msi-phone","accountId":"acc-banamex","categoryId":"cat-food","description":"Laptop Pro","merchant":"Tienda","totalAmountCents":3000000,"installmentCount":12,"startDate":"2026-08-01"}`, calls: func(s *fakeWriteStore) int { return s.msiUpdateCalls }, setup: func(s *fakeWriteStore) { s.msiPurchases[0].InstallmentsPaid = 0 }},
+		{name: "update msi", toolName: "update_msi_purchase", arguments: `{"msiPurchaseId":"msi-phone","accountId":"acc-banamex","categoryId":"cat-food","description":"Laptop Pro","merchant":"Tienda","totalAmountCents":3000000,"installmentCount":12,"startDate":"2026-08-01"}`, calls: func(s *fakeWriteStore) int { return s.msiUpdateCalls }},
 		{name: "delete msi", toolName: "delete_msi_purchase", arguments: `{"msiPurchaseId":"msi-phone"}`, calls: func(s *fakeWriteStore) int { return s.msiDeleteCalls }},
 	}
 
@@ -182,21 +182,31 @@ func TestPlanningUpdateAndDeleteRejectUnownedResources(t *testing.T) {
 	}
 }
 
-func TestUpdateMSIPurchaseRejectsPaidScheduleBeforeProposal(t *testing.T) {
+func TestUpdateMSIPurchaseAllowsPurchaseWithElapsedInstallments(t *testing.T) {
 	data := sampleWriteStore()
+	// msi-phone has InstallmentsPaid=6 (derived from past installment dates) and startDate 2026-02-01.
 	registry := mustMutationRegistry(t, data, testConfirmer(t))
 	tool, _ := registry.lookup("update_msi_purchase")
 	arguments := json.RawMessage(`{"msiPurchaseId":"msi-phone","accountId":"acc-banamex","categoryId":"cat-food","description":"Celular nuevo","merchant":null,"totalAmountCents":18000000,"installmentCount":12,"startDate":"2026-02-01"}`)
 
-	result, err := tool.Handler(context.Background(), arguments)
+	proposed, err := tool.Handler(context.Background(), arguments)
 	if err != nil {
-		t.Fatalf("handler: %v", err)
+		t.Fatalf("propose: %v", err)
 	}
-	if result.Status != ToolStatusError {
-		t.Fatalf("status = %q, want error", result.Status)
+	if proposed.Status != ToolStatusSuccess {
+		t.Fatalf("propose status = %q, want success (%s)", proposed.Status, proposed.Summary)
 	}
-	if data.msiUpdateCalls != 0 {
-		t.Fatal("UpdateMSIPurchase called for a schedule with paid installments")
+	token := decodeProposal(t, proposed).ConfirmationToken
+
+	confirmed, err := tool.Handler(WithConfirmationToken(context.Background(), token), arguments)
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	if confirmed.Status != ToolStatusSuccess {
+		t.Fatalf("confirm status = %q, want success (%s)", confirmed.Status, confirmed.Summary)
+	}
+	if data.msiUpdateCalls != 1 {
+		t.Fatalf("msiUpdateCalls = %d, want 1", data.msiUpdateCalls)
 	}
 }
 

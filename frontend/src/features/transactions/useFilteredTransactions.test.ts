@@ -201,4 +201,37 @@ describe('useFilteredTransactions', () => {
 
     expect(result.current.filtered.map((tx) => tx.id)).toEqual(['coffee'])
   })
+
+  it('includes transfers when filtering by either source or destination account', () => {
+    setFilters({ accountId: 'savings' })
+    const { result, rerender } = renderHook(() => useFilteredTransactions(transactions))
+
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual(['transfer'])
+
+    act(() => result.current.filters.setAccount('checking'))
+    rerender()
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual(['groceries', 'salary', 'transfer'])
+
+    act(() => {
+      result.current.filters.setAccount('savings')
+      result.current.filters.setType('transfer')
+    })
+    rerender()
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual(['transfer'])
+
+    act(() => result.current.filters.setType('expense'))
+    rerender()
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual([])
+  })
+
+  it('excludes transfers when combining account and category filters', () => {
+    setFilters({ accountId: 'checking', categoryId: 'food' })
+    const { result, rerender } = renderHook(() => useFilteredTransactions(transactions))
+
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual(['groceries'])
+
+    act(() => result.current.filters.setAccount('savings'))
+    rerender()
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual([])
+  })
 })
