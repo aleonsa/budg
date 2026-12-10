@@ -122,7 +122,10 @@ func (r *SavingsGoalRepository) Create(ctx context.Context, userID string, in Sa
 		), &g); err != nil {
 			return err
 		}
-		return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "savings_goal", g.ID)
+		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "savings_goal", g.ID); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntitySavingsGoal, g.ID, nil, g)
 	})
 	if err != nil {
 		return SavingsGoal{}, fmt.Errorf("create savings goal: %w", err)
@@ -137,7 +140,16 @@ func (r *SavingsGoalRepository) Update(ctx context.Context, userID, id string, p
 
 	var g SavingsGoal
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		var existing SavingsGoal
+		if err := scanSavingsGoal(tx.QueryRow(ctx, `
+			SELECT `+savingsGoalColumns+`
+			FROM public.savings_goals
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, id), &existing); err != nil {
+			return err
+		}
+		if err := scanSavingsGoal(tx.QueryRow(ctx, `
 			UPDATE public.savings_goals SET
 				name           = COALESCE($3, name),
 				target_amount  = COALESCE($4, target_amount),
@@ -157,10 +169,10 @@ func (r *SavingsGoalRepository) Update(ctx context.Context, userID, id string, p
 			datePresent, dateVal,
 			accPresent, accVal,
 			patch.SortOrder,
-		).Scan(
-			&g.ID, &g.UserID, &g.Name, &g.TargetAmount, &g.CurrentAmount,
-			&g.TargetDate, &g.AccountID, &g.IsCompleted, &g.SortOrder, &g.CreatedAt, &g.UpdatedAt,
-		)
+		), &g); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntitySavingsGoal, g.ID, existing, g)
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -210,23 +222,26 @@ func (r *SavingsGoalRepository) Contribute(ctx context.Context, userID, id strin
 
 // Delete removes a savings goal owned by userID.
 func (r *SavingsGoalRepository) Delete(ctx context.Context, userID, id string) error {
-	var rowsAffected int64
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+		var deleted SavingsGoal
+		if err := scanSavingsGoal(tx.QueryRow(ctx, `
 			DELETE FROM public.savings_goals
 			WHERE user_id = $1 AND id = $2
-		`, userID, id)
-		if err != nil {
+			RETURNING `+savingsGoalColumns,
+			userID, id,
+		), &deleted); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
 			return err
 		}
-		rowsAffected = tag.RowsAffected()
-		return nil
+		return recordChangeLog(ctx, tx, userID, ChangeEntitySavingsGoal, deleted.ID, deleted, nil)
 	})
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
 		return fmt.Errorf("delete savings goal: %w", err)
-	}
-	if rowsAffected == 0 {
-		return ErrNotFound
 	}
 	return nil
 }

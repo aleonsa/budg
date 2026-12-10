@@ -74,6 +74,7 @@ Montos en **centavos enteros**; fechas `YYYY-MM-DD`. Cada resultado es el
 | `list_msi_purchases` | Compras a meses sin intereses, cuotas y deuda restante |
 | `get_cash_flow_forecast` | Proyección de liquidez a 30/60/90 días |
 | `list_account_yields` | Cuentas de ahorro con tasa configurada y rendimiento estimado |
+| `list_recent_changes` | Últimos cambios registrados en la bitácora del agente (`mcp` y `app_agent`), con resumen legible y estado de reversión |
 
 No hay herramientas de préstamos (`/v1/loans`) ni de estados de cuenta PDF: el
 agente actual no las tiene. Agregarlas es trabajo posterior, en `internal/agent`.
@@ -85,7 +86,14 @@ agente actual no las tiene. Agregarlas es trabajo posterior, en `internal/agent`
 `update_savings_goal`, `delete_savings_goal`, `create_recurring_transaction`,
 `update_recurring_transaction`, `delete_recurring_transaction`,
 `create_msi_purchase`, `update_msi_purchase`, `delete_msi_purchase`,
-`reconcile_account_yield`. Las `delete_*` llevan `destructiveHint: true`.
+`reconcile_account_yield`, `undo_change`. Las `delete_*` llevan
+`destructiveHint: true`.
+
+Cada escritura ejecutada por el agente o por MCP se registra en
+`public.agent_change_log` dentro de la misma transacción SQL (`source` es `mcp`
+o `app_agent`). `undo_change` revierte cambios de los últimos 30 días siempre
+que el recurso conserve exactamente el estado `after` registrado y el cambio no
+haya sido deshecho antes; la reversión también queda registrada con `undo_of`.
 
 Con `MCP_ENABLE_WRITES` en `false` (o ausente) estas herramientas **no se
 registran**: no aparecen en `tools/list` y llamarlas devuelve error de

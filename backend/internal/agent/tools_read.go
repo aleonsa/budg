@@ -23,6 +23,8 @@ type ReadStore interface {
 	ListRecurringTransactions(ctx context.Context, userID string) ([]store.RecurringTransaction, error)
 	ListMSIPurchases(ctx context.Context, userID string) ([]store.MSIPurchase, error)
 	ListYieldReconciliations(ctx context.Context, userID string) ([]store.YieldReconciliation, error)
+	ListChangeLogs(ctx context.Context, userID string, limit int) ([]store.AgentChangeLog, error)
+	GetChangeLog(ctx context.Context, userID, id string) (store.AgentChangeLog, error)
 }
 
 // NewReadOnlyToolRegistry builds the registry of read tools bound to a single
@@ -65,6 +67,7 @@ func RegisterReadOnlyTools(registry *ToolRegistry, data ReadStore, userID, curre
 		newListMSIPurchasesTool(data, userID, currentDate),
 		newCashFlowForecastTool(data, userID, currentDate),
 		newListAccountYieldsTool(data, userID, currentDate),
+		newListRecentChangesTool(data, userID),
 	}
 	for _, tool := range tools {
 		if err := registry.Register(tool); err != nil {

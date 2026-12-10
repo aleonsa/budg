@@ -172,11 +172,18 @@ func (r *TransactionRepository) Create(ctx context.Context, userID string, in Tr
 		if err != nil {
 			return err
 		}
-		transaction, _, err = createTransactionWithLockedAccounts(ctx, tx, userID, in, accounts)
+		var inserted bool
+		transaction, inserted, err = createTransactionWithLockedAccounts(ctx, tx, userID, in, accounts)
 		if err != nil {
 			return err
 		}
-		return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "transaction", transaction.ID)
+		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "transaction", transaction.ID); err != nil {
+			return err
+		}
+		if inserted {
+			return recordChangeLog(ctx, tx, userID, ChangeEntityTransaction, transaction.ID, nil, transaction)
+		}
+		return nil
 	})
 	if err != nil {
 		return Transaction{}, fmt.Errorf("create transaction: %w", err)
@@ -305,10 +312,12 @@ func (r *TransactionRepository) Update(ctx context.Context, userID, id string, p
 		if err := scanTransaction(row, &updated); err != nil {
 			return err
 		}
-		if !balanceShapePatched {
-			return nil
+		if balanceShapePatched {
+			if err := applyTransactionEffects(ctx, tx, userID, updated, accounts); err != nil {
+				return err
+			}
 		}
-		return applyTransactionEffects(ctx, tx, userID, updated, accounts)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityTransaction, updated.ID, existing, updated)
 	})
 	if err != nil {
 		return Transaction{}, fmt.Errorf("update transaction: %w", err)
@@ -421,45 +430,10 @@ func (r *TransactionRepository) Delete(ctx context.Context, userID, id string) e
 			}
 			return err
 		}
-		if existing.MSIPurchaseID != nil {
-			return ErrMSIInstallmentManaged
-		}
-		if managed, err := transactionHasLoanPayment(ctx, tx, userID, id); err != nil {
-			return err
-		} else if managed {
-			return ErrLoanPaymentManaged
-		}
-		managed, managedErr := transactionHasSavingsAllocation(ctx, tx, userID, id)
-		if managedErr != nil {
-			return managedErr
-		}
-		if managed {
-			return ErrSavingsTransactionManaged
-		}
-		yieldManaged, yieldErr := transactionHasYieldReconciliation(ctx, tx, userID, id)
-		if yieldErr != nil {
-			return yieldErr
-		}
-		if yieldManaged {
-			return ErrYieldTransactionManaged
-		}
-		entries, err := loadTransactionBalanceEntries(ctx, tx, userID, id)
-		if err != nil {
+		if err := deleteTransactionTx(ctx, tx, userID, existing); err != nil {
 			return err
 		}
-		accountIDs := transactionAccountIDs(existing)
-		for _, entry := range entries {
-			accountIDs = append(accountIDs, entry.accountID)
-		}
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
-		if err != nil {
-			return err
-		}
-		if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `DELETE FROM public.transactions WHERE user_id = $1 AND id = $2`, userID, id)
-		return err
+		return recordChangeLog(ctx, tx, userID, ChangeEntityTransaction, existing.ID, existing, nil)
 	})
 	if err != nil {
 		return fmt.Errorf("delete transaction: %w", err)

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/aleonsa/budg/backend/internal/config"
+	"github.com/aleonsa/budg/backend/internal/store"
 )
 
 // Service builds and runs per-request agents. It captures shared dependencies
@@ -74,5 +75,6 @@ func (s *Service) Chat(
 	if err != nil {
 		return Result{}, err
 	}
-	return runner.RunStreaming(WithConfirmationToken(ctx, confirmationToken), conversation, emit)
+	runCtx := store.WithChangeSource(WithConfirmationToken(ctx, confirmationToken), store.ChangeSourceAppAgent)
+	return runner.RunStreaming(runCtx, conversation, emit)
 }
