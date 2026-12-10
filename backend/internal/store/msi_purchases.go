@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"time"
-	// The runtime image has no zoneinfo; embed it so America/Mexico_City loads.
-	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -176,24 +174,9 @@ func (r *MSIPurchaseRepository) WithNow(now func() time.Time) *MSIPurchaseReposi
 	return r
 }
 
-// msiProgressLocation is the user's time zone: an installment dated today
-// counts as paid from local midnight in Mexico City, not UTC midnight.
-var msiProgressLocation = mustLoadLocation("America/Mexico_City")
-
-func mustLoadLocation(name string) *time.Location {
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		panic(fmt.Sprintf("load time zone %s: %v", name, err))
-	}
-	return loc
-}
-
 func (r *MSIPurchaseRepository) currentDate() string {
-	now := r.now
-	if now == nil {
-		now = time.Now
-	}
-	return now().In(msiProgressLocation).Format("2006-01-02")
+	_, date := currentLocalDate(r.now)
+	return date
 }
 
 func loadMSIPurchaseWithProgress(ctx context.Context, tx pgx.Tx, userID, id, asOf string, m *MSIPurchase) error {
