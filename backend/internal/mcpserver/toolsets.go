@@ -31,9 +31,6 @@ var validToolsets = map[string]struct{}{
 }
 
 // toolToolset classifies every known MCP tool into its functional group.
-// cards, loans, and admin are valid empty groups until their agent tools exist;
-// list_recent_changes and undo_change are pre-mapped to core so they land in
-// the default toolset automatically once registered in internal/agent.
 var toolToolset = map[string]string{
 	// core: primary reads, transactions, and change-log undo.
 	"list_accounts":          ToolsetCore,
@@ -67,21 +64,17 @@ var toolToolset = map[string]string{
 	"list_account_yields":          ToolsetPlanning,
 	"reconcile_account_yield":      ToolsetPlanning,
 
-	// cards (prepared; no tools registered in internal/agent yet):
-	// list_credit_card_statements, pay_credit_card.
+	// cards: credit card statements and payments.
 	"list_credit_card_statements": ToolsetCards,
 	"pay_credit_card":             ToolsetCards,
 
-	// loans (prepared; no tools registered in internal/agent yet):
-	// list_loans, get_loan, pay_loan_installment, add_loan_extra_payment.
+	// loans: loan listing, detail, installments, and extra principal payments.
 	"list_loans":             ToolsetLoans,
 	"get_loan":               ToolsetLoans,
 	"pay_loan_installment":   ToolsetLoans,
 	"add_loan_extra_payment": ToolsetLoans,
 
-	// admin (prepared; no tools registered in internal/agent yet):
-	// create_account, update_account, reconcile_account_balance,
-	// create_category, update_category.
+	// admin: account and category lifecycle and balance reconciliation.
 	"create_account":            ToolsetAdmin,
 	"update_account":            ToolsetAdmin,
 	"reconcile_account_balance": ToolsetAdmin,
@@ -121,6 +114,17 @@ var toolDescriptions = map[string]string{
 	"delete_msi_purchase":          `Elimina una compra MSI por su ID. Ejemplo: {"msiPurchaseId": "<uuid>"}`,
 	"list_account_yields":          `Lista cuentas de ahorro con tasa anual y rendimiento estimado. Ejemplo: {}`,
 	"reconcile_account_yield":      `Concilia el saldo real de una cuenta de ahorro y registra rendimientos. Ejemplo: {"accountId": "Nómina", "expectedBudgBalance": "10000.00", "currentBalance": "10120.50"}`,
+	"list_credit_card_statements":  `Lista los estados de cuenta confirmados de una tarjeta de crédito. Ejemplo: {"accountId": "Banamex Oro"}`,
+	"pay_credit_card":              `Registra el pago de una tarjeta de crédito desde una cuenta de débito (omite amount o creditCardStatementId para pagar el restante del estado pendiente más antiguo). Ejemplo: {"fromAccountId": "Nómina", "creditCardAccountId": "4915", "amount": "3500.00", "date": "2026-12-03"}`,
+	"list_loans":                   `Lista préstamos con capital inicial, saldo restante, mensualidad y estado. Ejemplo: {"includePaidOff": false}`,
+	"get_loan":                     `Obtiene el detalle de un préstamo y su calendario de pagos. Ejemplo: {"loanId": "<uuid>"}`,
+	"pay_loan_installment":         `Registra el pago de la siguiente mensualidad pendiente de un préstamo. Ejemplo: {"loanId": "<uuid>", "date": "2026-12-03", "categoryId": "Créditos"}`,
+	"add_loan_extra_payment":       `Registra una aportación adicional a capital en un préstamo activo. Ejemplo: {"loanId": "<uuid>", "amount": "5000.00", "date": "2026-12-03", "categoryId": "Créditos"}`,
+	"create_account":               `Crea una cuenta de débito o tarjeta de crédito con seguimiento de saldo. Ejemplo: {"name": "Nu Débito", "type": "debit", "institution": "Nu", "last4": "1234", "currency": "MXN", "balance": "1000.00"}`,
+	"update_account":               `Actualiza campos de una cuenta (isActive false desactiva; omite o envía null para no cambiar). Ejemplo: {"accountId": "Banamex Oro", "creditLimit": "50000.00"}`,
+	"reconcile_account_balance":    `Concilia el saldo real de una cuenta (débito: saldo actual; crédito: crédito disponible). Ejemplo: {"accountId": "Nómina", "currentAmount": "12500.50"}`,
+	"create_category":              `Crea una categoría de gasto o ingreso. Ejemplo: {"name": "Cafeterías", "kind": "expense", "parentId": "Comida"}`,
+	"update_category":              `Actualiza campos de una categoría existente (omite o envía null para no cambiar). Ejemplo: {"categoryId": "Comida", "name": "Comida y Restaurantes"}`,
 }
 
 // parseToolsets parses a comma-separated MCP_TOOLSETS env value. An empty value

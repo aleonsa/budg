@@ -432,8 +432,30 @@ func TestFullReplacementUpdateSchemas(t *testing.T) {
 		})
 	}
 
-	// Partial update_transaction and create_transaction still keep nullable fields optional.
-	for _, name := range []string{"create_transaction", "update_transaction"} {
+	// Partial PATCH updates (update_transaction, update_account, update_category)
+	// and creates keep nullable fields optional (omitting means unchanged/default).
+	patchTools := map[string]struct {
+		wantRequired []string
+		wantOptional []string
+	}{
+		"create_transaction": {
+			wantRequired: []string{"type", "amount", "accountId", "date", "description"},
+			wantOptional: []string{"categoryId", "merchant", "transferToAccountId"},
+		},
+		"update_transaction": {
+			wantRequired: []string{"transactionId"},
+			wantOptional: []string{"amount", "categoryId", "date", "description", "merchant"},
+		},
+		"update_account": {
+			wantRequired: []string{"accountId"},
+			wantOptional: []string{"name", "institution", "last4", "currency", "isActive", "creditLimit", "statementCutDay", "paymentDueDay", "annualYieldBps"},
+		},
+		"update_category": {
+			wantRequired: []string{"categoryId"},
+			wantOptional: []string{"name", "color", "icon", "parentId", "order"},
+		},
+	}
+	for name, tc := range patchTools {
 		spec, tool, err := buildMCPTool(defs[name], true)
 		if err != nil {
 			t.Fatal(err)
@@ -443,10 +465,150 @@ func TestFullReplacementUpdateSchemas(t *testing.T) {
 		}
 		schema := tool.InputSchema.(map[string]any)
 		req, _ := schema["required"].([]string)
-		for _, opt := range []string{"categoryId", "merchant"} {
+		for _, field := range tc.wantRequired {
+			if !slices.Contains(req, field) {
+				t.Errorf("%s required = %v, missing %q", name, req, field)
+			}
+		}
+		for _, opt := range tc.wantOptional {
 			if slices.Contains(req, opt) {
 				t.Errorf("%s should keep nullable %q out of required: %v", name, opt, req)
 			}
 		}
+	}
+}
+
+func TestFinanceToolsFieldTranslationSpecs(t *testing.T) {
+	confirmer, err := agent.NewConfirmer([]byte("0123456789abcdef0123456789abcdef"), 5*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &adapter{opts: Options{
+		Store:        &fakeStore{},
+		Confirmer:    confirmer,
+		UserID:       testUserID,
+		EnableWrites: true,
+		Location:     time.UTC,
+		Now:          func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) },
+	}}
+	reads, writes, err := a.registries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs := make(map[string]struct {
+		def      agent.ToolDefinition
+		mutating bool
+	})
+	for _, d := range reads.Definitions() {
+		defs[d.Name] = struct {
+			def      agent.ToolDefinition
+			mutating bool
+		}{d, false}
+	}
+	for _, d := range writes.Definitions() {
+		defs[d.Name] = struct {
+			def      agent.ToolDefinition
+			mutating bool
+		}{d, true}
+	}
+
+	cases := map[string]struct {
+		wantAmounts  map[string]string // mcpName -> agentName
+		wantAccounts []string
+		wantCategory []string
+		wantPlainIDs []string // must NOT be resolved as account or category refs
+	}{
+		"list_credit_card_statements": {
+			wantAccounts: []string{"accountId"},
+		},
+		"pay_credit_card": {
+			wantAmounts:  map[string]string{"amount": "amountCents"},
+			wantAccounts: []string{"fromAccountId", "creditCardAccountId"},
+			wantPlainIDs: []string{"creditCardStatementId"},
+		},
+		"get_loan": {
+			wantPlainIDs: []string{"loanId"},
+		},
+		"pay_loan_installment": {
+			wantAmounts: map[string]string{
+				"paidTotal":     "paidTotalCents",
+				"paidPrincipal": "paidPrincipalCents",
+				"paidInterest":  "paidInterestCents",
+			},
+			wantCategory: []string{"categoryId"},
+			wantPlainIDs: []string{"loanId", "paymentId"},
+		},
+		"add_loan_extra_payment": {
+			wantAmounts:  map[string]string{"amount": "amountCents"},
+			wantCategory: []string{"categoryId"},
+			wantPlainIDs: []string{"loanId"},
+		},
+		"create_account": {
+			wantAmounts: map[string]string{
+				"balance":         "balanceCents",
+				"creditLimit":     "creditLimitCents",
+				"availableCredit": "availableCreditCents",
+			},
+		},
+		"update_account": {
+			wantAmounts:  map[string]string{"creditLimit": "creditLimitCents"},
+			wantAccounts: []string{"accountId"},
+		},
+		"reconcile_account_balance": {
+			wantAmounts:  map[string]string{"currentAmount": "currentAmountCents"},
+			wantAccounts: []string{"accountId"},
+		},
+		"create_category": {
+			wantCategory: []string{"parentId"},
+		},
+		"update_category": {
+			wantCategory: []string{"categoryId", "parentId"},
+		},
+		"undo_change": {
+			wantPlainIDs: []string{"changeId"},
+		},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			entry, ok := defs[name]
+			if !ok {
+				t.Fatalf("tool %q not registered in agent", name)
+			}
+			spec, _, err := buildMCPTool(entry.def, entry.mutating)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(spec.amountFields) != len(tc.wantAmounts) {
+				t.Fatalf("amountFields = %+v, want %+v", spec.amountFields, tc.wantAmounts)
+			}
+			for mcpField, agentField := range tc.wantAmounts {
+				got, ok := spec.amountFields[mcpField]
+				if !ok || got.agentField != agentField {
+					t.Errorf("amountField[%q] = %+v (ok=%v), want agentField=%q", mcpField, got, ok, agentField)
+				}
+			}
+			for _, field := range tc.wantAccounts {
+				if _, ok := spec.accountFields[field]; !ok {
+					t.Errorf("expected %q to be an account ref field", field)
+				}
+			}
+			for _, field := range tc.wantCategory {
+				if _, ok := spec.categoryFields[field]; !ok {
+					t.Errorf("expected %q to be a category ref field", field)
+				}
+			}
+			for _, field := range tc.wantPlainIDs {
+				if _, ok := spec.knownFields[field]; !ok {
+					t.Errorf("expected %q in knownFields", field)
+				}
+				if _, ok := spec.accountFields[field]; ok {
+					t.Errorf("%q must NOT be resolved as an account ref", field)
+				}
+				if _, ok := spec.categoryFields[field]; ok {
+					t.Errorf("%q must NOT be resolved as a category ref", field)
+				}
+			}
+		})
 	}
 }

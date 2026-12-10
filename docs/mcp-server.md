@@ -67,9 +67,12 @@ esquemas internos de `internal/agent` (el agente interno no cambia):
   resultados se añade el monto legible (`"$250.50"`) junto a los campos `*Cents`
   existentes sin romper el JSON previo.
 - **Referencias por nombre:** los campos de cuenta (`accountId`,
-  `transferToAccountId`) aceptan UUID, nombre o últimos 4 dígitos (`last4`,
-  ignorando caracteres no dígito como `"*4915"` o `"x4915"`); los de categoría
-  (`categoryId`) aceptan UUID o nombre. La búsqueda ignora acentos, mayúsculas y
+  `transferToAccountId`, `fromAccountId`, `creditCardAccountId`) aceptan UUID,
+  nombre o últimos 4 dígitos (`last4`, ignorando caracteres no dígito como
+  `"*4915"` o `"x4915"`); los de categoría (`categoryId`, y `parentId` en
+  `create_category`/`update_category`) aceptan UUID o nombre. Los demás IDs
+  (`creditCardStatementId`, `loanId`, `paymentId`, `changeId`) se pasan como
+  UUID sin resolución por nombre. La búsqueda ignora acentos, mayúsculas y
   espacios repetidos. Si varias cuentas coinciden de forma exacta y solo una está
   activa, se prefiere la activa; si sigue siendo ambigua o no existe, el
   adaptador devuelve error con las candidatas y `nextActions` concretas.
@@ -78,11 +81,13 @@ esquemas internos de `internal/agent` (el agente interno no cambia):
   `{ status, summary, data, retryable, nextActions }`. `isError` es `true`
   cuando `status` es `error`, y los errores incluyen siempre `nextActions`.
 - **Descripciones y `update_*`:** el adaptador expone descripciones cortas en
-  español con un ejemplo de argumentos por herramienta. En los `update_*` de
-  reemplazo total (`update_budget`, `update_savings_goal`,
-  `update_recurring_transaction`, `update_msi_purchase`), todos los campos
-  (incluidos los nulables) permanecen en `required`: hay que consultar `list_*`
-  primero y pasar `null` solo para dejar el campo vacío.
+  español con un ejemplo de argumentos por herramienta. `update_transaction`,
+  `update_account` y `update_category` son actualizaciones parciales (PATCH:
+  omitir o enviar `null` no cambia el campo). En los `update_*` de reemplazo
+  total (`update_budget`, `update_savings_goal`, `update_recurring_transaction`,
+  `update_msi_purchase`), todos los campos (incluidos los nulables) permanecen
+  en `required`: hay que consultar `list_*` primero y pasar `null` solo para
+  dejar el campo vacío.
 
 ### Conjuntos de herramientas (`MCP_TOOLSETS`)
 
@@ -94,11 +99,11 @@ los grupos activos no se registran.
 
 | Grupo | Herramientas | Estado actual |
 | --- | --- | --- |
-| `core` | `list_accounts`, `list_categories`, `search_transactions`, `get_financial_summary`, `get_cash_flow_forecast`, `create_transaction`, `update_transaction`, `delete_transaction`, `list_recent_changes`, `undo_change` | Activo (`list_recent_changes` y `undo_change` pre-mapeadas; se exponen en cuanto existan en `internal/agent`) |
+| `core` | `list_accounts`, `list_categories`, `search_transactions`, `get_financial_summary`, `get_cash_flow_forecast`, `create_transaction`, `update_transaction`, `delete_transaction`, `list_recent_changes`, `undo_change` | Activo |
 | `planning` | Presupuestos, metas de ahorro, recurrentes, MSI y rendimientos (`list_*`, `create_*`, `update_*`, `delete_*`, `reconcile_account_yield`) | Activo |
-| `cards` | `list_credit_card_statements`, `pay_credit_card` | Preparado (grupo vacío válido hasta existir en `internal/agent`) |
-| `loans` | `list_loans`, `get_loan`, `pay_loan_installment`, `add_loan_extra_payment` | Preparado (grupo vacío válido hasta existir en `internal/agent`) |
-| `admin` | `create_account`, `update_account`, `reconcile_account_balance`, `create_category`, `update_category` | Preparado (grupo vacío válido hasta existir en `internal/agent`) |
+| `cards` | `list_credit_card_statements`, `pay_credit_card` | Activo |
+| `loans` | `list_loans`, `get_loan`, `pay_loan_installment`, `add_loan_extra_payment` | Activo |
+| `admin` | `create_account`, `update_account`, `reconcile_account_balance`, `create_category`, `update_category` | Activo |
 
 ### Lectura (siempre disponibles dentro de su grupo, `readOnlyHint: true`)
 

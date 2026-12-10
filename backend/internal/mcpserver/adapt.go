@@ -40,10 +40,18 @@ type toolSpec struct {
 }
 
 // isFullReplacementUpdate reports whether a tool performs PUT-style full
-// replacement where null clears a field (every update_* except
-// update_transaction, which is a partial patch where null means "unchanged").
+// replacement where null clears a field (every update_* except the PATCH-style
+// updates where null means "unchanged").
 func isFullReplacementUpdate(name string) bool {
-	return strings.HasPrefix(name, "update_") && name != "update_transaction"
+	if !strings.HasPrefix(name, "update_") {
+		return false
+	}
+	switch name {
+	case "update_transaction", "update_account", "update_category":
+		return false
+	default:
+		return true
+	}
 }
 
 func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool, error) {
@@ -107,9 +115,9 @@ func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool,
 		if isAccountRefField(origName) {
 			spec.accountFields[origName] = nullable
 			cloned["description"] = accountFieldDescription(origName, nullable, fullReplace)
-		} else if isCategoryRefField(origName) {
+		} else if isCategoryRefField(def.Name, origName) {
 			spec.categoryFields[origName] = nullable
-			cloned["description"] = categoryFieldDescription(nullable, fullReplace)
+			cloned["description"] = categoryFieldDescription(origName, nullable, fullReplace)
 		} else if nullable && fullReplace {
 			existing, _ := cloned["description"].(string)
 			if strings.TrimSpace(existing) == "" {
@@ -186,8 +194,11 @@ func isAccountRefField(name string) bool {
 	return name == "accountId" || strings.HasSuffix(name, "AccountId")
 }
 
-func isCategoryRefField(name string) bool {
-	return name == "categoryId" || strings.HasSuffix(name, "CategoryId")
+func isCategoryRefField(toolName, name string) bool {
+	if name == "categoryId" || strings.HasSuffix(name, "CategoryId") {
+		return true
+	}
+	return name == "parentId" && (toolName == "create_category" || toolName == "update_category")
 }
 
 func schemaAllowsNull(t any) bool {
@@ -267,8 +278,13 @@ func buildAmountPropertySchema(minCents *int64, nullable, fullReplace bool) map[
 
 func accountFieldDescription(name string, nullable, fullReplace bool) string {
 	base := `Cuenta por UUID, nombre o últimos 4 dígitos (ej. "Banamex Oro" o "4915").`
-	if name == "transferToAccountId" {
+	switch name {
+	case "transferToAccountId":
 		return base + " Requerido solo si type es transfer; usa null en otro caso."
+	case "fromAccountId":
+		base = `Cuenta de débito origen por UUID, nombre o últimos 4 dígitos (ej. "Nómina" o "1234").`
+	case "creditCardAccountId":
+		base = `Tarjeta de crédito destino por UUID, nombre o últimos 4 dígitos (ej. "Banamex Oro" o "4915").`
 	}
 	if nullable {
 		if fullReplace {
@@ -279,8 +295,11 @@ func accountFieldDescription(name string, nullable, fullReplace bool) string {
 	return base
 }
 
-func categoryFieldDescription(nullable, fullReplace bool) string {
+func categoryFieldDescription(name string, nullable, fullReplace bool) string {
 	base := `Categoría por UUID o nombre (ej. "Comida").`
+	if name == "parentId" {
+		base = `Categoría padre del mismo tipo por UUID o nombre (ej. "Comida").`
+	}
 	if nullable {
 		if fullReplace {
 			return base + " Usa null para dejarlo vacío."
@@ -1009,6 +1028,8 @@ func centsDisplayKey(key string) (string, bool) {
 func defaultNextActions(toolName, summary string) []string {
 	norm := normalizeRef(summary)
 	switch {
+	case strings.Contains(norm, "estado de cuenta"):
+		return []string{"usa list_credit_card_statements para consultar los estados de cuenta disponibles"}
 	case strings.Contains(norm, "cuenta"):
 		return []string{"usa list_accounts para verificar las cuentas disponibles"}
 	case strings.Contains(norm, "categoria"):
@@ -1023,6 +1044,10 @@ func defaultNextActions(toolName, summary string) []string {
 		return []string{"usa list_recurring_transactions para consultar los IDs de gastos recurrentes"}
 	case strings.Contains(norm, "msi"):
 		return []string{"usa list_msi_purchases para consultar los IDs de compras MSI"}
+	case strings.Contains(norm, "prestamo") || strings.Contains(norm, "mensualidad"):
+		return []string{"usa list_loans o get_loan para consultar los IDs de préstamos y mensualidades"}
+	case strings.Contains(norm, "bitacora") || toolName == "undo_change":
+		return []string{"usa list_recent_changes para consultar los cambios recientes"}
 	case strings.Contains(norm, "rendimiento") || strings.Contains(norm, "saldo de budg"):
 		return []string{"usa list_account_yields para consultar el saldo actual y vuelve a proponer"}
 	}

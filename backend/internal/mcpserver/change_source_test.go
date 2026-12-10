@@ -68,7 +68,7 @@ func TestMCPHandlerSetsMCPChangeSourceAndExposesChangeLogTools(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = session.Close() })
 
-	args := createTransactionArgs(5000)
+	args := createTransactionArgs("50.00")
 	token := proposalToken(t, session, args)
 	args[confirmationTokenField] = token
 
