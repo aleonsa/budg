@@ -102,7 +102,7 @@ func TestYieldReconciliationLifecycle(t *testing.T) {
 		t.Fatalf("restore tiers: %v", err)
 	}
 
-	today := time.Now().UTC().Format(time.DateOnly)
+	today := localNow().Format(time.DateOnly)
 	goalA, err := goals.Create(ctx, userID, store.SavingsGoalInput{Name: "Viaje", TargetAmount: 1_000_000})
 	if err != nil {
 		t.Fatalf("create goal A: %v", err)
@@ -167,13 +167,13 @@ func TestYieldReconciliationLifecycle(t *testing.T) {
 	}); !errors.Is(err, store.ErrInvalidTransactionShape) {
 		t.Fatalf("yield on negative difference err = %v, want ErrInvalidTransactionShape", err)
 	}
-	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	yesterday := localNow().AddDate(0, 0, -1).Format(time.DateOnly)
 	if _, err := yields.Reconcile(ctx, userID, account.ID, store.YieldReconciliationInput{
 		CurrentBalanceCents: 101_600, YieldCents: 100, Date: yesterday,
 	}); !errors.Is(err, store.ErrYieldDateBeforeMovements) {
 		t.Fatalf("backdated reconcile err = %v, want ErrYieldDateBeforeMovements", err)
 	}
-	future := time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly)
+	future := localNow().AddDate(0, 0, 3).Format(time.DateOnly)
 	if _, err := yields.Reconcile(ctx, userID, account.ID, store.YieldReconciliationInput{
 		CurrentBalanceCents: 101_600, YieldCents: 100, Date: future,
 	}); !errors.Is(err, store.ErrInvalidTransactionShape) {
@@ -260,7 +260,7 @@ func TestYieldUndoRefusesWhenFundsWereAllocatedOrReleased(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create account: %v", err)
 	}
-	today := time.Now().UTC().Format(time.DateOnly)
+	today := localNow().Format(time.DateOnly)
 	goal, err := goals.Create(ctx, userID, store.SavingsGoalInput{Name: "Meta guard", TargetAmount: 1_000_000})
 	if err != nil {
 		t.Fatalf("create goal: %v", err)
