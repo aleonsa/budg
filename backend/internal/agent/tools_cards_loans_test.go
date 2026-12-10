@@ -138,9 +138,12 @@ func TestPayCreditCardToolDefaultsAndConfirmFlow(t *testing.T) {
 	// Retry with same token after statement became paid returns existing tx without creating another.
 	key := *data.createInput.IdempotencyKey
 	stmtID := "stmt-oldest-overdue"
+	destID := "acc-banamex"
 	data.transactions = append(data.transactions, store.Transaction{
 		ID: "new-tx-id", Type: "transfer", Amount: 160_000, AccountID: "acc-bbva",
-		CreditCardStatementID: &stmtID, IdempotencyKey: &key,
+		TransferToAccount: &destID, CreditCardStatementID: &stmtID,
+		Date: data.createInput.Date, Description: data.createInput.Description,
+		IdempotencyKey: &key,
 	})
 	data.creditCardStatements["acc-banamex"] = nil
 	retryRes, err := tool.Handler(confirmedCtx, json.RawMessage(args))
@@ -353,4 +356,346 @@ func TestPayLoanInstallmentAndExtraPaymentTools(t *testing.T) {
 	if res := callTool(t, registry, "add_loan_extra_payment", `{"loanId":"loan-1","amountCents":6000000,"date":null,"categoryId":null}`); res.Status != ToolStatusError {
 		t.Fatalf("excess extra status=%s, want error", res.Status)
 	}
+}
+
+func TestPayCreditCardStateChangeRejectsOldConfirmationToken(t *testing.T) {
+	confirmer, err := NewConfirmer([]byte("0123456789abcdef0123456789abcdef"), 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewConfirmer: %v", err)
+	}
+	defaultArgs := `{"fromAccountId":"acc-bbva","creditCardAccountId":"acc-banamex","creditCardStatementId":null,"amountCents":null,"date":null,"description":null}`
+
+	t.Run("oldest statement paid elsewhere while newer statement remains", func(t *testing.T) {
+		data := sampleWriteStore()
+		data.accounts[0].BalanceTrackingEnabled = true
+		data.creditCardStatements = map[string][]store.CreditCardStatement{
+			"acc-banamex": {
+				{ID: "stmt-nov", AccountID: "acc-banamex", CycleEndDate: "2026-07-15", PaymentDueDate: "2026-08-05", StatementBalanceCents: 200_000, PaidAmountCents: 0, Status: "overdue"},
+				{ID: "stmt-dec", AccountID: "acc-banamex", CycleEndDate: "2026-08-15", PaymentDueDate: "2026-09-05", StatementBalanceCents: 300_000, PaidAmountCents: 0, Status: "pending"},
+			},
+		}
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_credit_card", defaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		if err := json.Unmarshal(propRes.Data, &prop); err != nil || prop.ConfirmationToken == "" {
+			t.Fatalf("expected proposal token, got %s (%v)", string(propRes.Data), err)
+		}
+
+		// User pays Nov from the web app before confirming.
+		data.creditCardStatements["acc-banamex"][0].PaidAmountCents = 200_000
+		data.creditCardStatements["acc-banamex"][0].Status = "paid"
+
+		tool, _ := registry.lookup("pay_credit_card")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(defaultArgs))
+		if err != nil {
+			t.Fatalf("handler err: %v", err)
+		}
+		if data.createCalls != 0 {
+			t.Fatalf("expected 0 transfers when statement changed, got %d", data.createCalls)
+		}
+		var reprop struct {
+			RequiresConfirmation bool   `json:"requiresConfirmation"`
+			ConfirmationToken    string `json:"confirmationToken"`
+			Proposal             struct {
+				CreditCardStatementID string `json:"creditCardStatementId"`
+				AmountCents           int64  `json:"amountCents"`
+			} `json:"proposal"`
+		}
+		if err := json.Unmarshal(res.Data, &reprop); err != nil {
+			t.Fatalf("unmarshal reproposal: %v", err)
+		}
+		if !reprop.RequiresConfirmation || reprop.Proposal.CreditCardStatementID != "stmt-dec" || reprop.Proposal.AmountCents != 300_000 || reprop.ConfirmationToken == prop.ConfirmationToken {
+			t.Fatalf("expected fresh reproposal for stmt-dec, got %+v", reprop)
+		}
+	})
+
+	t.Run("only unpaid statement paid elsewhere returns error without transfer", func(t *testing.T) {
+		data := sampleWriteStore()
+		data.accounts[0].BalanceTrackingEnabled = true
+		data.creditCardStatements = map[string][]store.CreditCardStatement{
+			"acc-banamex": {
+				{ID: "stmt-nov", AccountID: "acc-banamex", CycleEndDate: "2026-07-15", PaymentDueDate: "2026-08-05", StatementBalanceCents: 200_000, PaidAmountCents: 0, Status: "overdue"},
+			},
+		}
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_credit_card", defaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		if err := json.Unmarshal(propRes.Data, &prop); err != nil || prop.ConfirmationToken == "" {
+			t.Fatalf("expected proposal token")
+		}
+
+		// Paid via web app -> no unpaid statements left.
+		data.creditCardStatements["acc-banamex"][0].PaidAmountCents = 200_000
+		data.creditCardStatements["acc-banamex"][0].Status = "paid"
+
+		tool, _ := registry.lookup("pay_credit_card")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(defaultArgs))
+		if err != nil {
+			t.Fatalf("handler err: %v", err)
+		}
+		if res.Status != ToolStatusError || data.createCalls != 0 {
+			t.Fatalf("status=%s calls=%d, want error with 0 transfers", res.Status, data.createCalls)
+		}
+	})
+
+	t.Run("partial payment elsewhere changes remaining and invalidates token", func(t *testing.T) {
+		data := sampleWriteStore()
+		data.accounts[0].BalanceTrackingEnabled = true
+		data.creditCardStatements = map[string][]store.CreditCardStatement{
+			"acc-banamex": {
+				{ID: "stmt-nov", AccountID: "acc-banamex", CycleEndDate: "2026-07-15", PaymentDueDate: "2026-08-05", StatementBalanceCents: 200_000, PaidAmountCents: 0, Status: "overdue"},
+			},
+		}
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_credit_card", defaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		data.creditCardStatements["acc-banamex"][0].PaidAmountCents = 80_000
+		data.creditCardStatements["acc-banamex"][0].Status = "partial"
+
+		tool, _ := registry.lookup("pay_credit_card")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(defaultArgs))
+		if err != nil || data.createCalls != 0 {
+			t.Fatalf("expected 0 transfers on remaining change, err=%v calls=%d", err, data.createCalls)
+		}
+		var reprop struct {
+			RequiresConfirmation bool `json:"requiresConfirmation"`
+			Proposal             struct {
+				AmountCents int64 `json:"amountCents"`
+			} `json:"proposal"`
+		}
+		_ = json.Unmarshal(res.Data, &reprop)
+		if !reprop.RequiresConfirmation || reprop.Proposal.AmountCents != 120_000 {
+			t.Fatalf("expected reproposal for 120000, got %+v", reprop)
+		}
+	})
+
+	t.Run("default date crossing midnight invalidates token and future date adds note", func(t *testing.T) {
+		data := sampleWriteStore()
+		data.accounts[0].BalanceTrackingEnabled = true
+		data.creditCardStatements = map[string][]store.CreditCardStatement{
+			"acc-banamex": {
+				{ID: "stmt-nov", AccountID: "acc-banamex", CycleEndDate: "2026-07-15", PaymentDueDate: "2026-08-05", StatementBalanceCents: 200_000, PaidAmountCents: 0, Status: "overdue"},
+			},
+		}
+		toolDay1 := newPayCreditCardTool(data, confirmer, testUser, "2026-08-14")
+		propRes, err := toolDay1.Handler(context.Background(), json.RawMessage(defaultArgs))
+		if err != nil {
+			t.Fatalf("propose day 1: %v", err)
+		}
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		// Midnight passes: tool constructed with next CDMX date.
+		toolDay2 := newPayCreditCardTool(data, confirmer, testUser, "2026-08-15")
+		res, err := toolDay2.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(defaultArgs))
+		if err != nil || data.createCalls != 0 {
+			t.Fatalf("expected 0 transfers across midnight, err=%v calls=%d", err, data.createCalls)
+		}
+		var reprop struct {
+			RequiresConfirmation bool `json:"requiresConfirmation"`
+			Proposal             struct {
+				Date string `json:"date"`
+			} `json:"proposal"`
+		}
+		_ = json.Unmarshal(res.Data, &reprop)
+		if !reprop.RequiresConfirmation || reprop.Proposal.Date != "2026-08-15" {
+			t.Fatalf("expected reproposal for 2026-08-15, got %+v", reprop)
+		}
+
+		// Future date proposal includes explicit futurePaymentNote.
+		futureArgs := `{"fromAccountId":"acc-bbva","creditCardAccountId":"acc-banamex","creditCardStatementId":null,"amountCents":null,"date":"2026-08-20","description":null}`
+		futureRes, err := toolDay1.Handler(context.Background(), json.RawMessage(futureArgs))
+		if err != nil || futureRes.Status != ToolStatusSuccess {
+			t.Fatalf("future propose failed: err=%v status=%s", err, futureRes.Status)
+		}
+		var futureProp struct {
+			Proposal struct {
+				FuturePaymentNote string `json:"futurePaymentNote"`
+			} `json:"proposal"`
+		}
+		_ = json.Unmarshal(futureRes.Data, &futureProp)
+		if futureProp.Proposal.FuturePaymentNote == "" {
+			t.Fatalf("expected futurePaymentNote in proposal for future date, got %s", string(futureRes.Data))
+		}
+	})
+}
+
+func TestLoanToolsStateChangeValidationAndRetry(t *testing.T) {
+	confirmer, err := NewConfirmer([]byte("0123456789abcdef0123456789abcdef"), 5*time.Minute)
+	if err != nil {
+		t.Fatalf("NewConfirmer: %v", err)
+	}
+	payDefaultArgs := `{"loanId":"loan-1","paymentId":null,"date":null,"paidTotalCents":null,"paidPrincipalCents":null,"paidInterestCents":null,"categoryId":null}`
+
+	newLoanStore := func() *fakeWriteStore {
+		data := sampleWriteStore()
+		data.loans = []store.Loan{{
+			ID: "loan-1", AccountID: "acc-bbva", Description: "Auto", PrincipalCents: 10_000_000,
+			RemainingCents: 5_000_000, AnnualRateBps: 1200, TermMonths: 24, MonthlyPaymentCents: 470_000,
+			StartDate: "2026-01-15", DayOfMonth: 15, Status: "active",
+		}}
+		data.loanPayments = map[string][]store.LoanPayment{
+			"loan-1": {
+				{ID: "lp-1", LoanID: "loan-1", Sequence: 1, DueDate: "2026-08-15", PrincipalCents: 420_000, InterestCents: 50_000, TotalCents: 470_000, Status: "pending"},
+				{ID: "lp-2", LoanID: "loan-1", Sequence: 2, DueDate: "2026-09-15", PrincipalCents: 425_000, InterestCents: 45_000, TotalCents: 470_000, Status: "pending"},
+			},
+		}
+		return data
+	}
+
+	t.Run("installment paid elsewhere while next remains invalidates token", func(t *testing.T) {
+		data := newLoanStore()
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_loan_installment", payDefaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		// Installment #1 paid from the web app -> #2 is now nextPending.
+		data.loanPayments["loan-1"][0].Status = "paid"
+
+		tool, _ := registry.lookup("pay_loan_installment")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(payDefaultArgs))
+		if err != nil || data.loanPayCalls != 0 {
+			t.Fatalf("expected 0 loan payments when next installment shifted, err=%v calls=%d", err, data.loanPayCalls)
+		}
+		var reprop struct {
+			RequiresConfirmation bool `json:"requiresConfirmation"`
+			Proposal             struct {
+				PaymentID string `json:"paymentId"`
+			} `json:"proposal"`
+		}
+		_ = json.Unmarshal(res.Data, &reprop)
+		if !reprop.RequiresConfirmation || reprop.Proposal.PaymentID != "lp-2" {
+			t.Fatalf("expected reproposal for lp-2, got %+v", reprop)
+		}
+	})
+
+	t.Run("only pending installment paid elsewhere returns error without payment", func(t *testing.T) {
+		data := newLoanStore()
+		data.loanPayments["loan-1"] = data.loanPayments["loan-1"][:1]
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_loan_installment", payDefaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		data.loanPayments["loan-1"][0].Status = "paid"
+
+		tool, _ := registry.lookup("pay_loan_installment")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(payDefaultArgs))
+		if err != nil {
+			t.Fatalf("handler err: %v", err)
+		}
+		if res.Status != ToolStatusError || data.loanPayCalls != 0 {
+			t.Fatalf("status=%s calls=%d, want error with 0 loan payments", res.Status, data.loanPayCalls)
+		}
+	})
+
+	t.Run("confirmed pay_loan_installment rejects remaining below principal", func(t *testing.T) {
+		data := newLoanStore()
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_loan_installment", payDefaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		// Remaining balance dropped below scheduled principal before confirm.
+		data.loans[0].RemainingCents = 100_000
+
+		tool, _ := registry.lookup("pay_loan_installment")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(payDefaultArgs))
+		if err != nil {
+			t.Fatalf("handler err: %v", err)
+		}
+		if res.Status != ToolStatusError || data.loanPayCalls != 0 {
+			t.Fatalf("status=%s calls=%d, want error with 0 store calls", res.Status, data.loanPayCalls)
+		}
+	})
+
+	t.Run("idempotent retry of executed pay_loan_installment returns recorded payment", func(t *testing.T) {
+		data := newLoanStore()
+		registry := mustMutationRegistry(t, data, confirmer)
+		propRes := callTool(t, registry, "pay_loan_installment", payDefaultArgs)
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		// Simulate that attempt 1 already committed and recorded agent_change_log.
+		key := stableIdempotencyKey(prop.ConfirmationToken)
+		paidAt := "2026-08-14"
+		paidTotal := int64(470_000)
+		paidPrin := int64(420_000)
+		paidInt := int64(50_000)
+		afterJSON, _ := json.Marshal(store.LoanPayment{
+			ID: "lp-1", LoanID: "loan-1", Sequence: 1, DueDate: "2026-08-15",
+			PrincipalCents: 420_000, InterestCents: 50_000, TotalCents: 470_000,
+			PaidPrincipalCents: &paidPrin, PaidInterestCents: &paidInt, PaidTotalCents: &paidTotal,
+			Status: "paid", PaidAt: &paidAt,
+		})
+		data.changeLogs = []store.AgentChangeLog{{
+			ID: "log-1", Tool: "pay_loan_installment", EntityType: store.ChangeEntityLoanPayment,
+			EntityID: "lp-1", After: afterJSON, IdempotencyKey: &key,
+		}}
+		data.loanPayments["loan-1"][0].Status = "paid"
+
+		tool, _ := registry.lookup("pay_loan_installment")
+		res, err := tool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(payDefaultArgs))
+		if err != nil || res.Status != ToolStatusSuccess || data.loanPayCalls != 0 {
+			t.Fatalf("retry failed: err=%v status=%s calls=%d", err, res.Status, data.loanPayCalls)
+		}
+	})
+
+	t.Run("add_loan_extra_payment midnight drift and confirmed validation", func(t *testing.T) {
+		data := newLoanStore()
+		extraArgs := `{"loanId":"loan-1","amountCents":1000000,"date":null,"categoryId":null}`
+		toolDay1 := newAddLoanExtraPaymentTool(data, confirmer, testUser, "2026-08-14")
+		propRes, err := toolDay1.Handler(context.Background(), json.RawMessage(extraArgs))
+		if err != nil || propRes.Status != ToolStatusSuccess {
+			t.Fatalf("extra propose day1: err=%v status=%s", err, propRes.Status)
+		}
+		var prop struct {
+			ConfirmationToken string `json:"confirmationToken"`
+		}
+		_ = json.Unmarshal(propRes.Data, &prop)
+
+		// Crossing midnight invalidates token and re-proposes with new date.
+		toolDay2 := newAddLoanExtraPaymentTool(data, confirmer, testUser, "2026-08-15")
+		res, err := toolDay2.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(extraArgs))
+		if err != nil || data.loanExtraCalls != 0 {
+			t.Fatalf("expected 0 extra payments across midnight: err=%v calls=%d", err, data.loanExtraCalls)
+		}
+		var reprop struct {
+			RequiresConfirmation bool `json:"requiresConfirmation"`
+			Proposal             struct {
+				Date string `json:"date"`
+			} `json:"proposal"`
+		}
+		_ = json.Unmarshal(res.Data, &reprop)
+		if !reprop.RequiresConfirmation || reprop.Proposal.Date != "2026-08-15" {
+			t.Fatalf("expected reproposal for 2026-08-15, got %+v", reprop)
+		}
+
+		// Loan becoming paid_off before confirm fails validation without hitting store.
+		data.loans[0].Status = "paid_off"
+		data.loans[0].RemainingCents = 0
+		paidOffRes, err := toolDay1.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(extraArgs))
+		if err != nil || paidOffRes.Status != ToolStatusError || data.loanExtraCalls != 0 {
+			t.Fatalf("paid_off confirm: err=%v status=%s calls=%d, want error with 0 calls", err, paidOffRes.Status, data.loanExtraCalls)
+		}
+	})
 }

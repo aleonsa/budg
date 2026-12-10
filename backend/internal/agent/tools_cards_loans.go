@@ -36,7 +36,8 @@ func newListCreditCardStatementsTool(data ReadStore, userID string) Tool {
 		Definition: ToolDefinition{
 			Name: "list_credit_card_statements",
 			Description: "Lista los estados de cuenta confirmados de una tarjeta de crédito: fechas de corte y vencimiento, " +
-				"saldo del estado, pago mínimo, monto pagado, monto restante y estado (pending, partial, paid, overdue).",
+				"saldo del estado, pago mínimo, monto pagado, monto restante y estado (pending, partial, paid, overdue). " +
+				"paidAmountCents solo contabiliza pagos con fecha menor o igual a hoy (no incluye pagos con fecha futura).",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"additionalProperties": false,
@@ -138,6 +139,15 @@ func findStatementByID(statements []store.CreditCardStatement, id string) (store
 	return store.CreditCardStatement{}, false
 }
 
+type resolvedPayCreditCardPayload struct {
+	FromAccountID         string `json:"fromAccountId"`
+	CreditCardAccountID   string `json:"creditCardAccountId"`
+	CreditCardStatementID string `json:"creditCardStatementId"`
+	AmountCents           int64  `json:"amountCents"`
+	Date                  string `json:"date"`
+	Description           string `json:"description"`
+}
+
 func newPayCreditCardTool(data Store, confirmer *Confirmer, userID, currentDate string) Tool {
 	const toolName = "pay_credit_card"
 	return Tool{
@@ -145,6 +155,7 @@ func newPayCreditCardTool(data Store, confirmer *Confirmer, userID, currentDate 
 			Name: toolName,
 			Description: "Registra el pago de una tarjeta de crédito como transferencia desde una cuenta de débito ligada a un estado de cuenta. " +
 				"Si creditCardStatementId es null, selecciona el estado pendiente o vencido más antiguo; si amountCents es null, paga el saldo restante de ese estado. " +
+				"Nota: paidAmountCents del estado solo contabiliza pagos con fecha <= hoy (pagos con fecha futura no reducen el restante hasta esa fecha). " +
 				"Requiere confirmación explícita.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
@@ -210,17 +221,36 @@ func newPayCreditCardTool(data Store, confirmer *Confirmer, userID, currentDate 
 				return errorResult("Las cuentas deben usar la misma moneda.", false), nil
 			}
 
-			// Handle confirmed retries even if the defaulted statement became
-			// paid on the first execution (so oldestUnpaidStatement would now
-			// point elsewhere or find nothing).
-			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
+			// Pre-lookup for idempotent retries BEFORE resolving defaults so a
+			// retry of an already-executed confirmation still succeeds after
+			// the paid statement is no longer unpaid or after midnight.
+			if token := ConfirmationTokenFromContext(ctx); token != "" {
 				key := stableIdempotencyKey(token)
 				txs, err := data.ListTransactions(ctx, userID)
 				if err != nil {
 					return resourceLookupError(ctx, err)
 				}
 				for _, tx := range txs {
-					if tx.IdempotencyKey != nil && *tx.IdempotencyKey == key {
+					if tx.IdempotencyKey == nil || *tx.IdempotencyKey != key ||
+						tx.AccountID != fromAccount.ID || tx.TransferToAccount == nil ||
+						*tx.TransferToAccount != cardAccount.ID || tx.CreditCardStatementID == nil {
+						continue
+					}
+					if (args.CreditCardStatementID != nil && *args.CreditCardStatementID != *tx.CreditCardStatementID) ||
+						(args.AmountCents != nil && *args.AmountCents != tx.Amount) ||
+						(args.Date != nil && *args.Date != tx.Date) ||
+						(args.Description != nil && strings.TrimSpace(*args.Description) != tx.Description) {
+						continue
+					}
+					txCanonical, marshalErr := json.Marshal(resolvedPayCreditCardPayload{
+						FromAccountID:         tx.AccountID,
+						CreditCardAccountID:   *tx.TransferToAccount,
+						CreditCardStatementID: *tx.CreditCardStatementID,
+						AmountCents:           tx.Amount,
+						Date:                  tx.Date,
+						Description:           tx.Description,
+					})
+					if marshalErr == nil && confirmer.Verify(token, userID, toolName, txCanonical) == nil {
 						return successResult("Pago de tarjeta registrado.", map[string]any{
 							"executed":              true,
 							"transactionId":         tx.ID,
@@ -267,6 +297,22 @@ func newPayCreditCardTool(data Store, confirmer *Confirmer, userID, currentDate 
 				description = strings.TrimSpace(*args.Description)
 			}
 
+			// Sign and verify the confirmation token over the RESOLVED values
+			// (statement, amount, date, description) so a state change between
+			// proposal and confirmation cannot silently pay a different
+			// statement, amount, or date.
+			resolvedRaw, err := json.Marshal(resolvedPayCreditCardPayload{
+				FromAccountID:         fromAccount.ID,
+				CreditCardAccountID:   cardAccount.ID,
+				CreditCardStatementID: statement.ID,
+				AmountCents:           amount,
+				Date:                  date,
+				Description:           description,
+			})
+			if err != nil {
+				return ToolResult{}, fmt.Errorf("marshal resolved pay_credit_card payload: %w", err)
+			}
+
 			proposal := map[string]any{
 				"fromAccountId":         fromAccount.ID,
 				"fromAccountName":       fromAccount.Name,
@@ -282,8 +328,11 @@ func newPayCreditCardTool(data Store, confirmer *Confirmer, userID, currentDate 
 				"date":                  date,
 				"description":           description,
 			}
+			if date > currentDate {
+				proposal["futurePaymentNote"] = "Los pagos con fecha futura no se contabilizan en paidAmountCents del estado de cuenta hasta esa fecha."
+			}
 
-			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
+			return confirmedMutation(ctx, confirmer, userID, toolName, resolvedRaw,
 				"Pago de tarjeta de crédito pendiente de confirmación.", proposal,
 				func(auditCtx context.Context) (ToolResult, error) {
 					key := stableIdempotencyKey(ConfirmationTokenFromContext(auditCtx))
@@ -519,6 +568,16 @@ type payLoanInstallmentArgs struct {
 	CategoryID         *string `json:"categoryId"`
 }
 
+type resolvedPayLoanInstallmentPayload struct {
+	LoanID             string  `json:"loanId"`
+	PaymentID          string  `json:"paymentId"`
+	Date               string  `json:"date"`
+	PaidTotalCents     int64   `json:"paidTotalCents"`
+	PaidPrincipalCents int64   `json:"paidPrincipalCents"`
+	PaidInterestCents  int64   `json:"paidInterestCents"`
+	CategoryID         *string `json:"categoryId"`
+}
+
 func newPayLoanInstallmentTool(data Store, confirmer *Confirmer, userID, currentDate string) Tool {
 	const toolName = "pay_loan_installment"
 	return Tool{
@@ -586,45 +645,65 @@ func newPayLoanInstallmentTool(data Store, confirmer *Confirmer, userID, current
 				}
 				return resourceLookupError(ctx, err)
 			}
-			nextPending, hasPending := nextPendingLoanPayment(payments)
-
-			// Execute confirmed calls directly through the store so idempotent
-			// retries succeed even if the settled installment is no longer pending.
-			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
-				targetID := ""
-				if args.PaymentID != nil {
-					targetID = *args.PaymentID
-				} else if hasPending {
-					targetID = nextPending.ID
-				}
-				auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
-				paid, err := data.PayLoanInstallment(auditCtx, userID, args.LoanID, targetID, store.PayLoanPaymentInput{
-					Date:               date,
-					CategoryID:         args.CategoryID,
-					PaidTotalCents:     args.PaidTotalCents,
-					PaidPrincipalCents: args.PaidPrincipalCents,
-					PaidInterestCents:  args.PaidInterestCents,
-				})
+			// Pre-lookup for idempotent retries BEFORE resolving defaults and
+			// validating pending state so a retry of an already-executed
+			// confirmation succeeds even after the installment is no longer pending.
+			if token := ConfirmationTokenFromContext(ctx); token != "" {
+				key := stableIdempotencyKey(token)
+				logs, err := data.ListChangeLogs(ctx, userID, maxRecentChangesLimit)
 				if err != nil {
-					if replay, replayErr, ok := idempotentDeletedReplayResult(err, "El pago de préstamo ya se había registrado y después se deshizo; no se repitió.", "paymentId"); ok {
-						return replay, replayErr
+					return resourceLookupError(ctx, err)
+				}
+				for _, entry := range logs {
+					if entry.IdempotencyKey == nil || *entry.IdempotencyKey != key ||
+						entry.Tool != toolName || entry.EntityType != store.ChangeEntityLoanPayment {
+						continue
 					}
-					return resourceMutationError(auditCtx, err)
+					var lp store.LoanPayment
+					if json.Unmarshal(entry.After, &lp) != nil || lp.LoanID != loan.ID ||
+						lp.PaidAt == nil || lp.PaidTotalCents == nil ||
+						lp.PaidPrincipalCents == nil || lp.PaidInterestCents == nil {
+						continue
+					}
+					if (args.PaymentID != nil && *args.PaymentID != lp.ID) ||
+						(args.Date != nil && *args.Date != *lp.PaidAt) ||
+						(args.PaidTotalCents != nil && *args.PaidTotalCents != *lp.PaidTotalCents) ||
+						(args.PaidPrincipalCents != nil && *args.PaidPrincipalCents != *lp.PaidPrincipalCents) ||
+						(args.PaidInterestCents != nil && *args.PaidInterestCents != *lp.PaidInterestCents) {
+						continue
+					}
+					lpCanonical, marshalErr := json.Marshal(resolvedPayLoanInstallmentPayload{
+						LoanID:             lp.LoanID,
+						PaymentID:          lp.ID,
+						Date:               *lp.PaidAt,
+						PaidTotalCents:     *lp.PaidTotalCents,
+						PaidPrincipalCents: *lp.PaidPrincipalCents,
+						PaidInterestCents:  *lp.PaidInterestCents,
+						CategoryID:         args.CategoryID,
+					})
+					if marshalErr != nil || confirmer.Verify(token, userID, toolName, lpCanonical) != nil {
+						continue
+					}
+					if entry.UndoneAt != nil {
+						return successResult("El pago de préstamo ya se había registrado y después se deshizo; no se repitió.", map[string]any{
+							"executed":        false,
+							"alreadyExecuted": true,
+							"resourceDeleted": true,
+							"paymentId":       lp.ID,
+						})
+					}
+					return successResult("Mensualidad de préstamo pagada.", map[string]any{
+						"executed":       true,
+						"loanId":         loan.ID,
+						"paymentId":      lp.ID,
+						"sequence":       lp.Sequence,
+						"paidTotalCents": *lp.PaidTotalCents,
+						"transactionId":  lp.TransactionID,
+					})
 				}
-				paidTotal := paid.TotalCents
-				if paid.PaidTotalCents != nil {
-					paidTotal = *paid.PaidTotalCents
-				}
-				return successResult("Mensualidad de préstamo pagada.", map[string]any{
-					"executed":       true,
-					"loanId":         loan.ID,
-					"paymentId":      paid.ID,
-					"sequence":       paid.Sequence,
-					"paidTotalCents": paidTotal,
-					"transactionId":  paid.TransactionID,
-				})
 			}
 
+			nextPending, hasPending := nextPendingLoanPayment(payments)
 			if !hasPending {
 				return errorResult("El préstamo no tiene mensualidades pendientes.", false), nil
 			}
@@ -664,6 +743,19 @@ func newPayLoanInstallmentTool(data Store, confirmer *Confirmer, userID, current
 				return errorResult("El desglose de capital e interés no coincide con el total pagado ni con el saldo restante.", false), nil
 			}
 
+			resolvedRaw, err := json.Marshal(resolvedPayLoanInstallmentPayload{
+				LoanID:             loan.ID,
+				PaymentID:          target.ID,
+				Date:               date,
+				PaidTotalCents:     paidTotal,
+				PaidPrincipalCents: principal,
+				PaidInterestCents:  interest,
+				CategoryID:         args.CategoryID,
+			})
+			if err != nil {
+				return ToolResult{}, fmt.Errorf("marshal resolved pay_loan_installment payload: %w", err)
+			}
+
 			proposal := map[string]any{
 				"loanId":             loan.ID,
 				"loanDescription":    loan.Description,
@@ -679,10 +771,34 @@ func newPayLoanInstallmentTool(data Store, confirmer *Confirmer, userID, current
 			if args.CategoryID != nil {
 				proposal["categoryName"] = category.Name
 			}
-			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
+			return confirmedMutation(ctx, confirmer, userID, toolName, resolvedRaw,
 				"Pago de mensualidad de préstamo pendiente de confirmación.", proposal,
-				func(_ context.Context) (ToolResult, error) {
-					return ToolResult{}, errors.New("unreachable confirmed loan pay")
+				func(auditCtx context.Context) (ToolResult, error) {
+					paid, err := data.PayLoanInstallment(auditCtx, userID, args.LoanID, target.ID, store.PayLoanPaymentInput{
+						Date:               date,
+						CategoryID:         args.CategoryID,
+						PaidTotalCents:     args.PaidTotalCents,
+						PaidPrincipalCents: args.PaidPrincipalCents,
+						PaidInterestCents:  args.PaidInterestCents,
+					})
+					if err != nil {
+						if replay, replayErr, ok := idempotentDeletedReplayResult(err, "El pago de préstamo ya se había registrado y después se deshizo; no se repitió.", "paymentId"); ok {
+							return replay, replayErr
+						}
+						return resourceMutationError(auditCtx, err)
+					}
+					resolvedPaidTotal := paid.TotalCents
+					if paid.PaidTotalCents != nil {
+						resolvedPaidTotal = *paid.PaidTotalCents
+					}
+					return successResult("Mensualidad de préstamo pagada.", map[string]any{
+						"executed":       true,
+						"loanId":         loan.ID,
+						"paymentId":      paid.ID,
+						"sequence":       paid.Sequence,
+						"paidTotalCents": resolvedPaidTotal,
+						"transactionId":  paid.TransactionID,
+					})
 				})
 		},
 	}
@@ -694,6 +810,13 @@ type addLoanExtraPaymentArgs struct {
 	LoanID      string  `json:"loanId"`
 	AmountCents int64   `json:"amountCents"`
 	Date        *string `json:"date"`
+	CategoryID  *string `json:"categoryId"`
+}
+
+type resolvedAddLoanExtraPaymentPayload struct {
+	LoanID      string  `json:"loanId"`
+	AmountCents int64   `json:"amountCents"`
+	Date        string  `json:"date"`
 	CategoryID  *string `json:"categoryId"`
 }
 
@@ -745,7 +868,7 @@ func newAddLoanExtraPaymentTool(data Store, confirmer *Confirmer, userID, curren
 				return errorResult("La categoría de gasto indicada no existe o no pertenece al usuario.", false), nil
 			}
 
-			loan, _, err := data.GetLoan(ctx, userID, args.LoanID)
+			loan, payments, err := data.GetLoan(ctx, userID, args.LoanID)
 			if err != nil {
 				if errors.Is(err, store.ErrNotFound) {
 					return errorResult("El préstamo indicado no existe.", false), nil
@@ -753,35 +876,60 @@ func newAddLoanExtraPaymentTool(data Store, confirmer *Confirmer, userID, curren
 				return resourceLookupError(ctx, err)
 			}
 
-			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
+			// Pre-lookup for idempotent retries BEFORE validating paid_off /
+			// remaining so retrying a token that already paid off the loan
+			// returns the recorded payment instead of failing validation.
+			if token := ConfirmationTokenFromContext(ctx); token != "" {
 				key := stableIdempotencyKey(token)
-				auditCtx := store.WithChangeAudit(ctx, toolName, key)
-				extra, schedule, err := data.AddLoanExtraPayment(auditCtx, userID, args.LoanID, store.ExtraLoanPaymentInput{
-					AmountCents:    args.AmountCents,
-					Date:           date,
-					CategoryID:     args.CategoryID,
-					IdempotencyKey: &key,
-				})
+				logs, err := data.ListChangeLogs(ctx, userID, maxRecentChangesLimit)
 				if err != nil {
-					if replay, replayErr, ok := idempotentDeletedReplayResult(err, "La aportación a capital ya se había registrado y después se deshizo; no se repitió.", "paymentId"); ok {
-						return replay, replayErr
-					}
-					return resourceMutationError(auditCtx, err)
+					return resourceLookupError(ctx, err)
 				}
-				pendingRemaining := 0
-				for _, p := range schedule {
-					if p.Status == "pending" {
-						pendingRemaining++
+				for _, entry := range logs {
+					if entry.IdempotencyKey == nil || *entry.IdempotencyKey != key ||
+						entry.Tool != toolName || entry.EntityType != store.ChangeEntityLoanPayment {
+						continue
 					}
+					var lp store.LoanPayment
+					if json.Unmarshal(entry.After, &lp) != nil || lp.LoanID != loan.ID ||
+						lp.TotalCents != args.AmountCents || lp.PaidAt == nil {
+						continue
+					}
+					if args.Date != nil && *args.Date != *lp.PaidAt {
+						continue
+					}
+					lpCanonical, marshalErr := json.Marshal(resolvedAddLoanExtraPaymentPayload{
+						LoanID:      lp.LoanID,
+						AmountCents: lp.TotalCents,
+						Date:        *lp.PaidAt,
+						CategoryID:  args.CategoryID,
+					})
+					if marshalErr != nil || confirmer.Verify(token, userID, toolName, lpCanonical) != nil {
+						continue
+					}
+					if entry.UndoneAt != nil {
+						return successResult("La aportación a capital ya se había registrado y después se deshizo; no se repitió.", map[string]any{
+							"executed":        false,
+							"alreadyExecuted": true,
+							"resourceDeleted": true,
+							"paymentId":       lp.ID,
+						})
+					}
+					pendingRemaining := 0
+					for _, p := range payments {
+						if p.Status == "pending" {
+							pendingRemaining++
+						}
+					}
+					return successResult("Aportación a capital registrada.", map[string]any{
+						"executed":                     true,
+						"loanId":                       loan.ID,
+						"paymentId":                    lp.ID,
+						"amountCents":                  lp.TotalCents,
+						"transactionId":                lp.TransactionID,
+						"pendingInstallmentsRemaining": pendingRemaining,
+					})
 				}
-				return successResult("Aportación a capital registrada.", map[string]any{
-					"executed":                     true,
-					"loanId":                       loan.ID,
-					"paymentId":                    extra.ID,
-					"amountCents":                  extra.TotalCents,
-					"transactionId":                extra.TransactionID,
-					"pendingInstallmentsRemaining": pendingRemaining,
-				})
 			}
 
 			if loan.Status == "paid_off" || loan.RemainingCents <= 0 {
@@ -789,6 +937,16 @@ func newAddLoanExtraPaymentTool(data Store, confirmer *Confirmer, userID, curren
 			}
 			if args.AmountCents > loan.RemainingCents {
 				return errorResult("La aportación excede el saldo restante del préstamo.", false), nil
+			}
+
+			resolvedRaw, err := json.Marshal(resolvedAddLoanExtraPaymentPayload{
+				LoanID:      loan.ID,
+				AmountCents: args.AmountCents,
+				Date:        date,
+				CategoryID:  args.CategoryID,
+			})
+			if err != nil {
+				return ToolResult{}, fmt.Errorf("marshal resolved add_loan_extra_payment payload: %w", err)
 			}
 
 			proposal := map[string]any{
@@ -803,10 +961,36 @@ func newAddLoanExtraPaymentTool(data Store, confirmer *Confirmer, userID, curren
 			if args.CategoryID != nil {
 				proposal["categoryName"] = category.Name
 			}
-			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
+			return confirmedMutation(ctx, confirmer, userID, toolName, resolvedRaw,
 				"Aportación a capital de préstamo pendiente de confirmación.", proposal,
-				func(_ context.Context) (ToolResult, error) {
-					return ToolResult{}, errors.New("unreachable confirmed loan extra payment")
+				func(auditCtx context.Context) (ToolResult, error) {
+					key := stableIdempotencyKey(ConfirmationTokenFromContext(auditCtx))
+					extra, schedule, err := data.AddLoanExtraPayment(auditCtx, userID, args.LoanID, store.ExtraLoanPaymentInput{
+						AmountCents:    args.AmountCents,
+						Date:           date,
+						CategoryID:     args.CategoryID,
+						IdempotencyKey: &key,
+					})
+					if err != nil {
+						if replay, replayErr, ok := idempotentDeletedReplayResult(err, "La aportación a capital ya se había registrado y después se deshizo; no se repitió.", "paymentId"); ok {
+							return replay, replayErr
+						}
+						return resourceMutationError(auditCtx, err)
+					}
+					pendingRemaining := 0
+					for _, p := range schedule {
+						if p.Status == "pending" {
+							pendingRemaining++
+						}
+					}
+					return successResult("Aportación a capital registrada.", map[string]any{
+						"executed":                     true,
+						"loanId":                       loan.ID,
+						"paymentId":                    extra.ID,
+						"amountCents":                  extra.TotalCents,
+						"transactionId":                extra.TransactionID,
+						"pendingInstallmentsRemaining": pendingRemaining,
+					})
 				})
 		},
 	}
