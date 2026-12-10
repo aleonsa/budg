@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -21,6 +22,19 @@ type AgentStore struct {
 	recurring    *RecurringTransactionRepository
 	msiPurchases *MSIPurchaseRepository
 	yields       *AccountYieldRepository
+	changeLogs   *ChangeLogRepository
+}
+
+func (s *AgentStore) ListChangeLogs(ctx context.Context, userID string, limit int) ([]AgentChangeLog, error) {
+	return s.changeLogs.List(ctx, userID, limit)
+}
+
+func (s *AgentStore) GetChangeLog(ctx context.Context, userID, id string) (AgentChangeLog, error) {
+	return s.changeLogs.Get(ctx, userID, id)
+}
+
+func (s *AgentStore) UndoChange(ctx context.Context, userID, id string, maxAge time.Duration) (UndoChangeResult, error) {
+	return s.changeLogs.Undo(ctx, userID, id, maxAge)
 }
 
 func (s *AgentStore) ListYieldReconciliations(ctx context.Context, userID string) ([]YieldReconciliation, error) {
@@ -132,5 +146,6 @@ func NewAgentStore(pool *pgxpool.Pool) *AgentStore {
 		recurring:    NewRecurringTransactionRepository(pool),
 		msiPurchases: NewMSIPurchaseRepository(pool),
 		yields:       NewAccountYieldRepository(pool),
+		changeLogs:   NewChangeLogRepository(pool),
 	}
 }

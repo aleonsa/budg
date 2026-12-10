@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/aleonsa/budg/backend/internal/store"
 )
@@ -20,7 +21,34 @@ type fakeReadStore struct {
 	recurring    []store.RecurringTransaction
 	msiPurchases []store.MSIPurchase
 	yields       []store.YieldReconciliation
+	changeLogs   []store.AgentChangeLog
 	err          error
+}
+
+func (f *fakeReadStore) ListChangeLogs(_ context.Context, _ string, limit int) ([]store.AgentChangeLog, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if limit > 0 && len(f.changeLogs) > limit {
+		return f.changeLogs[:limit], nil
+	}
+	return f.changeLogs, nil
+}
+
+func (f *fakeReadStore) GetChangeLog(_ context.Context, _ string, id string) (store.AgentChangeLog, error) {
+	if f.err != nil {
+		return store.AgentChangeLog{}, f.err
+	}
+	for _, entry := range f.changeLogs {
+		if entry.ID == id {
+			return entry, nil
+		}
+	}
+	return store.AgentChangeLog{}, store.ErrNotFound
+}
+
+func (f *fakeReadStore) UndoChange(context.Context, string, string, time.Duration) (store.UndoChangeResult, error) {
+	return unsupportedMutation[store.UndoChangeResult]()
 }
 
 func (f *fakeReadStore) ListYieldReconciliations(context.Context, string) ([]store.YieldReconciliation, error) {
