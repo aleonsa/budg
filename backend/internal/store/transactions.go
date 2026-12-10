@@ -96,6 +96,7 @@ type lockedAccount struct {
 	typeName             string
 	currency             string
 	trackingEnabled      bool
+	trackingStartedAt    *time.Time
 	balanceCents         *int64
 	availableCreditCents *int64
 }
@@ -430,10 +431,12 @@ func (r *TransactionRepository) Delete(ctx context.Context, userID, id string) e
 			}
 			return err
 		}
-		if err := deleteTransactionTx(ctx, tx, userID, existing); err != nil {
+		reversedEntries, err := deleteTransactionTx(ctx, tx, userID, existing)
+		if err != nil {
 			return err
 		}
-		return recordChangeLog(ctx, tx, userID, ChangeEntityTransaction, existing.ID, existing, nil)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityTransaction, existing.ID,
+			newTransactionDeleteSnapshot(existing, reversedEntries), nil)
 	})
 	if err != nil {
 		return fmt.Errorf("delete transaction: %w", err)
@@ -580,14 +583,14 @@ func lockTransactionAccounts(ctx context.Context, tx pgx.Tx, userID string, ids 
 		var account lockedAccount
 		err := tx.QueryRow(ctx, `
 			SELECT id, type, currency, balance_tracking_enabled,
-				balance_cents, available_credit_cents
+				balance_tracking_started_at, balance_cents, available_credit_cents
 			FROM public.accounts
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
 		`, userID, id).Scan(
 			&account.id, &account.typeName, &account.currency,
-			&account.trackingEnabled, &account.balanceCents,
-			&account.availableCreditCents,
+			&account.trackingEnabled, &account.trackingStartedAt,
+			&account.balanceCents, &account.availableCreditCents,
 		)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

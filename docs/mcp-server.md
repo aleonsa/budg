@@ -93,7 +93,11 @@ Cada escritura ejecutada por el agente o por MCP se registra en
 `public.agent_change_log` dentro de la misma transacción SQL (`source` es `mcp`
 o `app_agent`). `undo_change` revierte cambios de los últimos 30 días siempre
 que el recurso conserve exactamente el estado `after` registrado y el cambio no
-haya sido deshecho antes; la reversión también queda registrada con `undo_of`.
+haya sido deshecho antes; la reversión también queda registrada con `undo_of` y
+no puede volver a deshacerse (no existe rehacer automático: si se requiere, se
+vuelve a aplicar el cambio). Al recrear un gasto recurrente eliminado cuyo
+`nextDate` haya vencido mientras estuvo borrado, se realinea a la primera
+ocurrencia `>= hoy` sin generar cargos retroactivos.
 
 Con `MCP_ENABLE_WRITES` en `false` (o ausente) estas herramientas **no se
 registran**: no aparecen en `tools/list` y llamarlas devuelve error de

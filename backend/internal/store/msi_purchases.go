@@ -313,7 +313,7 @@ func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MS
 		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "msi_purchase", m.ID); err != nil {
 			return err
 		}
-		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, m.ID, nil, m)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, m.ID, nil, msiSnapshotFromPurchase(m))
 	})
 	if err != nil {
 		return MSIPurchase{}, fmt.Errorf("create msi purchase: %w", err)
@@ -340,18 +340,13 @@ func (r *MSIPurchaseRepository) Update(ctx context.Context, userID, id string, i
 			}
 			return err
 		}
-		var before MSIPurchase
-		if _, audited := ChangeAuditFromContext(ctx); audited {
-			if err := loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &before); err != nil {
-				return err
-			}
-		}
 		var err error
 		m, err = updateMSIPurchaseTx(ctx, tx, userID, id, existing, in, asOf)
 		if err != nil {
 			return err
 		}
-		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, m.ID, before, m)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, m.ID,
+			msiSnapshotFromPurchase(existing), msiSnapshotFromPurchase(m))
 	})
 	if err != nil {
 		return MSIPurchase{}, fmt.Errorf("update msi purchase: %w", err)
@@ -447,28 +442,32 @@ func updateMSIPurchaseTx(
 func (r *MSIPurchaseRepository) Delete(ctx context.Context, userID, id string) error {
 	asOf := r.currentDate()
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		var accountID string
-		if err := tx.QueryRow(ctx, `
-			SELECT account_id
+		var existing MSIPurchase
+		if err := scanMSIPurchase(tx.QueryRow(ctx, `
+			SELECT `+msiPurchaseColumns+`
 			FROM public.msi_purchases
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
-		`, userID, id).Scan(&accountID); err != nil {
+		`, userID, id), &existing); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
 		}
-		var before MSIPurchase
+		hadPaidInstallments := existing.InstallmentsPaid > 0
 		if _, audited := ChangeAuditFromContext(ctx); audited {
-			if err := loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &before); err != nil {
+			var derived MSIPurchase
+			if err := loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &derived); err != nil {
 				return err
 			}
+			hadPaidInstallments = derived.InstallmentsPaid > 0
 		}
-		if err := deleteMSIPurchaseTx(ctx, tx, userID, id, accountID); err != nil {
+		reversedEntries, hadPurchaseEntry, err := deleteMSIPurchaseTx(ctx, tx, userID, id, existing.AccountID)
+		if err != nil {
 			return err
 		}
-		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, id, before, nil)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, id,
+			newMSIDeleteSnapshot(existing, hadPaidInstallments, hadPurchaseEntry, reversedEntries), nil)
 	})
 	if err != nil {
 		return fmt.Errorf("delete msi purchase: %w", err)
@@ -476,13 +475,13 @@ func (r *MSIPurchaseRepository) Delete(ctx context.Context, userID, id string) e
 	return nil
 }
 
-func deleteMSIPurchaseTx(ctx context.Context, tx pgx.Tx, userID, id, accountID string) error {
+func deleteMSIPurchaseTx(ctx context.Context, tx pgx.Tx, userID, id, accountID string) ([]balanceEntry, bool, error) {
 	if err := lockMSIInstallments(ctx, tx, userID, id); err != nil {
-		return err
+		return nil, false, err
 	}
-	entries, _, err := loadMSIRelatedBalanceEntries(ctx, tx, userID, id)
+	entries, hadPurchaseEntry, err := loadMSIRelatedBalanceEntries(ctx, tx, userID, id)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	accountIDs := []string{accountID}
 	for _, entry := range entries {
@@ -490,16 +489,16 @@ func deleteMSIPurchaseTx(ctx context.Context, tx pgx.Tx, userID, id, accountID s
 	}
 	accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-		return err
+		return nil, false, err
 	}
 	if err := deleteMSIInstallmentsAndEntries(ctx, tx, userID, id); err != nil {
-		return err
+		return nil, false, err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM public.msi_purchases WHERE user_id = $1 AND id = $2`, userID, id)
-	return err
+	return entries, hadPurchaseEntry, err
 }
 
 func insertMSIInstallments(ctx context.Context, tx pgx.Tx, userID, purchaseID string, in MSIPurchaseInput) error {

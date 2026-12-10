@@ -3,7 +3,11 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestChangeAuditContextHelpers(t *testing.T) {
@@ -72,13 +76,87 @@ func TestSnapshotMatchesJSON(t *testing.T) {
 	}
 }
 
-func TestRecurringOccurrencesFromDates(t *testing.T) {
-	occ, err := recurringOccurrencesFromDates("2026-01-31", "2026-04-30", "monthly")
-	if err != nil || occ != 3 {
-		t.Fatalf("monthly occ = %d, err = %v, want 3", occ, err)
+func TestMSIPersistedSnapshotIgnoresDerivedProgress(t *testing.T) {
+	nextA := "2026-08-01"
+	nextB := "2026-09-01"
+	atCreate := MSIPurchase{
+		ID: "msi-1", AccountID: "acc-1", Description: "Monitor",
+		TotalAmount: 600_000, InstallmentAmount: 100_000, InstallmentCount: 6,
+		InstallmentsPaid: 0, StartDate: "2026-08-01", NextInstallmentDate: &nextA, Status: "active",
 	}
-	occ, err = recurringOccurrencesFromDates("2024-02-29", "2027-02-28", "yearly")
-	if err != nil || occ != 3 {
-		t.Fatalf("yearly occ = %d, err = %v, want 3", occ, err)
+	afterMonth := atCreate
+	afterMonth.InstallmentsPaid = 1
+	afterMonth.NextInstallmentDate = &nextB
+	afterMonth.Status = "active"
+
+	raw, err := json.Marshal(msiSnapshotFromPurchase(atCreate))
+	if err != nil {
+		t.Fatalf("marshal persisted snapshot: %v", err)
+	}
+	matches, err := snapshotMatchesJSON(msiSnapshotFromPurchase(afterMonth), raw)
+	if err != nil || !matches {
+		t.Fatalf("persisted MSI snapshot should still match after derived progress advances: matches=%t err=%v", matches, err)
+	}
+}
+
+func TestAlignRecreatedRecurringSchedule(t *testing.T) {
+	today := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
+
+	// Past nextDate while deleted: realign to first occurrence >= today.
+	past := recurringChangeSnapshot{
+		RecurringTransaction: RecurringTransaction{
+			StartDate: "2026-01-15",
+			NextDate:  "2026-06-15",
+			Frequency: "monthly",
+		},
+		OccurrencesGenerated: 5,
+	}
+	occ, next, err := alignRecreatedRecurringSchedule(past, today)
+	if err != nil {
+		t.Fatalf("align past recurring: %v", err)
+	}
+	if occ != 8 || next != "2026-09-15" {
+		t.Fatalf("aligned = (occ=%d, next=%q), want (8, 2026-09-15)", occ, next)
+	}
+
+	// Same-day occurrence: includeToday=true keeps today.
+	sameDay := recurringChangeSnapshot{
+		RecurringTransaction: RecurringTransaction{
+			StartDate: "2026-01-20",
+			NextDate:  "2026-06-20",
+			Frequency: "monthly",
+		},
+		OccurrencesGenerated: 5,
+	}
+	occ, next, err = alignRecreatedRecurringSchedule(sameDay, today)
+	if err != nil || occ != 7 || next != "2026-08-20" {
+		t.Fatalf("same-day aligned = (occ=%d, next=%q, err=%v), want (7, 2026-08-20)", occ, next, err)
+	}
+
+	// Future nextDate: preserved verbatim with stored OccurrencesGenerated.
+	future := recurringChangeSnapshot{
+		RecurringTransaction: RecurringTransaction{
+			StartDate: "2026-01-15",
+			NextDate:  "2026-10-15",
+			Frequency: "monthly",
+		},
+		OccurrencesGenerated: 9,
+	}
+	occ, next, err = alignRecreatedRecurringSchedule(future, today)
+	if err != nil || occ != 9 || next != "2026-10-15" {
+		t.Fatalf("future preserved = (occ=%d, next=%q, err=%v), want (9, 2026-10-15)", occ, next, err)
+	}
+}
+
+func TestTranslateUndoConstraintError(t *testing.T) {
+	for _, code := range []string{"23503", "23505"} {
+		err := translateUndoConstraintError(&pgconn.PgError{Code: code})
+		if !errors.Is(err, ErrChangeNotReversible) {
+			t.Fatalf("pg code %s err = %v, want ErrChangeNotReversible", code, err)
+		}
+	}
+	other := &pgconn.PgError{Code: "40001"}
+	if got := translateUndoConstraintError(other); got != other {
+		t.Fatalf("unexpected translation for code 40001: %v", got)
 	}
 }

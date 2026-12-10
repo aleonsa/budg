@@ -71,10 +71,20 @@ type dueRecurringTransaction struct {
 const recurringTransactionColumns = `id, user_id, account_id, category_id, description, merchant,
 	amount, frequency, start_date::text, next_date::text, is_active, created_at, updated_at`
 
+const recurringTransactionSnapshotColumns = recurringTransactionColumns + `, occurrences_generated`
+
 func scanRecurringTransaction(row pgx.Row, r *RecurringTransaction) error {
 	return row.Scan(
 		&r.ID, &r.UserID, &r.AccountID, &r.CategoryID, &r.Description, &r.Merchant,
 		&r.Amount, &r.Frequency, &r.StartDate, &r.NextDate, &r.IsActive, &r.CreatedAt, &r.UpdatedAt,
+	)
+}
+
+func scanRecurringTransactionSnapshot(row pgx.Row, snap *recurringChangeSnapshot) error {
+	return row.Scan(
+		&snap.ID, &snap.UserID, &snap.AccountID, &snap.CategoryID, &snap.Description, &snap.Merchant,
+		&snap.Amount, &snap.Frequency, &snap.StartDate, &snap.NextDate, &snap.IsActive,
+		&snap.CreatedAt, &snap.UpdatedAt, &snap.OccurrencesGenerated,
 	)
 }
 
@@ -150,22 +160,24 @@ func (r *RecurringTransactionRepository) Create(ctx context.Context, userID stri
 		if err != nil {
 			return err
 		}
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
+		var createdSnap recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			INSERT INTO public.recurring_transactions (
 				user_id, account_id, category_id, description, merchant, amount,
 				frequency, start_date, next_date, occurrences_generated
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			RETURNING `+recurringTransactionColumns,
+			RETURNING `+recurringTransactionSnapshotColumns,
 			userID, in.AccountID, in.CategoryID, in.Description, in.Merchant, in.Amount,
 			in.Frequency, in.StartDate, nextDate, occurrences,
-		), &recurring); err != nil {
+		), &createdSnap); err != nil {
 			return err
 		}
+		recurring = createdSnap.RecurringTransaction
 		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "recurring_transaction", recurring.ID); err != nil {
 			return err
 		}
-		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, recurring.ID, nil, recurring)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, recurring.ID, nil, createdSnap)
 	})
 	if err != nil {
 		return RecurringTransaction{}, fmt.Errorf("create recurring transaction: %w", err)
@@ -203,20 +215,6 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 			return err
 		}
 
-		before := RecurringTransaction{
-			ID:          id,
-			UserID:      userID,
-			AccountID:   existing.accountID,
-			CategoryID:  existing.categoryID,
-			Description: existing.description,
-			Merchant:    existing.merchant,
-			Amount:      existing.amount,
-			Frequency:   existing.frequency,
-			StartDate:   existing.startDate,
-			NextDate:    existing.nextDate,
-			IsActive:    existingActive,
-		}
-
 		today, _ := r.currentDate()
 		dueDate, err := time.Parse("2006-01-02", existing.nextDate)
 		if err != nil {
@@ -232,6 +230,27 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 			}
 		}
 
+		// Capture before AFTER any due occurrences have been materialized so
+		// undoing this edit restores template fields without rewinding
+		// next_date/occurrences_generated into the past (which would duplicate
+		// those already-materialized transactions on the next Process).
+		before := recurringChangeSnapshot{
+			RecurringTransaction: RecurringTransaction{
+				ID:          id,
+				UserID:      userID,
+				AccountID:   existing.accountID,
+				CategoryID:  existing.categoryID,
+				Description: existing.description,
+				Merchant:    existing.merchant,
+				Amount:      existing.amount,
+				Frequency:   existing.frequency,
+				StartDate:   existing.startDate,
+				NextDate:    existing.nextDate,
+				IsActive:    existingActive,
+			},
+			OccurrencesGenerated: existing.occurrences,
+		}
+
 		var occurrences *int
 		var nextDate *string
 		if existing.frequency != in.Frequency || existing.startDate != in.StartDate || (!existingActive && isActive) {
@@ -243,7 +262,8 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 			nextDate = &alignedNextDate
 		}
 
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
+		var afterSnap recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			UPDATE public.recurring_transactions SET
 				account_id = $3,
 				category_id = $4,
@@ -257,13 +277,14 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 				next_date = COALESCE($12::date, next_date),
 				updated_at = now()
 			WHERE user_id = $1 AND id = $2
-			RETURNING `+recurringTransactionColumns,
+			RETURNING `+recurringTransactionSnapshotColumns,
 			userID, id, in.AccountID, in.CategoryID, in.Description, in.Merchant,
 			in.Amount, in.Frequency, in.StartDate, isActive, occurrences, nextDate,
-		), &recurring); err != nil {
+		), &afterSnap); err != nil {
 			return err
 		}
-		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, recurring.ID, before, recurring)
+		recurring = afterSnap.RecurringTransaction
+		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, recurring.ID, before, afterSnap)
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -278,11 +299,11 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 // Process calls remain part of the user's financial history.
 func (r *RecurringTransactionRepository) Delete(ctx context.Context, userID, id string) error {
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		var deleted RecurringTransaction
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
+		var deleted recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			DELETE FROM public.recurring_transactions
 			WHERE user_id = $1 AND id = $2
-			RETURNING `+recurringTransactionColumns,
+			RETURNING `+recurringTransactionSnapshotColumns,
 			userID, id,
 		), &deleted); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {

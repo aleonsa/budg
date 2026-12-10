@@ -93,7 +93,7 @@ func newUndoChangeTool(data Store, confirmer *Confirmer, userID string) Tool {
 		Definition: ToolDefinition{
 			Name: toolName,
 			Description: "Deshace un cambio reciente de la bitácora del agente (últimos 30 días) si el recurso no cambió después. " +
-				"Requiere confirmación explícita antes de ejecutarse.",
+				"No se puede deshacer una reversión previa. Requiere confirmación explícita antes de ejecutarse.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"additionalProperties": false,
@@ -142,6 +142,9 @@ func newUndoChangeTool(data Store, confirmer *Confirmer, userID string) Tool {
 					return errorResult("El cambio indicado no existe en la bitácora.", false), nil
 				}
 				return resourceLookupError(ctx, err)
+			}
+			if entry.UndoOf != nil {
+				return errorResult("No se puede deshacer una reversión; vuelve a aplicar el cambio manualmente si lo necesitas.", false), nil
 			}
 			if entry.UndoneAt != nil {
 				return errorResult("Ese cambio ya fue deshecho y no se puede deshacer dos veces.", false), nil

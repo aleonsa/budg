@@ -118,6 +118,84 @@ type UndoChangeResult struct {
 	EntityID       string         `json:"entityId"`
 }
 
+type ledgerEffectSnapshot struct {
+	AccountID  string `json:"accountId"`
+	DeltaCents int64  `json:"deltaCents"`
+}
+
+type transactionDeleteSnapshot struct {
+	Transaction
+	ReversedLedgerEntries []ledgerEffectSnapshot `json:"reversedLedgerEntries"`
+}
+
+type recurringChangeSnapshot struct {
+	RecurringTransaction
+	OccurrencesGenerated int `json:"occurrencesGenerated"`
+}
+
+// msiPersistedSnapshot captures only the persisted columns of msi_purchases so
+// time-derived progress (installmentsPaid, nextInstallmentDate, status) does
+// not falsely invalidate undo once a scheduled installment date passes.
+type msiPersistedSnapshot struct {
+	ID                string  `json:"id"`
+	AccountID         string  `json:"accountId"`
+	CategoryID        *string `json:"categoryId"`
+	Description       string  `json:"description"`
+	Merchant          *string `json:"merchant,omitempty"`
+	TotalAmount       int64   `json:"totalAmount"`
+	InstallmentAmount int64   `json:"installmentAmount"`
+	InstallmentCount  int     `json:"installmentCount"`
+	StartDate         string  `json:"startDate"`
+}
+
+type msiDeleteSnapshot struct {
+	msiPersistedSnapshot
+	HadPaidInstallments   bool                   `json:"hadPaidInstallments"`
+	HadPurchaseEntry      bool                   `json:"hadPurchaseEntry"`
+	ReversedLedgerEntries []ledgerEffectSnapshot `json:"reversedLedgerEntries"`
+}
+
+func toLedgerEffectSnapshots(entries []balanceEntry) []ledgerEffectSnapshot {
+	out := make([]ledgerEffectSnapshot, 0, len(entries))
+	for _, entry := range entries {
+		out = append(out, ledgerEffectSnapshot{
+			AccountID:  entry.accountID,
+			DeltaCents: entry.delta,
+		})
+	}
+	return out
+}
+
+func newTransactionDeleteSnapshot(tx Transaction, reversedEntries []balanceEntry) transactionDeleteSnapshot {
+	return transactionDeleteSnapshot{
+		Transaction:           tx,
+		ReversedLedgerEntries: toLedgerEffectSnapshots(reversedEntries),
+	}
+}
+
+func msiSnapshotFromPurchase(m MSIPurchase) msiPersistedSnapshot {
+	return msiPersistedSnapshot{
+		ID:                m.ID,
+		AccountID:         m.AccountID,
+		CategoryID:        m.CategoryID,
+		Description:       m.Description,
+		Merchant:          m.Merchant,
+		TotalAmount:       m.TotalAmount,
+		InstallmentAmount: m.InstallmentAmount,
+		InstallmentCount:  m.InstallmentCount,
+		StartDate:         m.StartDate,
+	}
+}
+
+func newMSIDeleteSnapshot(m MSIPurchase, hadPaid, hadPurchaseEntry bool, reversedEntries []balanceEntry) msiDeleteSnapshot {
+	return msiDeleteSnapshot{
+		msiPersistedSnapshot:  msiSnapshotFromPurchase(m),
+		HadPaidInstallments:   hadPaid,
+		HadPurchaseEntry:      hadPurchaseEntry,
+		ReversedLedgerEntries: toLedgerEffectSnapshots(reversedEntries),
+	}
+}
+
 const changeLogColumns = `id, user_id, created_at, source, tool, entity_type, entity_id::text,
 	before::text, after::text, idempotency_key, undone_at, undo_of::text`
 
@@ -214,7 +292,17 @@ type ChangeLogRepository struct {
 
 // NewChangeLogRepository builds a ChangeLogRepository bound to pool.
 func NewChangeLogRepository(pool *pgxpool.Pool) *ChangeLogRepository {
-	return &ChangeLogRepository{pool: pool}
+	return &ChangeLogRepository{pool: pool, now: time.Now}
+}
+
+// WithNow overrides the clock used for undo window checks and local Mexico City
+// calendar dates.
+func (r *ChangeLogRepository) WithNow(now func() time.Time) *ChangeLogRepository {
+	if now == nil {
+		now = time.Now
+	}
+	r.now = now
+	return r
 }
 
 func (r *ChangeLogRepository) currentTime() time.Time {
@@ -283,16 +371,16 @@ func (r *ChangeLogRepository) Get(ctx context.Context, userID, id string) (Agent
 }
 
 // Undo atomically validates and reverses one change log entry inside a single
-// scoped transaction: it verifies the entry has not already been undone, falls
-// within maxAge, matches the resource's current state, applies the inverse
-// operation, marks undone_at on the original entry, and inserts the undo's own
-// change log row linked via undo_of.
+// scoped transaction: it verifies the entry has not already been undone, is not
+// itself an undo entry, falls within maxAge, matches the resource's current
+// state, applies the inverse operation, marks undone_at on the original entry,
+// and inserts the undo's own change log row linked via undo_of.
 func (r *ChangeLogRepository) Undo(ctx context.Context, userID, id string, maxAge time.Duration) (UndoChangeResult, error) {
 	if maxAge <= 0 {
 		maxAge = DefaultChangeUndoWindow
 	}
 	now := r.currentTime()
-	_, asOf := currentLocalDate(func() time.Time { return now })
+	today, asOf := currentLocalDate(func() time.Time { return now })
 
 	meta, hasMeta := ChangeAuditFromContext(ctx)
 	source := ChangeSourceFromContext(ctx)
@@ -357,6 +445,9 @@ func (r *ChangeLogRepository) Undo(ctx context.Context, userID, id string, maxAg
 			}
 			return err
 		}
+		if original.UndoOf != nil {
+			return fmt.Errorf("%w: undo entries cannot be undone", ErrChangeNotReversible)
+		}
 		if original.UndoneAt != nil {
 			return ErrChangeAlreadyUndone
 		}
@@ -374,7 +465,7 @@ func (r *ChangeLogRepository) Undo(ctx context.Context, userID, id string, maxAg
 		case ChangeEntitySavingsGoal:
 			undoBefore, undoAfter, err = undoSavingsGoalChange(ctx, tx, userID, original)
 		case ChangeEntityRecurringTransaction:
-			undoBefore, undoAfter, err = undoRecurringTransactionChange(ctx, tx, userID, original)
+			undoBefore, undoAfter, err = undoRecurringTransactionChange(ctx, tx, userID, original, today)
 		case ChangeEntityMSIPurchase:
 			undoBefore, undoAfter, err = undoMSIPurchaseChange(ctx, tx, userID, original, asOf)
 		case ChangeEntityYieldReconciliation:
@@ -383,7 +474,7 @@ func (r *ChangeLogRepository) Undo(ctx context.Context, userID, id string, maxAg
 			return ErrChangeNotReversible
 		}
 		if err != nil {
-			return translateUndoForeignKeyError(err)
+			return translateUndoConstraintError(err)
 		}
 
 		var undoneAt time.Time
@@ -436,12 +527,44 @@ func (r *ChangeLogRepository) Undo(ctx context.Context, userID, id string, maxAg
 	return result, nil
 }
 
-func translateUndoForeignKeyError(err error) error {
+func translateUndoConstraintError(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
-		return fmt.Errorf("%w: referenced resource no longer exists", ErrChangeNotReversible)
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23503":
+			return fmt.Errorf("%w: referenced resource no longer exists", ErrChangeNotReversible)
+		case "23505":
+			return fmt.Errorf("%w: recreated resource conflicts with an existing unique record", ErrChangeNotReversible)
+		}
 	}
 	return err
+}
+
+// hasTrackingBaselineChangedSince checks whether an account's balance tracking
+// baseline was turned off, newly enabled, or reconciled after since. Replaying
+// deleted ledger deltas onto a newer baseline would double-count or drift the
+// account balance.
+func hasTrackingBaselineChangedSince(ctx context.Context, tx pgx.Tx, userID string, account lockedAccount, since time.Time) (bool, error) {
+	if !account.trackingEnabled {
+		return true, nil
+	}
+	if account.trackingStartedAt != nil && account.trackingStartedAt.After(since) {
+		return true, nil
+	}
+	var baselineChanged bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM public.account_balance_entries
+			WHERE user_id = $1
+			  AND account_id = $2
+			  AND kind IN ('opening', 'reconciliation')
+			  AND created_at > $3
+		)
+	`, userID, account.id, since).Scan(&baselineChanged); err != nil {
+		return false, err
+	}
+	return baselineChanged, nil
 }
 
 func snapshotMatchesJSON(current any, expected json.RawMessage) (bool, error) {
@@ -499,10 +622,11 @@ func undoTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		if !matches {
 			return nil, nil, ErrChangeStateChanged
 		}
-		if err := deleteTransactionTx(ctx, tx, userID, current); err != nil {
+		reversedEntries, err := deleteTransactionTx(ctx, tx, userID, current)
+		if err != nil {
 			return nil, nil, err
 		}
-		return current, nil, nil
+		return newTransactionDeleteSnapshot(current, reversedEntries), nil, nil
 
 	case isUpdateChange(entry):
 		var current Transaction
@@ -537,39 +661,51 @@ func undoTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		if err := validateTransactionShape(target); err != nil {
 			return nil, nil, fmt.Errorf("%w: %v", ErrChangeNotReversible, err)
 		}
-		entries, err := loadTransactionBalanceEntries(ctx, tx, userID, current.ID)
-		if err != nil {
-			return nil, nil, err
-		}
-		accountIDs := append(transactionAccountIDs(current), transactionAccountIDs(target)...)
-		for _, balEntry := range entries {
-			accountIDs = append(accountIDs, balEntry.accountID)
-		}
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
-		if err != nil {
-			if errors.Is(err, ErrNotFound) {
-				return nil, nil, fmt.Errorf("%w: account no longer exists", ErrChangeNotReversible)
+		balanceShapeChanged := current.AccountID != target.AccountID ||
+			current.Type != target.Type ||
+			current.Amount != target.Amount ||
+			!equalOptionalString(current.TransferToAccount, target.TransferToAccount) ||
+			current.AffectsBalance != target.AffectsBalance ||
+			!equalOptionalString(current.CreditCardStatementID, target.CreditCardStatementID)
+
+		var accounts map[string]lockedAccount
+		var entries []balanceEntry
+		if balanceShapeChanged {
+			entries, err = loadTransactionBalanceEntries(ctx, tx, userID, current.ID)
+			if err != nil {
+				return nil, nil, err
 			}
-			return nil, nil, err
+			accountIDs := append(transactionAccountIDs(current), transactionAccountIDs(target)...)
+			for _, balEntry := range entries {
+				accountIDs = append(accountIDs, balEntry.accountID)
+			}
+			accounts, err = lockTransactionAccounts(ctx, tx, userID, accountIDs)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return nil, nil, fmt.Errorf("%w: account no longer exists", ErrChangeNotReversible)
+				}
+				return nil, nil, err
+			}
+			if err := validateTransactionAccounts(target, accounts); err != nil {
+				return nil, nil, err
+			}
+			if err := validateTransactionStatement(ctx, tx, userID, target); err != nil {
+				return nil, nil, err
+			}
+			if err := validateStatementBalanceTracking(target, accounts); err != nil {
+				return nil, nil, err
+			}
+			if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
+				return nil, nil, err
+			}
+			if _, err := tx.Exec(ctx, `
+				DELETE FROM public.account_balance_entries
+				WHERE user_id = $1 AND transaction_id = $2
+			`, userID, current.ID); err != nil {
+				return nil, nil, err
+			}
 		}
-		if err := validateTransactionAccounts(target, accounts); err != nil {
-			return nil, nil, err
-		}
-		if err := validateTransactionStatement(ctx, tx, userID, target); err != nil {
-			return nil, nil, err
-		}
-		if err := validateStatementBalanceTracking(target, accounts); err != nil {
-			return nil, nil, err
-		}
-		if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-			return nil, nil, err
-		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM public.account_balance_entries
-			WHERE user_id = $1 AND transaction_id = $2
-		`, userID, current.ID); err != nil {
-			return nil, nil, err
-		}
+
 		var restored Transaction
 		if err := scanTransaction(tx.QueryRow(ctx, `
 			UPDATE public.transactions SET
@@ -595,8 +731,10 @@ func undoTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		), &restored); err != nil {
 			return nil, nil, err
 		}
-		if err := applyTransactionEffects(ctx, tx, userID, restored, accounts); err != nil {
-			return nil, nil, err
+		if balanceShapeChanged {
+			if err := applyTransactionEffects(ctx, tx, userID, restored, accounts); err != nil {
+				return nil, nil, err
+			}
 		}
 		return current, restored, nil
 
@@ -612,32 +750,52 @@ func undoTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		if exists {
 			return nil, nil, ErrChangeStateChanged
 		}
-		var target Transaction
+		var target transactionDeleteSnapshot
 		if err := json.Unmarshal(entry.Before, &target); err != nil {
 			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
 		}
 		if target.MSIPurchaseID != nil {
 			return nil, nil, ErrChangeNotReversible
 		}
-		if err := validateTransactionShape(target); err != nil {
+		if err := validateTransactionShape(target.Transaction); err != nil {
 			return nil, nil, fmt.Errorf("%w: %v", ErrChangeNotReversible, err)
 		}
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, transactionAccountIDs(target))
+		accountIDs := transactionAccountIDs(target.Transaction)
+		for _, eff := range target.ReversedLedgerEntries {
+			accountIDs = append(accountIDs, eff.AccountID)
+		}
+		accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return nil, nil, fmt.Errorf("%w: account no longer exists", ErrChangeNotReversible)
 			}
 			return nil, nil, err
 		}
-		if err := validateTransactionAccounts(target, accounts); err != nil {
+		if err := validateTransactionAccounts(target.Transaction, accounts); err != nil {
 			return nil, nil, err
 		}
-		if err := validateTransactionStatement(ctx, tx, userID, target); err != nil {
+		if err := validateTransactionStatement(ctx, tx, userID, target.Transaction); err != nil {
 			return nil, nil, err
 		}
-		if err := validateStatementBalanceTracking(target, accounts); err != nil {
-			return nil, nil, err
+		if len(target.ReversedLedgerEntries) > 0 {
+			if err := validateStatementBalanceTracking(target.Transaction, accounts); err != nil {
+				return nil, nil, err
+			}
+			for _, eff := range target.ReversedLedgerEntries {
+				account, ok := accounts[eff.AccountID]
+				if !ok {
+					return nil, nil, fmt.Errorf("%w: ledger account no longer exists", ErrChangeNotReversible)
+				}
+				changed, err := hasTrackingBaselineChangedSince(ctx, tx, userID, account, entry.CreatedAt)
+				if err != nil {
+					return nil, nil, err
+				}
+				if changed {
+					return nil, nil, fmt.Errorf("%w: account balance tracking baseline changed after delete", ErrChangeNotReversible)
+				}
+			}
 		}
+
 		var recreated Transaction
 		if err := scanTransaction(tx.QueryRow(ctx, `
 			INSERT INTO public.transactions (
@@ -654,8 +812,21 @@ func undoTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		), &recreated); err != nil {
 			return nil, nil, err
 		}
-		if err := applyTransactionEffects(ctx, tx, userID, recreated, accounts); err != nil {
-			return nil, nil, err
+		// Replay ONLY the ledger effects that Delete actually reversed; a
+		// historical transaction that had no ledger entries stays ledger-free.
+		for _, eff := range target.ReversedLedgerEntries {
+			account := accounts[eff.AccountID]
+			if err := updateMaterializedBalance(ctx, tx, userID, account, eff.DeltaCents); err != nil {
+				return nil, nil, err
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO public.account_balance_entries (
+					user_id, account_id, transaction_id, kind, delta_cents
+				)
+				VALUES ($1, $2, $3, 'transaction', $4)
+			`, userID, eff.AccountID, recreated.ID, eff.DeltaCents); err != nil {
+				return nil, nil, err
+			}
 		}
 		return nil, recreated, nil
 
@@ -686,13 +857,13 @@ func ensureTransactionMutableTx(ctx context.Context, tx pgx.Tx, userID string, e
 	return nil
 }
 
-func deleteTransactionTx(ctx context.Context, tx pgx.Tx, userID string, existing Transaction) error {
+func deleteTransactionTx(ctx context.Context, tx pgx.Tx, userID string, existing Transaction) ([]balanceEntry, error) {
 	if err := ensureTransactionMutableTx(ctx, tx, userID, existing); err != nil {
-		return err
+		return nil, err
 	}
 	entries, err := loadTransactionBalanceEntries(ctx, tx, userID, existing.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	accountIDs := transactionAccountIDs(existing)
 	for _, balEntry := range entries {
@@ -700,13 +871,13 @@ func deleteTransactionTx(ctx context.Context, tx pgx.Tx, userID string, existing
 	}
 	accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-		return err
+		return nil, err
 	}
 	_, err = tx.Exec(ctx, `DELETE FROM public.transactions WHERE user_id = $1 AND id = $2`, userID, existing.ID)
-	return err
+	return entries, err
 }
 
 // --- Budget undo ---
@@ -925,36 +1096,26 @@ func undoSavingsGoalChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 
 // --- Recurring transaction undo ---
 
-func recurringOccurrencesFromDates(startDate, nextDate, frequency string) (int, error) {
-	start, err := time.Parse(time.DateOnly, startDate)
+func alignRecreatedRecurringSchedule(target recurringChangeSnapshot, today time.Time) (int, string, error) {
+	next, err := time.Parse(time.DateOnly, target.NextDate)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	next, err := time.Parse(time.DateOnly, nextDate)
-	if err != nil {
-		return 0, err
+	// If the template's next_date fell behind while deleted, realign to the
+	// first occurrence >= today so the next Process does not backfill missed
+	// charges (matching PR0's no-backfill rule).
+	if next.Before(today) {
+		return alignRecurringSchedule(target.StartDate, target.Frequency, today, true)
 	}
-	var occ int
-	switch frequency {
-	case "monthly":
-		occ = (next.Year()-start.Year())*12 + int(next.Month()-start.Month())
-	case "yearly":
-		occ = next.Year() - start.Year()
-	default:
-		return 0, fmt.Errorf("unsupported recurring frequency %q", frequency)
-	}
-	if occ < 0 {
-		occ = 0
-	}
-	return occ, nil
+	return target.OccurrencesGenerated, target.NextDate, nil
 }
 
-func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry AgentChangeLog) (any, any, error) {
+func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID string, entry AgentChangeLog, today time.Time) (any, any, error) {
 	switch {
 	case isCreateChange(entry):
-		var current RecurringTransaction
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
-			SELECT `+recurringTransactionColumns+`
+		var current recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
+			SELECT `+recurringTransactionSnapshotColumns+`
 			FROM public.recurring_transactions
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
@@ -977,9 +1138,9 @@ func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID strin
 		return current, nil, nil
 
 	case isUpdateChange(entry):
-		var current RecurringTransaction
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
-			SELECT `+recurringTransactionColumns+`
+		var current recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
+			SELECT `+recurringTransactionSnapshotColumns+`
 			FROM public.recurring_transactions
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
@@ -996,16 +1157,12 @@ func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID strin
 		if !matches {
 			return nil, nil, ErrChangeStateChanged
 		}
-		var target RecurringTransaction
+		var target recurringChangeSnapshot
 		if err := json.Unmarshal(entry.Before, &target); err != nil {
 			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
 		}
-		occurrences, err := recurringOccurrencesFromDates(target.StartDate, target.NextDate, target.Frequency)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%w: %v", ErrChangeNotReversible, err)
-		}
-		var restored RecurringTransaction
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
+		var restored recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			UPDATE public.recurring_transactions SET
 				account_id            = $3,
 				category_id           = $4,
@@ -1019,10 +1176,10 @@ func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID strin
 				occurrences_generated = $12,
 				updated_at            = now()
 			WHERE user_id = $1 AND id = $2
-			RETURNING `+recurringTransactionColumns,
+			RETURNING `+recurringTransactionSnapshotColumns,
 			userID, entry.EntityID, target.AccountID, target.CategoryID, target.Description,
 			target.Merchant, target.Amount, target.Frequency, target.StartDate,
-			target.NextDate, target.IsActive, occurrences,
+			target.NextDate, target.IsActive, target.OccurrencesGenerated,
 		), &restored); err != nil {
 			return nil, nil, err
 		}
@@ -1040,25 +1197,25 @@ func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID strin
 		if exists {
 			return nil, nil, ErrChangeStateChanged
 		}
-		var target RecurringTransaction
+		var target recurringChangeSnapshot
 		if err := json.Unmarshal(entry.Before, &target); err != nil {
 			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
 		}
-		occurrences, err := recurringOccurrencesFromDates(target.StartDate, target.NextDate, target.Frequency)
+		occurrences, nextDate, err := alignRecreatedRecurringSchedule(target, today)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w: %v", ErrChangeNotReversible, err)
 		}
-		var recreated RecurringTransaction
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
+		var recreated recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			INSERT INTO public.recurring_transactions (
 				id, user_id, account_id, category_id, description, merchant,
 				amount, frequency, start_date, next_date, is_active, occurrences_generated
 			)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-			RETURNING `+recurringTransactionColumns,
+			RETURNING `+recurringTransactionSnapshotColumns,
 			entry.EntityID, userID, target.AccountID, target.CategoryID, target.Description,
 			target.Merchant, target.Amount, target.Frequency, target.StartDate,
-			target.NextDate, target.IsActive, occurrences,
+			nextDate, target.IsActive, occurrences,
 		), &recreated); err != nil {
 			return nil, nil, err
 		}
@@ -1074,30 +1231,35 @@ func undoRecurringTransactionChange(ctx context.Context, tx pgx.Tx, userID strin
 func undoMSIPurchaseChange(ctx context.Context, tx pgx.Tx, userID string, entry AgentChangeLog, asOf string) (any, any, error) {
 	switch {
 	case isCreateChange(entry):
-		var lockedID string
-		if err := tx.QueryRow(ctx, `
-			SELECT id FROM public.msi_purchases WHERE user_id = $1 AND id = $2 FOR UPDATE
-		`, userID, entry.EntityID).Scan(&lockedID); err != nil {
+		var locked MSIPurchase
+		if err := scanMSIPurchase(tx.QueryRow(ctx, `
+			SELECT `+msiPurchaseColumns+`
+			FROM public.msi_purchases
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, entry.EntityID), &locked); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, nil, ErrChangeStateChanged
 			}
 			return nil, nil, err
 		}
-		var current MSIPurchase
-		if err := loadMSIPurchaseWithProgress(ctx, tx, userID, entry.EntityID, asOf, &current); err != nil {
-			return nil, nil, err
-		}
-		matches, err := snapshotMatchesJSON(current, entry.After)
+		currentSnap := msiSnapshotFromPurchase(locked)
+		matches, err := snapshotMatchesJSON(currentSnap, entry.After)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !matches {
 			return nil, nil, ErrChangeStateChanged
 		}
-		if err := deleteMSIPurchaseTx(ctx, tx, userID, entry.EntityID, current.AccountID); err != nil {
+		var derived MSIPurchase
+		if err := loadMSIPurchaseWithProgress(ctx, tx, userID, entry.EntityID, asOf, &derived); err != nil {
 			return nil, nil, err
 		}
-		return current, nil, nil
+		reversedEntries, hadPurchaseEntry, err := deleteMSIPurchaseTx(ctx, tx, userID, entry.EntityID, locked.AccountID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return newMSIDeleteSnapshot(locked, derived.InstallmentsPaid > 0, hadPurchaseEntry, reversedEntries), nil, nil
 
 	case isUpdateChange(entry):
 		var locked MSIPurchase
@@ -1112,18 +1274,15 @@ func undoMSIPurchaseChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 			}
 			return nil, nil, err
 		}
-		var current MSIPurchase
-		if err := loadMSIPurchaseWithProgress(ctx, tx, userID, entry.EntityID, asOf, &current); err != nil {
-			return nil, nil, err
-		}
-		matches, err := snapshotMatchesJSON(current, entry.After)
+		currentSnap := msiSnapshotFromPurchase(locked)
+		matches, err := snapshotMatchesJSON(currentSnap, entry.After)
 		if err != nil {
 			return nil, nil, err
 		}
 		if !matches {
 			return nil, nil, ErrChangeStateChanged
 		}
-		var target MSIPurchase
+		var target msiPersistedSnapshot
 		if err := json.Unmarshal(entry.Before, &target); err != nil {
 			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
 		}
@@ -1139,7 +1298,7 @@ func undoMSIPurchaseChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		if err != nil {
 			return nil, nil, err
 		}
-		return current, restored, nil
+		return currentSnap, msiSnapshotFromPurchase(restored), nil
 
 	case isDeleteChange(entry):
 		var exists bool
@@ -1153,14 +1312,18 @@ func undoMSIPurchaseChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		if exists {
 			return nil, nil, ErrChangeStateChanged
 		}
-		var target MSIPurchase
+		var target msiDeleteSnapshot
 		if err := json.Unmarshal(entry.Before, &target); err != nil {
 			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
 		}
-		if target.InstallmentsPaid > 0 {
+		if target.HadPaidInstallments {
 			return nil, nil, fmt.Errorf("%w: deleted MSI purchase already had paid installments", ErrChangeNotReversible)
 		}
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, []string{target.AccountID})
+		accountIDs := []string{target.AccountID}
+		for _, eff := range target.ReversedLedgerEntries {
+			accountIDs = append(accountIDs, eff.AccountID)
+		}
+		accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
 				return nil, nil, fmt.Errorf("%w: credit account no longer exists", ErrChangeNotReversible)
@@ -1168,9 +1331,23 @@ func undoMSIPurchaseChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 			return nil, nil, err
 		}
 		account := accounts[target.AccountID]
-		if account.typeName != "credit" || !account.trackingEnabled {
-			return nil, nil, fmt.Errorf("%w: credit account is no longer eligible for MSI", ErrChangeNotReversible)
+		if account.typeName != "credit" {
+			return nil, nil, fmt.Errorf("%w: account is no longer a credit account", ErrChangeNotReversible)
 		}
+		if target.HadPurchaseEntry {
+			changed, err := hasTrackingBaselineChangedSince(ctx, tx, userID, account, entry.CreatedAt)
+			if err != nil {
+				return nil, nil, err
+			}
+			if changed {
+				return nil, nil, fmt.Errorf("%w: credit account balance tracking baseline changed after delete", ErrChangeNotReversible)
+			}
+		} else if len(target.ReversedLedgerEntries) > 0 {
+			// Legacy per-installment ledger entries cannot be reconstructed by
+			// applying a principal entry.
+			return nil, nil, fmt.Errorf("%w: deleted legacy MSI purchase had per-installment ledger entries", ErrChangeNotReversible)
+		}
+
 		in := MSIPurchaseInput{
 			AccountID:        target.AccountID,
 			CategoryID:       target.CategoryID,
@@ -1195,16 +1372,17 @@ func undoMSIPurchaseChange(ctx context.Context, tx pgx.Tx, userID string, entry 
 		), &m); err != nil {
 			return nil, nil, err
 		}
-		if err := applyMSIPurchaseBalance(ctx, tx, userID, m.ID, in.TotalAmount, account); err != nil {
-			return nil, nil, err
+		// Replay the principal charge ONLY if Delete actually reversed one.
+		// Historical pre-tracking MSI purchases stay ledger-free on recreate.
+		if target.HadPurchaseEntry {
+			if err := applyMSIPurchaseBalance(ctx, tx, userID, m.ID, in.TotalAmount, account); err != nil {
+				return nil, nil, err
+			}
 		}
 		if err := insertMSIInstallments(ctx, tx, userID, m.ID, in); err != nil {
 			return nil, nil, err
 		}
-		if err := loadMSIPurchaseWithProgress(ctx, tx, userID, m.ID, asOf, &m); err != nil {
-			return nil, nil, err
-		}
-		return nil, m, nil
+		return nil, msiSnapshotFromPurchase(m), nil
 
 	default:
 		return nil, nil, ErrChangeNotReversible

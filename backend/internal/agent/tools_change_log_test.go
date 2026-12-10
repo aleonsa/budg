@@ -101,6 +101,7 @@ func TestListRecentChangesTool(t *testing.T) {
 func TestUndoChangeToolProposeThenExecuteAndRejections(t *testing.T) {
 	now := time.Now().UTC()
 	undoneAt := now.Add(-time.Minute)
+	undoOf := "chg-active"
 	txAfter, _ := json.Marshal(store.Transaction{
 		ID: "tx-1", AccountID: "acc-bbva", Type: "expense", Amount: 12000,
 		Date: "2026-08-14", Description: "Comida",
@@ -123,6 +124,11 @@ func TestUndoChangeToolProposeThenExecuteAndRejections(t *testing.T) {
 			Tool: "create_transaction", EntityType: store.ChangeEntityTransaction, EntityID: "tx-3",
 			After: txAfter,
 		},
+		{
+			ID: "chg-undo-entry", CreatedAt: now.Add(-30 * time.Minute), Source: store.ChangeSourceMCP,
+			Tool: "undo_change", EntityType: store.ChangeEntityTransaction, EntityID: "tx-1",
+			Before: txAfter, UndoOf: &undoOf,
+		},
 	}
 	confirmer, err := NewConfirmer([]byte("0123456789abcdef0123456789abcdef"), 5*time.Minute)
 	if err != nil {
@@ -139,6 +145,7 @@ func TestUndoChangeToolProposeThenExecuteAndRejections(t *testing.T) {
 		{"not found", `{"changeId":"chg-missing"}`},
 		{"already undone", `{"changeId":"chg-undone"}`},
 		{"expired", `{"changeId":"chg-old"}`},
+		{"undo entry cannot be undone", `{"changeId":"chg-undo-entry"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			res := callTool(t, registry, "undo_change", tc.args)
