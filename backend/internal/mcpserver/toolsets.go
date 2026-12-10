@@ -1,0 +1,165 @@
+package mcpserver
+
+import (
+	"errors"
+	"strings"
+)
+
+const (
+	ToolsetCore     = "core"
+	ToolsetCards    = "cards"
+	ToolsetLoans    = "loans"
+	ToolsetPlanning = "planning"
+	ToolsetAdmin    = "admin"
+)
+
+var validToolsets = map[string]struct{}{
+	ToolsetCore:     {},
+	ToolsetCards:    {},
+	ToolsetLoans:    {},
+	ToolsetPlanning: {},
+	ToolsetAdmin:    {},
+}
+
+// toolToolset classifies every known MCP tool into its functional group.
+// cards, loans, and admin are valid empty groups until their agent tools exist;
+// list_recent_changes and undo_change are pre-mapped to core so they land in
+// the default toolset automatically once registered in internal/agent.
+var toolToolset = map[string]string{
+	// core: primary reads, transactions, and change-log undo.
+	"list_accounts":          ToolsetCore,
+	"list_categories":        ToolsetCore,
+	"search_transactions":    ToolsetCore,
+	"get_financial_summary":  ToolsetCore,
+	"get_cash_flow_forecast": ToolsetCore,
+	"create_transaction":     ToolsetCore,
+	"update_transaction":     ToolsetCore,
+	"delete_transaction":     ToolsetCore,
+	"list_recent_changes":    ToolsetCore,
+	"undo_change":            ToolsetCore,
+
+	// planning: budgets, savings goals, recurring templates, MSI, and yields.
+	"list_budgets":                 ToolsetPlanning,
+	"create_budget":                ToolsetPlanning,
+	"update_budget":                ToolsetPlanning,
+	"delete_budget":                ToolsetPlanning,
+	"list_savings_goals":           ToolsetPlanning,
+	"create_savings_goal":          ToolsetPlanning,
+	"update_savings_goal":          ToolsetPlanning,
+	"delete_savings_goal":          ToolsetPlanning,
+	"list_recurring_transactions":  ToolsetPlanning,
+	"create_recurring_transaction": ToolsetPlanning,
+	"update_recurring_transaction": ToolsetPlanning,
+	"delete_recurring_transaction": ToolsetPlanning,
+	"list_msi_purchases":           ToolsetPlanning,
+	"create_msi_purchase":          ToolsetPlanning,
+	"update_msi_purchase":          ToolsetPlanning,
+	"delete_msi_purchase":          ToolsetPlanning,
+	"list_account_yields":          ToolsetPlanning,
+	"reconcile_account_yield":      ToolsetPlanning,
+
+	// cards (prepared; no tools registered in internal/agent yet):
+	// list_credit_card_statements, pay_credit_card.
+	"list_credit_card_statements": ToolsetCards,
+	"pay_credit_card":             ToolsetCards,
+
+	// loans (prepared; no tools registered in internal/agent yet):
+	// list_loans, get_loan, pay_loan_installment, add_loan_extra_payment.
+	"list_loans":             ToolsetLoans,
+	"get_loan":               ToolsetLoans,
+	"pay_loan_installment":   ToolsetLoans,
+	"add_loan_extra_payment": ToolsetLoans,
+
+	// admin (prepared; no tools registered in internal/agent yet):
+	// create_account, update_account, reconcile_account_balance,
+	// create_category, update_category.
+	"create_account":            ToolsetAdmin,
+	"update_account":            ToolsetAdmin,
+	"reconcile_account_balance": ToolsetAdmin,
+	"create_category":           ToolsetAdmin,
+	"update_category":           ToolsetAdmin,
+}
+
+// toolDescriptions provides short Spanish descriptions with one concrete
+// arguments example per tool, tailored for small local models. They live in
+// the MCP adapter so internal/agent definitions stay untouched.
+var toolDescriptions = map[string]string{
+	"list_accounts":                `Lista las cuentas con saldo y crédito disponible. Ejemplo: {"includeInactive": false}`,
+	"list_categories":              `Lista las categorías de gasto o ingreso. Ejemplo: {"kind": "expense"}`,
+	"search_transactions":          `Busca movimientos por fecha, tipo, cuenta o categoría. Ejemplo: {"startDate": "2026-12-01", "accountId": "Banamex Oro", "limit": 20}`,
+	"get_financial_summary":        `Resume ingresos, gastos y balance neto en un rango de fechas. Ejemplo: {"startDate": "2026-12-01", "endDate": "2026-12-31"}`,
+	"get_cash_flow_forecast":       `Proyecta saldo líquido y pagos programados a 30, 60 o 90 días. Ejemplo: {"daysAhead": 30}`,
+	"list_recent_changes":          `Lista los cambios recientes registrados en la bitácora. Ejemplo: {"limit": 10}`,
+	"create_transaction":           `Registra un gasto, ingreso o transferencia. Ejemplo: {"type": "expense", "amount": "250.50", "accountId": "4915", "categoryId": "Comida", "date": "2026-12-03", "description": "Tacos"}`,
+	"update_transaction":           `Corrige monto, categoría, fecha, descripción o comercio de un movimiento. Ejemplo: {"transactionId": "<uuid>", "amount": "300.00", "categoryId": "Comida"}`,
+	"delete_transaction":           `Elimina un movimiento existente por su ID. Ejemplo: {"transactionId": "<uuid>"}`,
+	"undo_change":                  `Deshace un cambio de la bitácora por su ID. Ejemplo: {"changeId": "<uuid>"}`,
+	"list_budgets":                 `Lista presupuestos con monto, gastado y restante del ciclo actual. Ejemplo: {}`,
+	"create_budget":                `Crea un presupuesto semanal, mensual o anual (categoryId null = general). Ejemplo: {"categoryId": "Comida", "amount": "4000.00", "period": "monthly", "startDate": "2026-12-01"}`,
+	"update_budget":                `Reemplaza categoría, monto, periodo y fecha de inicio de un presupuesto. Ejemplo: {"budgetId": "<uuid>", "categoryId": "Comida", "amount": "4500.00", "period": "monthly", "startDate": "2026-12-01"}`,
+	"delete_budget":                `Elimina un presupuesto existente por su ID. Ejemplo: {"budgetId": "<uuid>"}`,
+	"list_savings_goals":           `Lista metas de ahorro con progreso y monto restante. Ejemplo: {"includeCompleted": false}`,
+	"create_savings_goal":          `Crea una meta de ahorro con saldo inicial cero. Ejemplo: {"name": "Fondo de emergencia", "targetAmount": "50000.00", "accountId": "Nómina", "order": 0}`,
+	"update_savings_goal":          `Reemplaza nombre, objetivo, fecha, cuenta y orden de una meta de ahorro. Ejemplo: {"goalId": "<uuid>", "name": "Vacaciones", "targetAmount": "20000.00", "accountId": "Nómina", "order": 1}`,
+	"delete_savings_goal":          `Elimina una meta de ahorro por su ID. Ejemplo: {"goalId": "<uuid>"}`,
+	"list_recurring_transactions":  `Lista gastos recurrentes y su próxima fecha de aplicación. Ejemplo: {"includeInactive": false}`,
+	"create_recurring_transaction": `Crea una plantilla de gasto recurrente mensual o anual. Ejemplo: {"accountId": "4915", "categoryId": "Suscripciones", "description": "Spotify", "amount": "129.00", "frequency": "monthly", "startDate": "2026-12-01"}`,
+	"update_recurring_transaction": `Reemplaza todos los campos de un gasto recurrente existente. Ejemplo: {"recurringId": "<uuid>", "accountId": "4915", "description": "Spotify", "amount": "149.00", "frequency": "monthly", "startDate": "2026-12-01", "isActive": true}`,
+	"delete_recurring_transaction": `Elimina una plantilla de gasto recurrente por su ID. Ejemplo: {"recurringId": "<uuid>"}`,
+	"list_msi_purchases":           `Lista compras a meses sin intereses con cuotas y deuda restante. Ejemplo: {"status": "active"}`,
+	"create_msi_purchase":          `Registra una compra a meses sin intereses en una tarjeta de crédito. Ejemplo: {"accountId": "Banamex Oro", "categoryId": "Tecnología", "description": "Laptop", "totalAmount": "18000.00", "installmentCount": 12, "startDate": "2026-12-01"}`,
+	"update_msi_purchase":          `Reemplaza una compra MSI y regenera su calendario de mensualidades. Ejemplo: {"msiPurchaseId": "<uuid>", "accountId": "Banamex Oro", "description": "Laptop", "totalAmount": "18000.00", "installmentCount": 6, "startDate": "2026-12-01"}`,
+	"delete_msi_purchase":          `Elimina una compra MSI por su ID. Ejemplo: {"msiPurchaseId": "<uuid>"}`,
+	"list_account_yields":          `Lista cuentas de ahorro con tasa anual y rendimiento estimado. Ejemplo: {}`,
+	"reconcile_account_yield":      `Concilia el saldo real de una cuenta de ahorro y registra rendimientos. Ejemplo: {"accountId": "Nómina", "expectedBudgBalance": "10000.00", "currentBalance": "10120.50"}`,
+}
+
+// parseToolsets parses a comma-separated MCP_TOOLSETS env value. An empty value
+// defaults to ["core"]. Unknown or blank entries are rejected.
+func parseToolsets(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return []string{ToolsetCore}, nil
+	}
+	parts := strings.Split(raw, ",")
+	return validateToolsets(parts)
+}
+
+func validateToolsets(list []string) ([]string, error) {
+	if len(list) == 0 {
+		return []string{ToolsetCore}, nil
+	}
+	seen := make(map[string]struct{}, len(list))
+	result := make([]string, 0, len(list))
+	for _, entry := range list {
+		name := strings.ToLower(strings.TrimSpace(entry))
+		if name == "" {
+			return nil, errors.New("MCP_TOOLSETS must be a comma-separated list of: core, cards, loans, planning, admin")
+		}
+		if _, ok := validToolsets[name]; !ok {
+			return nil, errors.New("MCP_TOOLSETS must be a comma-separated list of: core, cards, loans, planning, admin")
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		result = append(result, name)
+	}
+	return result, nil
+}
+
+func toolsetSet(list []string) map[string]struct{} {
+	set := make(map[string]struct{}, len(list))
+	for _, name := range list {
+		set[name] = struct{}{}
+	}
+	return set
+}
+
+func isToolInToolsets(toolName string, enabled map[string]struct{}) bool {
+	group, ok := toolToolset[toolName]
+	if !ok {
+		return false
+	}
+	_, active := enabled[group]
+	return active
+}

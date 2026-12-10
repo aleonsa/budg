@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"sync"
@@ -15,8 +16,11 @@ import (
 )
 
 const (
-	testUserID    = "421d22c6-1f2f-465f-aaf8-27ffcbfcb920"
-	testAccountID = "90405133-59ae-408a-9ebf-c56ac82f3437"
+	testUserID       = "421d22c6-1f2f-465f-aaf8-27ffcbfcb920"
+	testAccountID    = "90405133-59ae-408a-9ebf-c56ac82f3437"
+	testAccountID2   = "a1111111-1111-4111-8111-111111111111"
+	testCategoryID   = "c1111111-1111-4111-8111-111111111111"
+	testCategoryIDIn = "c2222222-2222-4222-8222-222222222222"
 )
 
 // fakeStore implements only what these tests exercise. The embedded nil
@@ -25,9 +29,13 @@ const (
 type fakeStore struct {
 	agent.Store
 
-	mu      sync.Mutex
-	users   []string
-	creates []store.TransactionInput
+	mu           sync.Mutex
+	users        []string
+	accounts     []store.Account
+	categories   []store.Category
+	transactions []store.Transaction
+	creates      []store.TransactionInput
+	reconciles   []store.YieldReconciliationInput
 }
 
 func (f *fakeStore) record(userID string) {
@@ -38,21 +46,46 @@ func (f *fakeStore) record(userID string) {
 
 func (f *fakeStore) ListAccounts(_ context.Context, userID string) ([]store.Account, error) {
 	f.record(userID)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.accounts != nil {
+		return f.accounts, nil
+	}
 	balance := int64(150000)
-	return []store.Account{{
-		ID: testAccountID, Name: "Nómina", Type: "debit", Institution: "Banco",
-		Last4: "1234", Currency: "MXN", BalanceCents: &balance, IsActive: true,
-	}}, nil
+	creditLimit := int64(500000)
+	availCredit := int64(420000)
+	return []store.Account{
+		{
+			ID: testAccountID, Name: "Nómina", Type: "debit", Institution: "Banco",
+			Last4: "1234", Currency: "MXN", BalanceCents: &balance,
+			BalanceTrackingEnabled: true, IsActive: true,
+		},
+		{
+			ID: testAccountID2, Name: "Banamex Oro", Type: "credit", Institution: "Banamex",
+			Last4: "4915", Currency: "MXN", CreditLimitCents: &creditLimit,
+			AvailableCreditCents: &availCredit, IsActive: true,
+		},
+	}, nil
 }
 
 func (f *fakeStore) ListCategories(_ context.Context, userID string) ([]store.Category, error) {
 	f.record(userID)
-	return []store.Category{}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.categories != nil {
+		return f.categories, nil
+	}
+	return []store.Category{
+		{ID: testCategoryID, Name: "Alimentación", Kind: "expense"},
+		{ID: testCategoryIDIn, Name: "Intereses", Kind: "income"},
+	}, nil
 }
 
 func (f *fakeStore) ListTransactions(_ context.Context, userID string) ([]store.Transaction, error) {
 	f.record(userID)
-	return []store.Transaction{}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.transactions, nil
 }
 
 func (f *fakeStore) ListBudgets(_ context.Context, userID string) ([]store.Budget, error) {
@@ -88,13 +121,26 @@ func (f *fakeStore) CreateTransaction(_ context.Context, userID string, in store
 	return store.Transaction{ID: "8ff40936-75b2-4ff1-9096-8f456e69b906"}, nil
 }
 
+func (f *fakeStore) ReconcileYield(_ context.Context, userID, _ string, in store.YieldReconciliationInput) (store.YieldReconciliationResult, error) {
+	f.record(userID)
+	f.mu.Lock()
+	f.reconciles = append(f.reconciles, in)
+	f.mu.Unlock()
+	return store.YieldReconciliationResult{
+		Reconciliation: store.YieldReconciliation{
+			ID:         "d1111111-1111-4111-8111-111111111111",
+			YieldCents: in.YieldCents,
+		},
+	}, nil
+}
+
 func (f *fakeStore) writeCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.creates)
 }
 
-func connect(t *testing.T, fake *fakeStore, enableWrites bool) *mcp.ClientSession {
+func connect(t *testing.T, fake *fakeStore, enableWrites bool, toolsets ...string) *mcp.ClientSession {
 	t.Helper()
 	var confirmer *agent.Confirmer
 	if enableWrites {
@@ -109,6 +155,7 @@ func connect(t *testing.T, fake *fakeStore, enableWrites bool) *mcp.ClientSessio
 		Confirmer:    confirmer,
 		UserID:       testUserID,
 		EnableWrites: enableWrites,
+		Toolsets:     toolsets,
 		Now:          func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) },
 	})
 	if err != nil {
@@ -157,9 +204,9 @@ func decodeResult(t *testing.T, result *mcp.CallToolResult) agent.ToolResult {
 	return decoded
 }
 
-func createTransactionArgs(amountCents int) map[string]any {
+func createTransactionArgs(amount string) map[string]any {
 	return map[string]any{
-		"type": "expense", "amountCents": amountCents, "accountId": testAccountID,
+		"type": "expense", "amount": amount, "accountId": testAccountID,
 		"categoryId": nil, "date": "2026-12-03", "description": "Tacos",
 		"merchant": nil, "transferToAccountId": nil,
 	}
@@ -170,6 +217,9 @@ func proposalToken(t *testing.T, session *mcp.ClientSession, args map[string]any
 	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: args})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("proposal failed unexpectedly: %+v", decodeResult(t, result))
 	}
 	var data struct {
 		ConfirmationToken string `json:"confirmationToken"`
@@ -189,13 +239,22 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 	session := connect(t, fake, false)
 	tools := listTools(t, session)
 
-	for _, name := range []string{"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "list_budgets", "list_savings_goals", "list_msi_purchases", "get_cash_flow_forecast"} {
+	for _, name := range []string{"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "get_cash_flow_forecast"} {
 		tool, ok := tools[name]
 		if !ok {
-			t.Fatalf("read tool %q is missing", name)
+			t.Fatalf("core read tool %q is missing", name)
 		}
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 			t.Errorf("tool %q is not annotated read-only", name)
+		}
+		if !strings.Contains(tool.Description, "Ejemplo:") {
+			t.Errorf("tool %q description lacks example: %q", name, tool.Description)
+		}
+	}
+	// Default toolset is core only, so planning tools must not be exposed.
+	for _, hidden := range []string{"list_budgets", "list_savings_goals", "list_msi_purchases", "list_recurring_transactions", "list_account_yields"} {
+		if _, ok := tools[hidden]; ok {
+			t.Errorf("planning tool %q should not be exposed in default core toolset", hidden)
 		}
 	}
 	for name := range tools {
@@ -207,7 +266,7 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 	}
 
 	// A direct call to a write tool must fail and must not reach the store.
-	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: createTransactionArgs(5000)}); err == nil {
+	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: createTransactionArgs("50.00")}); err == nil {
 		t.Fatal("create_transaction succeeded with writes disabled")
 	}
 	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_accounts", Arguments: map[string]any{}}); err != nil {
@@ -216,6 +275,28 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 	if got := fake.writeCount(); got != 0 {
 		t.Fatalf("store writes = %d, want 0", got)
 	}
+}
+
+func TestToolsetFiltering(t *testing.T) {
+	t.Run("core plus planning exposes planning tools", func(t *testing.T) {
+		session := connect(t, &fakeStore{}, true, ToolsetCore, ToolsetPlanning)
+		tools := listTools(t, session)
+		for _, name := range []string{"list_accounts", "create_transaction", "list_budgets", "create_budget", "list_savings_goals", "list_msi_purchases", "reconcile_account_yield"} {
+			if _, ok := tools[name]; !ok {
+				t.Errorf("expected tool %q to be registered", name)
+			}
+		}
+	})
+
+	t.Run("empty future toolsets are valid", func(t *testing.T) {
+		for _, emptyGroup := range []string{ToolsetCards, ToolsetLoans, ToolsetAdmin} {
+			session := connect(t, &fakeStore{}, true, emptyGroup)
+			tools := listTools(t, session)
+			if len(tools) != 0 {
+				t.Errorf("toolset %q registered %d tools, want 0", emptyGroup, len(tools))
+			}
+		}
+	})
 }
 
 func TestReadToolsAreScopedToConfiguredUser(t *testing.T) {
@@ -232,6 +313,10 @@ func TestReadToolsAreScopedToConfiguredUser(t *testing.T) {
 	}
 	if !result.IsError {
 		t.Fatal("list_accounts accepted an unexpected userId argument")
+	}
+	decodedErr := decodeResult(t, result)
+	if len(decodedErr.NextActions) == 0 {
+		t.Fatal("rejected unknown argument must include nextActions")
 	}
 
 	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_accounts", Arguments: map[string]any{}}); err != nil {
@@ -265,6 +350,9 @@ func TestWriteToolsRequireConfirmationRoundTrip(t *testing.T) {
 	if !strings.Contains(string(schema), confirmationTokenField) {
 		t.Error("write tool schema does not advertise confirmationToken")
 	}
+	if strings.Contains(string(schema), `"amountCents"`) || !strings.Contains(string(schema), `"amount"`) {
+		t.Errorf("create_transaction schema must expose amount (not amountCents): %s", string(schema))
+	}
 	if del := tools["delete_transaction"]; del == nil || del.Annotations == nil || del.Annotations.DestructiveHint == nil || !*del.Annotations.DestructiveHint {
 		t.Error("delete_transaction must be annotated destructive")
 	}
@@ -273,13 +361,13 @@ func TestWriteToolsRequireConfirmationRoundTrip(t *testing.T) {
 		t.Error("read tool schema must not advertise confirmationToken")
 	}
 
-	token := proposalToken(t, session, createTransactionArgs(5000))
+	token := proposalToken(t, session, createTransactionArgs("50.00"))
 	if got := fake.writeCount(); got != 0 {
 		t.Fatalf("proposal wrote %d rows, want 0", got)
 	}
 
 	t.Run("a token for different arguments does not execute", func(t *testing.T) {
-		args := createTransactionArgs(999999)
+		args := createTransactionArgs("9999.99")
 		args[confirmationTokenField] = token
 		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: args})
 		if err != nil {
@@ -292,7 +380,7 @@ func TestWriteToolsRequireConfirmationRoundTrip(t *testing.T) {
 	})
 
 	t.Run("a forged token does not execute", func(t *testing.T) {
-		args := createTransactionArgs(5000)
+		args := createTransactionArgs("50.00")
 		args[confirmationTokenField] = "forged.token"
 		if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: args}); err != nil {
 			t.Fatal(err)
@@ -303,7 +391,7 @@ func TestWriteToolsRequireConfirmationRoundTrip(t *testing.T) {
 	})
 
 	t.Run("the matching token executes exactly once per call with a stable idempotency key", func(t *testing.T) {
-		args := createTransactionArgs(5000)
+		args := createTransactionArgs("50.00")
 		args[confirmationTokenField] = token
 		for range 2 {
 			result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: args})
@@ -325,6 +413,332 @@ func TestWriteToolsRequireConfirmationRoundTrip(t *testing.T) {
 		}
 		if first.Amount != 5000 {
 			t.Fatalf("amount = %d, want 5000", first.Amount)
+		}
+	})
+}
+
+// TestConfirmationTokenBindsResolvedIDsAndCents explicitly verifies the
+// critical security/reliability invariant: the HMAC inside confirmationToken is
+// signed over the resolved UUIDs and integer cents (never raw names or peso
+// strings), and repeating the call with the same user arguments (or equivalent
+// references) resolves identically and verifies.
+func TestConfirmationTokenBindsResolvedIDsAndCents(t *testing.T) {
+	fake := &fakeStore{}
+	session := connect(t, fake, true)
+
+	userArgs := map[string]any{
+		"type":        "expense",
+		"amount":      "250.50",
+		"accountId":   "nomina",       // accentless lowercase name
+		"categoryId":  "alimentacion", // accentless lowercase category name
+		"date":        "2026-12-03",
+		"description": "Supermercado",
+	}
+
+	// Step 1: propose with friendly name/pesos arguments (omitting optional nulls).
+	proposalRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "create_transaction",
+		Arguments: userArgs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proposalRes.IsError {
+		t.Fatalf("proposal returned error: %+v", decodeResult(t, proposalRes))
+	}
+	var proposalData struct {
+		ConfirmationToken string         `json:"confirmationToken"`
+		Proposal          map[string]any `json:"proposal"`
+	}
+	if err := json.Unmarshal(decodeResult(t, proposalRes).Data, &proposalData); err != nil {
+		t.Fatal(err)
+	}
+	if proposalData.ConfirmationToken == "" {
+		t.Fatal("missing confirmationToken")
+	}
+	// Proposal JSON keeps amountCents and adds readable peso string.
+	if proposalData.Proposal["amountCents"] != float64(25050) || proposalData.Proposal["amount"] != "$250.50" {
+		t.Fatalf("proposal missing formatted amount alongside cents: %+v", proposalData.Proposal)
+	}
+
+	// Decode the token payload directly and verify it signed resolved IDs + cents.
+	encodedPayload, _, ok := strings.Cut(proposalData.ConfirmationToken, ".")
+	if !ok {
+		t.Fatalf("malformed token %q", proposalData.ConfirmationToken)
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(encodedPayload)
+	if err != nil {
+		t.Fatalf("decode token payload: %v", err)
+	}
+	var signed struct {
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := json.Unmarshal(payloadBytes, &signed); err != nil {
+		t.Fatalf("unmarshal token payload: %v", err)
+	}
+	if signed.Arguments["accountId"] != testAccountID {
+		t.Fatalf("token signed accountId = %v, want resolved UUID %q", signed.Arguments["accountId"], testAccountID)
+	}
+	if signed.Arguments["categoryId"] != testCategoryID {
+		t.Fatalf("token signed categoryId = %v, want resolved UUID %q", signed.Arguments["categoryId"], testCategoryID)
+	}
+	if signed.Arguments["amountCents"] != float64(25050) {
+		t.Fatalf("token signed amountCents = %v, want 25050", signed.Arguments["amountCents"])
+	}
+	if _, hasRawAmount := signed.Arguments["amount"]; hasRawAmount {
+		t.Fatalf("token must sign translated agent arguments, not raw amount: %+v", signed.Arguments)
+	}
+
+	// Step 2a: changing account to a different one must NOT verify/execute.
+	wrongAccountArgs := map[string]any{
+		"type":                 "expense",
+		"amount":               "250.50",
+		"accountId":            "4915", // Banamex Oro, not Nómina
+		"categoryId":           "alimentacion",
+		"date":                 "2026-12-03",
+		"description":          "Supermercado",
+		confirmationTokenField: proposalData.ConfirmationToken,
+	}
+	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: wrongAccountArgs}); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.writeCount(); got != 0 {
+		t.Fatalf("different account wrote %d rows, want 0", got)
+	}
+
+	// Step 2b: repeating with the exact same user arguments verifies and executes.
+	confirmSame := map[string]any{
+		"type":                 "expense",
+		"amount":               "250.50",
+		"accountId":            "nomina",
+		"categoryId":           "alimentacion",
+		"date":                 "2026-12-03",
+		"description":          "Supermercado",
+		confirmationTokenField: proposalData.ConfirmationToken,
+	}
+	execRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: confirmSame})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if execRes.IsError {
+		t.Fatalf("confirm with identical user args failed: %+v", decodeResult(t, execRes))
+	}
+	var execData struct {
+		Executed bool `json:"executed"`
+	}
+	if err := json.Unmarshal(decodeResult(t, execRes).Data, &execData); err != nil {
+		t.Fatal(err)
+	}
+	if !execData.Executed {
+		t.Fatal("confirm with identical user args did not execute")
+	}
+
+	// Step 2c: equivalent reference (last4 + accented category + "250.5" + explicit nulls)
+	// resolves to the exact same canonical payload and verifies too.
+	confirmEquivalent := map[string]any{
+		"type":                 "expense",
+		"amount":               "250.5",
+		"accountId":            "1234",
+		"categoryId":           "Alimentación",
+		"date":                 "2026-12-03",
+		"description":          "Supermercado",
+		"merchant":             nil,
+		"transferToAccountId":  nil,
+		confirmationTokenField: proposalData.ConfirmationToken,
+	}
+	execRes2, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: confirmEquivalent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if execRes2.IsError {
+		t.Fatalf("confirm with equivalent user args failed: %+v", decodeResult(t, execRes2))
+	}
+
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.creates) != 2 {
+		t.Fatalf("creates = %d, want 2", len(fake.creates))
+	}
+	for i, created := range fake.creates {
+		if created.AccountID != testAccountID || created.Amount != 25050 || created.CategoryID == nil || *created.CategoryID != testCategoryID {
+			t.Fatalf("create[%d] = %+v, want account=%s cat=%s amount=25050", i, created, testAccountID, testCategoryID)
+		}
+	}
+}
+
+func TestReferenceResolutionAndFormattingEndToEnd(t *testing.T) {
+	catID := testCategoryID
+	fake := &fakeStore{
+		transactions: []store.Transaction{
+			{ID: "tx-1", Type: "expense", Amount: 25050, AccountID: testAccountID2, CategoryID: &catID, Date: "2026-12-02", Description: "Cena"},
+			{ID: "tx-2", Type: "expense", Amount: 10000, AccountID: testAccountID, CategoryID: nil, Date: "2026-12-01", Description: "Otro"},
+		},
+	}
+	session := connect(t, fake, true, ToolsetCore, ToolsetPlanning)
+
+	// Read tool accepts account last4 and accentless category name, returns cents + readable pesos.
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "search_transactions",
+		Arguments: map[string]any{"accountId": "4915", "categoryId": "alimentacion"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("search_transactions failed: %+v", decodeResult(t, res))
+	}
+	var searchData map[string]any
+	if err := json.Unmarshal(decodeResult(t, res).Data, &searchData); err != nil {
+		t.Fatal(err)
+	}
+	if searchData["count"] != float64(1) || searchData["totalCents"] != float64(25050) || searchData["total"] != "$250.50" {
+		t.Fatalf("unexpected search_transactions data: %+v", searchData)
+	}
+	txList := searchData["transactions"].([]any)
+	firstTx := txList[0].(map[string]any)
+	if firstTx["amountCents"] != float64(25050) || firstTx["amount"] != "$250.50" {
+		t.Fatalf("transaction missing formatted amount: %+v", firstTx)
+	}
+
+	// Transfer resolves both accountId (by name) and transferToAccountId (by last4).
+	transferRes, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "create_transaction",
+		Arguments: map[string]any{
+			"type":                "transfer",
+			"amount":              "1200",
+			"accountId":           "nomina",
+			"transferToAccountId": "4915",
+			"date":                "2026-12-03",
+			"description":         "Pago tarjeta",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transferRes.IsError {
+		t.Fatalf("transfer proposal failed: %+v", decodeResult(t, transferRes))
+	}
+	var transferData struct {
+		Proposal map[string]any `json:"proposal"`
+	}
+	if err := json.Unmarshal(decodeResult(t, transferRes).Data, &transferData); err != nil {
+		t.Fatal(err)
+	}
+	if transferData.Proposal["accountName"] != "Nómina" || transferData.Proposal["transferToAccountName"] != "Banamex Oro" || transferData.Proposal["amount"] != "$1200.00" {
+		t.Fatalf("unexpected transfer proposal: %+v", transferData.Proposal)
+	}
+
+	// Invalid amount (>2 decimals, negative, or non-string) returns JSON error with nextActions.
+	for name, badAmount := range map[string]any{
+		"three decimals": "250.505",
+		"negative":       "-10.00",
+		"zero":           "0",
+		"numeric":        5000,
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			args := createTransactionArgs("50.00")
+			args["amount"] = badAmount
+			r, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !r.IsError {
+				t.Fatalf("expected error for amount=%v", badAmount)
+			}
+			decoded := decodeResult(t, r)
+			if len(decoded.NextActions) == 0 {
+				t.Fatalf("error for %s missing nextActions", name)
+			}
+		})
+	}
+
+	// Raw amountCents is rejected because the MCP schema exposes amount.
+	t.Run("rejects raw amountCents field", func(t *testing.T) {
+		r, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "create_transaction",
+			Arguments: map[string]any{
+				"type": "expense", "amountCents": 5000, "accountId": "nomina",
+				"date": "2026-12-03", "description": "Tacos",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.IsError {
+			t.Fatal("expected error when passing raw amountCents")
+		}
+	})
+
+	// reconcile_account_yield accepts negative/zero balances (no minimum) and rejects negative yieldAmount.
+	t.Run("reconcile_account_yield respects per-field sign rules", func(t *testing.T) {
+		negBal := int64(-5000)
+		negFake := &fakeStore{
+			accounts: []store.Account{{
+				ID: testAccountID, Name: "Nómina", Type: "debit", Last4: "1234",
+				Currency: "MXN", BalanceCents: &negBal, BalanceTrackingEnabled: true, IsActive: true,
+			}},
+		}
+		negSession := connect(t, negFake, true, ToolsetPlanning)
+
+		okRes, err := negSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "reconcile_account_yield",
+			Arguments: map[string]any{
+				"accountId":           "nomina",
+				"expectedBudgBalance": "-50.00",
+				"currentBalance":      "0.00",
+				"yieldAmount":         "0",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if okRes.IsError {
+			t.Fatalf("expected negative balance / zero yield to succeed, got %+v", decodeResult(t, okRes))
+		}
+
+		badYield, err := negSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "reconcile_account_yield",
+			Arguments: map[string]any{
+				"accountId":           "nomina",
+				"expectedBudgBalance": "-50.00",
+				"currentBalance":      "0.00",
+				"yieldAmount":         "-1.00",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !badYield.IsError {
+			t.Fatal("expected negative yieldAmount to fail")
+		}
+	})
+
+	// Ambiguous or missing references return candidates + nextActions without mutating.
+	t.Run("ambiguous account returns candidates and nextActions", func(t *testing.T) {
+		bal := int64(10000)
+		ambFake := &fakeStore{
+			accounts: []store.Account{
+				{ID: testAccountID, Name: "Banamex", Last4: "1111", Type: "credit", BalanceCents: &bal, IsActive: true},
+				{ID: testAccountID2, Name: "Banamex", Last4: "2222", Type: "credit", BalanceCents: &bal, IsActive: true},
+			},
+		}
+		ambSession := connect(t, ambFake, true)
+		r, err := ambSession.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "create_transaction",
+			Arguments: map[string]any{
+				"type": "expense", "amount": "20.00", "accountId": "banamex",
+				"date": "2026-12-03", "description": "Café",
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.IsError {
+			t.Fatal("expected ambiguity error")
+		}
+		assertCandidatesError(t, decodeResult(t, r), 2, "list_accounts")
+		if ambFake.writeCount() != 0 {
+			t.Fatal("ambiguous account must never write")
 		}
 	})
 }
@@ -355,5 +769,8 @@ func TestNewValidatesOptions(t *testing.T) {
 	}
 	if _, err := New(Options{Store: &fakeStore{}, UserID: testUserID, EnableWrites: true}); err == nil {
 		t.Error("expected error when writes are enabled without a confirmer")
+	}
+	if _, err := New(Options{Store: &fakeStore{}, UserID: testUserID, Toolsets: []string{"bogus"}}); err == nil {
+		t.Error("expected error for unknown toolset")
 	}
 }

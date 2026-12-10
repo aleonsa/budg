@@ -42,6 +42,7 @@ del agente usan `additionalProperties: false`). Toda consulta lleva el
 | `MCP_AUTH_TOKEN` | sí | Token Bearer, mínimo 32 caracteres, aleatorio |
 | `MCP_USER_ID` | sí | UUID del usuario de Supabase cuyos datos se exponen |
 | `MCP_ENABLE_WRITES` | no | `true` registra las herramientas de escritura. Por defecto `false` |
+| `MCP_TOOLSETS` | no | Lista separada por comas de grupos a exponer: `core`, `cards`, `loans`, `planning`, `admin`. Por defecto `core`. Un grupo desconocido falla al arrancar |
 | `MCP_CONFIRMATION_SECRET` | si hay escrituras | Secreto HMAC (≥16 caracteres) que firma los tokens de confirmación. No se genera uno efímero: falla al arrancar si falta |
 | `MCP_CONFIRMATION_TTL_SECONDS` | no | Vigencia del token de confirmación, 30–1800, por defecto 300 |
 | `MCP_TOOL_TIMEOUT_SECONDS` | no | Tope por llamada, 1–120, por defecto 30 |
@@ -55,12 +56,41 @@ configuración nombran la variable, nunca su valor.
 
 ## Contrato de herramientas
 
-Montos en **centavos enteros**; fechas `YYYY-MM-DD`. Cada resultado es el
-`ToolResult` del agente serializado como JSON en un único bloque de texto:
-`{ status, summary, data, retryable, nextActions }`. `isError` es `true` cuando
-`status` es `error`.
+El adaptador MCP traduce entre una interfaz pensada para modelos pequeños y los
+esquemas internos de `internal/agent` (el agente interno no cambia):
 
-### Lectura (siempre disponibles, `readOnlyHint: true`)
+- **Montos en pesos:** los campos de entrada `*Cents` del agente se exponen sin
+  el sufijo `Cents` (`amount`, `targetAmount`, `totalAmount`, etc.) como texto
+  decimal en pesos (`"250.50"`). El adaptador convierte a centavos exactos sin
+  punto flotante y rechaza más de 2 decimales o valores negativos/cero según el
+  campo. En los resultados se añade el monto legible (`"$250.50"`) junto a los
+  campos `*Cents` existentes sin romper el JSON previo.
+- **Referencias por nombre:** los campos de cuenta (`accountId`,
+  `transferToAccountId`) aceptan UUID, nombre o últimos 4 dígitos (`last4`); los
+  de categoría (`categoryId`) aceptan UUID o nombre. La búsqueda ignora acentos,
+  mayúsculas y espacios repetidos. Si una referencia es ambigua o no existe, el
+  adaptador devuelve error con las candidatas y `nextActions` concretas.
+- **Fechas y formato de resultado:** fechas `YYYY-MM-DD`. Cada resultado es el
+  `ToolResult` serializado como JSON en un único bloque de texto:
+  `{ status, summary, data, retryable, nextActions }`. `isError` es `true`
+  cuando `status` es `error`, y los errores incluyen siempre `nextActions`.
+- **Descripciones:** el adaptador expone descripciones cortas en español con un
+  ejemplo de argumentos por herramienta.
+
+### Conjuntos de herramientas (`MCP_TOOLSETS`)
+
+`MCP_TOOLSETS` limita qué herramientas aparecen en `tools/list` (por defecto
+`core`). Las herramientas fuera de los grupos activos no se registran.
+
+| Grupo | Herramientas | Estado actual |
+| --- | --- | --- |
+| `core` | `list_accounts`, `list_categories`, `search_transactions`, `get_financial_summary`, `get_cash_flow_forecast`, `create_transaction`, `update_transaction`, `delete_transaction`, `list_recent_changes`, `undo_change` | Activo (`list_recent_changes` y `undo_change` pre-mapeadas; se exponen en cuanto existan en `internal/agent`) |
+| `planning` | Presupuestos, metas de ahorro, recurrentes, MSI y rendimientos (`list_*`, `create_*`, `update_*`, `delete_*`, `reconcile_account_yield`) | Activo |
+| `cards` | `list_credit_card_statements`, `pay_credit_card` | Preparado (grupo vacío válido hasta existir en `internal/agent`) |
+| `loans` | `list_loans`, `get_loan`, `pay_loan_installment`, `add_loan_extra_payment` | Preparado (grupo vacío válido hasta existir en `internal/agent`) |
+| `admin` | `create_account`, `update_account`, `reconcile_account_balance`, `create_category`, `update_category` | Preparado (grupo vacío válido hasta existir en `internal/agent`) |
+
+### Lectura (siempre disponibles dentro de su grupo, `readOnlyHint: true`)
 
 | Herramienta | Qué datos expone |
 | --- | --- |
@@ -101,10 +131,13 @@ Cada herramienta de escritura acepta, además de sus argumentos, un
 2. Tras la aprobación explícita del usuario, se repite la llamada con
    **exactamente los mismos argumentos** más `confirmationToken`.
 
-El token es un HMAC que liga usuario, herramienta y argumentos canonicalizados,
-con expiración. Un token falso, vencido o con argumentos distintos no ejecuta:
-vuelve a proponer. La llave de idempotencia de la escritura se deriva del token,
-así que repetir el paso 2 no duplica el movimiento.
+El token es un HMAC que liga usuario, herramienta y argumentos **ya traducidos
+y resueltos** (UUIDs y centavos enteros) canonicalizados, con expiración. Así,
+la confirmación no depende de cómo se escribió el nombre o el decimal, y repetir
+la llamada con los mismos argumentos de usuario resuelve de forma idéntica. Un
+token falso, vencido o con argumentos distintos no ejecuta: vuelve a proponer.
+La llave de idempotencia de la escritura se deriva del token, así que repetir el
+paso 2 no duplica el movimiento.
 
 ## Datos que expone
 

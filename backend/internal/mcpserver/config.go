@@ -38,6 +38,7 @@ type Config struct {
 	ConfirmationTTL    time.Duration
 	Location           *time.Location
 	ToolTimeout        time.Duration
+	Toolsets           []string
 }
 
 // LoadConfig reads configuration through getenv so tests do not touch the
@@ -113,6 +114,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, errors.New("MCP_TIMEZONE must be a valid IANA time zone")
 	}
 	cfg.Location = location
+
+	toolsets, err := parseToolsets(getenv("MCP_TOOLSETS"))
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.Toolsets = toolsets
 
 	return cfg, nil
 }
