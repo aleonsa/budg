@@ -239,22 +239,20 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 	session := connect(t, fake, false)
 	tools := listTools(t, session)
 
-	for _, name := range []string{"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "get_cash_flow_forecast"} {
+	// Default toolsets enable all groups for backwards compatibility with existing clients.
+	for _, name := range []string{
+		"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "get_cash_flow_forecast",
+		"list_budgets", "list_savings_goals", "list_recurring_transactions", "list_msi_purchases", "list_account_yields",
+	} {
 		tool, ok := tools[name]
 		if !ok {
-			t.Fatalf("core read tool %q is missing", name)
+			t.Fatalf("read tool %q is missing", name)
 		}
 		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 			t.Errorf("tool %q is not annotated read-only", name)
 		}
 		if !strings.Contains(tool.Description, "Ejemplo:") {
 			t.Errorf("tool %q description lacks example: %q", name, tool.Description)
-		}
-	}
-	// Default toolset is core only, so planning tools must not be exposed.
-	for _, hidden := range []string{"list_budgets", "list_savings_goals", "list_msi_purchases", "list_recurring_transactions", "list_account_yields"} {
-		if _, ok := tools[hidden]; ok {
-			t.Errorf("planning tool %q should not be exposed in default core toolset", hidden)
 		}
 	}
 	for name := range tools {
@@ -278,6 +276,21 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 }
 
 func TestToolsetFiltering(t *testing.T) {
+	t.Run("explicit core hides planning tools", func(t *testing.T) {
+		session := connect(t, &fakeStore{}, true, ToolsetCore)
+		tools := listTools(t, session)
+		for _, name := range []string{"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "get_cash_flow_forecast", "create_transaction", "update_transaction", "delete_transaction"} {
+			if _, ok := tools[name]; !ok {
+				t.Errorf("expected core tool %q to be registered", name)
+			}
+		}
+		for _, hidden := range []string{"list_budgets", "create_budget", "list_savings_goals", "list_msi_purchases", "list_recurring_transactions", "list_account_yields", "reconcile_account_yield"} {
+			if _, ok := tools[hidden]; ok {
+				t.Errorf("planning tool %q must not be exposed in core-only toolset", hidden)
+			}
+		}
+	})
+
 	t.Run("core plus planning exposes planning tools", func(t *testing.T) {
 		session := connect(t, &fakeStore{}, true, ToolsetCore, ToolsetPlanning)
 		tools := listTools(t, session)
@@ -533,12 +546,13 @@ func TestConfirmationTokenBindsResolvedIDsAndCents(t *testing.T) {
 		t.Fatal("confirm with identical user args did not execute")
 	}
 
-	// Step 2c: equivalent reference (last4 + accented category + "250.5" + explicit nulls)
-	// resolves to the exact same canonical payload and verifies too.
+	// Step 2c: equivalent reference (prefixed last4 + accented category + JSON
+	// number 250.5 + explicit nulls) resolves to the exact same canonical
+	// payload and verifies too.
 	confirmEquivalent := map[string]any{
 		"type":                 "expense",
-		"amount":               "250.5",
-		"accountId":            "1234",
+		"amount":               250.5,
+		"accountId":            "*1234",
 		"categoryId":           "Alimentación",
 		"date":                 "2026-12-03",
 		"description":          "Supermercado",
@@ -556,8 +570,14 @@ func TestConfirmationTokenBindsResolvedIDsAndCents(t *testing.T) {
 
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
+	// fakeStore records every CreateTransaction call; in Postgres the store
+	// deduplicates both replays because they share the same IdempotencyKey.
 	if len(fake.creates) != 2 {
 		t.Fatalf("creates = %d, want 2", len(fake.creates))
+	}
+	if fake.creates[0].IdempotencyKey == nil || fake.creates[1].IdempotencyKey == nil ||
+		*fake.creates[0].IdempotencyKey != *fake.creates[1].IdempotencyKey {
+		t.Fatalf("both confirmations must share the same IdempotencyKey: got %v and %v", fake.creates[0].IdempotencyKey, fake.creates[1].IdempotencyKey)
 	}
 	for i, created := range fake.creates {
 		if created.AccountID != testAccountID || created.Amount != 25050 || created.CategoryID == nil || *created.CategoryID != testCategoryID {
@@ -628,12 +648,45 @@ func TestReferenceResolutionAndFormattingEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected transfer proposal: %+v", transferData.Proposal)
 	}
 
-	// Invalid amount (>2 decimals, negative, or non-string) returns JSON error with nextActions.
+	// JSON numbers (parsed via json.Number without floats) and ".50" are accepted.
+	for name, tc := range map[string]struct {
+		amount    any
+		wantCents float64
+		wantText  string
+	}{
+		"json number":  {250.5, 25050, "$250.50"},
+		"leading dot":  {".50", 50, "$0.50"},
+		"whole number": {42, 4200, "$42.00"},
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			args := createTransactionArgs("1.00")
+			args["amount"] = tc.amount
+			r, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "create_transaction", Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.IsError {
+				t.Fatalf("expected amount=%v to succeed, got %+v", tc.amount, decodeResult(t, r))
+			}
+			var data struct {
+				Proposal map[string]any `json:"proposal"`
+			}
+			if err := json.Unmarshal(decodeResult(t, r).Data, &data); err != nil {
+				t.Fatal(err)
+			}
+			if data.Proposal["amountCents"] != tc.wantCents || data.Proposal["amount"] != tc.wantText {
+				t.Fatalf("proposal = %+v, want amountCents=%v amount=%q", data.Proposal, tc.wantCents, tc.wantText)
+			}
+		})
+	}
+
+	// Invalid amount (>2 decimals, negative, zero, or non-string/number) returns JSON error with nextActions.
 	for name, badAmount := range map[string]any{
-		"three decimals": "250.505",
-		"negative":       "-10.00",
-		"zero":           "0",
-		"numeric":        5000,
+		"three decimals":        "250.505",
+		"numeric three decimal": 250.505,
+		"negative":              "-10.00",
+		"zero":                  "0",
+		"boolean":               true,
 	} {
 		t.Run("rejects "+name, func(t *testing.T) {
 			args := createTransactionArgs("50.00")
@@ -651,6 +704,33 @@ func TestReferenceResolutionAndFormattingEndToEnd(t *testing.T) {
 			}
 		})
 	}
+
+	// Full-replacement update_* rejects omitted nullable fields instead of wiping them silently.
+	t.Run("update_recurring_transaction rejects omitted merchant", func(t *testing.T) {
+		r, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "update_recurring_transaction",
+			Arguments: map[string]any{
+				"recurringId": "e1111111-1111-4111-8111-111111111111",
+				"accountId":   "nomina",
+				"categoryId":  "alimentacion",
+				"description": "Spotify",
+				"amount":      "149.00",
+				"frequency":   "monthly",
+				"startDate":   "2026-12-01",
+				"isActive":    true,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !r.IsError {
+			t.Fatal("expected error when merchant is omitted in update_recurring_transaction")
+		}
+		decoded := decodeResult(t, r)
+		if len(decoded.NextActions) == 0 || !strings.Contains(decoded.NextActions[0], "list_recurring_transactions") {
+			t.Fatalf("expected nextAction mentioning list_recurring_transactions, got %v", decoded.NextActions)
+		}
+	})
 
 	// Raw amountCents is rejected because the MCP schema exposes amount.
 	t.Run("rejects raw amountCents field", func(t *testing.T) {

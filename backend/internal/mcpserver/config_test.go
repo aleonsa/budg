@@ -23,7 +23,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != "8081" || cfg.EnableWrites || cfg.Location.String() != "America/Mexico_City" || !slices.Equal(cfg.Toolsets, []string{ToolsetCore}) {
+	if cfg.Port != "8081" || cfg.EnableWrites || cfg.Location.String() != "America/Mexico_City" || !slices.Equal(cfg.Toolsets, allToolsets) {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
@@ -33,8 +33,9 @@ func TestLoadConfigToolsets(t *testing.T) {
 		raw  string
 		want []string
 	}{
-		"default when empty":     {"", []string{ToolsetCore}},
-		"whitespace default":     {"   ", []string{ToolsetCore}},
+		"default when empty":     {"", allToolsets},
+		"whitespace default":     {"   ", allToolsets},
+		"explicit core":          {"core", []string{ToolsetCore}},
 		"multiple with spaces":   {"core, planning, cards", []string{ToolsetCore, ToolsetPlanning, ToolsetCards}},
 		"case and deduplication": {"CORE,planning,core,LOANS,admin", []string{ToolsetCore, ToolsetPlanning, ToolsetLoans, ToolsetAdmin}},
 		"empty future group":     {"cards", []string{ToolsetCards}},

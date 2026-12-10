@@ -30,11 +30,20 @@ type amountFieldSpec struct {
 type toolSpec struct {
 	name                string
 	mutating            bool
+	fullReplace         bool
 	knownFields         map[string]struct{}
+	requiredMCPFields   []string
 	amountFields        map[string]amountFieldSpec
 	accountFields       map[string]bool
 	categoryFields      map[string]bool
 	nullableAgentFields []string
+}
+
+// isFullReplacementUpdate reports whether a tool performs PUT-style full
+// replacement where null clears a field (every update_* except
+// update_transaction, which is a partial patch where null means "unchanged").
+func isFullReplacementUpdate(name string) bool {
+	return strings.HasPrefix(name, "update_") && name != "update_transaction"
 }
 
 func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool, error) {
@@ -50,9 +59,11 @@ func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool,
 		return toolSpec{}, nil, fmt.Errorf("tool %q input schema has no properties", def.Name)
 	}
 
+	fullReplace := isFullReplacementUpdate(def.Name)
 	spec := toolSpec{
 		name:           def.Name,
 		mutating:       mutating,
+		fullReplace:    fullReplace,
 		knownFields:    make(map[string]struct{}, len(rawProps)),
 		amountFields:   make(map[string]amountFieldSpec),
 		accountFields:  make(map[string]bool),
@@ -88,17 +99,24 @@ func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool,
 			}
 			spec.knownFields[mcpName] = struct{}{}
 			agentToMCP[origName] = mcpName
-			newProps[mcpName] = buildAmountPropertySchema(minCents, nullable)
+			newProps[mcpName] = buildAmountPropertySchema(minCents, nullable, fullReplace)
 			continue
 		}
 
 		cloned := cloneSchemaMap(propMap)
 		if isAccountRefField(origName) {
 			spec.accountFields[origName] = nullable
-			cloned["description"] = accountFieldDescription(origName, nullable)
+			cloned["description"] = accountFieldDescription(origName, nullable, fullReplace)
 		} else if isCategoryRefField(origName) {
 			spec.categoryFields[origName] = nullable
-			cloned["description"] = categoryFieldDescription(nullable)
+			cloned["description"] = categoryFieldDescription(nullable, fullReplace)
+		} else if nullable && fullReplace {
+			existing, _ := cloned["description"].(string)
+			if strings.TrimSpace(existing) == "" {
+				cloned["description"] = "Usa null para dejarlo vacío."
+			} else {
+				cloned["description"] = existing + " Usa null para dejarlo vacío."
+			}
 		}
 		spec.knownFields[origName] = struct{}{}
 		agentToMCP[origName] = origName
@@ -106,8 +124,10 @@ func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool,
 	}
 	sort.Strings(spec.nullableAgentFields)
 
-	// Recompute required: keep only non-nullable fields under their MCP names
-	// so small models can omit optional parameters instead of passing nulls.
+	// Recompute required: for PUT-style full replacements keep every field
+	// (including nullable ones) required so omitting a field cannot silently
+	// wipe stored values; for creates, reads, and patch-style updates allow
+	// omitting nullable fields.
 	if rawReq, ok := schema["required"].([]any); ok {
 		required := make([]string, 0, len(rawReq))
 		for _, item := range rawReq {
@@ -115,7 +135,7 @@ func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool,
 			if !ok {
 				continue
 			}
-			if nullableByAgent[origName] {
+			if !fullReplace && nullableByAgent[origName] {
 				continue
 			}
 			if mcpName, exists := agentToMCP[origName]; exists {
@@ -124,6 +144,10 @@ func buildMCPTool(def agent.ToolDefinition, mutating bool) (toolSpec, *mcp.Tool,
 		}
 		if len(required) > 0 {
 			schema["required"] = required
+			if fullReplace {
+				spec.requiredMCPFields = append([]string(nil), required...)
+				sort.Strings(spec.requiredMCPFields)
+			}
 		} else {
 			delete(schema, "required")
 		}
@@ -214,7 +238,7 @@ func cloneSchemaMap(src map[string]any) map[string]any {
 	return dst
 }
 
-func buildAmountPropertySchema(minCents *int64, nullable bool) map[string]any {
+func buildAmountPropertySchema(minCents *int64, nullable, fullReplace bool) map[string]any {
 	var propType any = "string"
 	if nullable {
 		propType = []string{"string", "null"}
@@ -229,7 +253,11 @@ func buildAmountPropertySchema(minCents *int64, nullable bool) map[string]any {
 		desc = `Monto en pesos como texto decimal (máximo 2 decimales), ej. "10000.00".`
 	}
 	if nullable {
-		desc += " Usa null u omítelo si no aplica."
+		if fullReplace {
+			desc += " Usa null para dejarlo vacío."
+		} else {
+			desc += " Usa null u omítelo si no aplica."
+		}
 	}
 	return map[string]any{
 		"type":        propType,
@@ -237,20 +265,26 @@ func buildAmountPropertySchema(minCents *int64, nullable bool) map[string]any {
 	}
 }
 
-func accountFieldDescription(name string, nullable bool) string {
+func accountFieldDescription(name string, nullable, fullReplace bool) string {
 	base := `Cuenta por UUID, nombre o últimos 4 dígitos (ej. "Banamex Oro" o "4915").`
 	if name == "transferToAccountId" {
 		return base + " Requerido solo si type es transfer; usa null en otro caso."
 	}
 	if nullable {
+		if fullReplace {
+			return base + " Usa null para dejarlo vacío."
+		}
 		return base + " Usa null u omítelo si no aplica."
 	}
 	return base
 }
 
-func categoryFieldDescription(nullable bool) string {
+func categoryFieldDescription(nullable, fullReplace bool) string {
 	base := `Categoría por UUID o nombre (ej. "Comida").`
 	if nullable {
+		if fullReplace {
+			return base + " Usa null para dejarlo vacío."
+		}
 		return base + " Usa null u omítelo si no aplica."
 	}
 	return base
@@ -279,6 +313,19 @@ func (a *adapter) translateArguments(ctx context.Context, spec toolSpec, raw jso
 				"revisa los parámetros aceptados por la herramienta e intenta de nuevo",
 			)
 			return nil, &res, nil
+		}
+	}
+
+	if spec.fullReplace {
+		for _, reqField := range spec.requiredMCPFields {
+			if _, ok := fields[reqField]; !ok {
+				res := adapterError(
+					fmt.Sprintf("Falta el campo requerido %q; envía todos los campos actuales (usa null para dejarlo vacío).", reqField),
+					map[string]any{"field": reqField},
+					fullReplaceNextAction(spec.name),
+				)
+				return nil, &res, nil
+			}
 		}
 	}
 
@@ -346,12 +393,12 @@ func (a *adapter) translateArguments(ctx context.Context, spec toolSpec, raw jso
 				out[amountSpec.agentField] = json.RawMessage("null")
 				continue
 			}
-			var text string
-			if err := json.Unmarshal(val, &text); err != nil {
+			text, ok := decodeAmountText(val)
+			if !ok {
 				res := adapterError(
-					fmt.Sprintf(`%s debe ser un texto decimal en pesos, por ejemplo "250.50".`, key),
+					fmt.Sprintf(`%s debe ser un monto decimal en pesos, por ejemplo "250.50".`, key),
 					map[string]any{"field": key},
-					fmt.Sprintf(`envía %s entre comillas como texto decimal (ej. "250.50")`, key),
+					fmt.Sprintf(`envía %s como texto decimal (ej. "250.50")`, key),
 				)
 				return nil, &res, nil
 			}
@@ -453,11 +500,15 @@ func (a *adapter) translateArguments(ctx context.Context, spec toolSpec, raw jso
 		out[key] = fields[key]
 	}
 
-	// Fill omitted nullable fields with explicit null so omitting an optional
-	// parameter and passing null canonicalize to the same confirmation payload.
-	for _, agentField := range spec.nullableAgentFields {
-		if _, exists := out[agentField]; !exists {
-			out[agentField] = json.RawMessage("null")
+	// Fill omitted nullable fields with explicit null for create/read/patch
+	// tools so omitting an optional parameter and passing null canonicalize to
+	// the same confirmation payload. Full-replacement updates require every
+	// field explicitly above.
+	if !spec.fullReplace {
+		for _, agentField := range spec.nullableAgentFields {
+			if _, exists := out[agentField]; !exists {
+				out[agentField] = json.RawMessage("null")
+			}
 		}
 	}
 
@@ -466,6 +517,41 @@ func (a *adapter) translateArguments(ctx context.Context, spec toolSpec, raw jso
 		return nil, nil, fmt.Errorf("marshal translated arguments: %w", err)
 	}
 	return translated, nil, nil
+}
+
+// decodeAmountText extracts the raw decimal text from either a JSON string
+// ("250.50") or a JSON number literal (250.5) via json.Number so no float64
+// conversion ever touches the value.
+func decodeAmountText(val json.RawMessage) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(val))
+	dec.UseNumber()
+	var parsed any
+	if err := dec.Decode(&parsed); err != nil {
+		return "", false
+	}
+	switch v := parsed.(type) {
+	case string:
+		return v, true
+	case json.Number:
+		return v.String(), true
+	default:
+		return "", false
+	}
+}
+
+func fullReplaceNextAction(toolName string) string {
+	switch toolName {
+	case "update_budget":
+		return "consulta list_budgets primero y envía todos los campos actuales (usa null para dejarlo vacío)"
+	case "update_savings_goal":
+		return "consulta list_savings_goals primero y envía todos los campos actuales (usa null para dejarlo vacío)"
+	case "update_recurring_transaction":
+		return "consulta list_recurring_transactions primero y envía todos los campos actuales (usa null para dejarlo vacío)"
+	case "update_msi_purchase":
+		return "consulta list_msi_purchases primero y envía todos los campos actuales (usa null para dejarlo vacío)"
+	default:
+		return "consulta la lista del recurso primero y envía todos los campos actuales (usa null para dejarlo vacío)"
+	}
 }
 
 // parsePesosToCents converts a decimal peso string (e.g. "250.50") to exact
@@ -506,7 +592,7 @@ func parsePesosToCents(raw string, minCents *int64) (int64, error) {
 			return 0, errors.New("admite máximo 2 decimales")
 		}
 	}
-	if wholeStr == "" {
+	if wholeStr == "" && fracStr == "" {
 		return 0, errors.New("formato decimal inválido")
 	}
 
@@ -661,6 +747,16 @@ func formatAccountLabels(accounts []store.Account) string {
 	return strings.Join(labels, ", ")
 }
 
+func digitsOnly(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
 func resolveAccountRef(field, input string, accounts []store.Account) (string, *agent.ToolResult) {
 	trimmed := strings.TrimSpace(input)
 	const nextAction = "usa list_accounts para ver las cuentas y especifica el nombre exacto, últimos 4 dígitos o UUID"
@@ -689,10 +785,13 @@ func resolveAccountRef(field, input string, accounts []store.Account) (string, *
 	}
 
 	norm := normalizeRef(trimmed)
+	last4Query := digitsOnly(trimmed)
 	exact := make([]store.Account, 0, 2)
 	seen := make(map[string]struct{}, 2)
 	for _, acc := range accounts {
-		if normalizeRef(acc.Name) == norm || (acc.Last4 != "" && acc.Last4 == trimmed) {
+		nameMatch := normalizeRef(acc.Name) == norm
+		last4Match := len(last4Query) == 4 && acc.Last4 != "" && acc.Last4 == last4Query
+		if nameMatch || last4Match {
 			if _, dup := seen[acc.ID]; !dup {
 				seen[acc.ID] = struct{}{}
 				exact = append(exact, acc)
@@ -703,6 +802,17 @@ func resolveAccountRef(field, input string, accounts []store.Account) (string, *
 		return exact[0].ID, nil
 	}
 	if len(exact) > 1 {
+		// If a closed account shares a name or last4 with a single active
+		// account, prefer the active one instead of failing as ambiguous.
+		activeExact := make([]store.Account, 0, len(exact))
+		for _, acc := range exact {
+			if acc.IsActive {
+				activeExact = append(activeExact, acc)
+			}
+		}
+		if len(activeExact) == 1 {
+			return activeExact[0].ID, nil
+		}
 		res := adapterError(
 			fmt.Sprintf("La cuenta %q es ambigua; candidatas: %s.", trimmed, formatAccountLabels(exact)),
 			map[string]any{"field": field, "input": input, "candidates": toAccountCandidates(exact)},
@@ -715,7 +825,7 @@ func resolveAccountRef(field, input string, accounts []store.Account) (string, *
 	for _, acc := range accounts {
 		if strings.Contains(normalizeRef(acc.Name), norm) ||
 			(acc.Institution != "" && strings.Contains(normalizeRef(acc.Institution), norm)) ||
-			(acc.Last4 != "" && strings.Contains(acc.Last4, trimmed)) {
+			(last4Query != "" && acc.Last4 != "" && strings.Contains(acc.Last4, last4Query)) {
 			partial = append(partial, acc)
 		}
 	}

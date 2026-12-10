@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"errors"
+	"slices"
 	"strings"
 )
 
@@ -12,6 +13,14 @@ const (
 	ToolsetPlanning = "planning"
 	ToolsetAdmin    = "admin"
 )
+
+var allToolsets = []string{
+	ToolsetCore,
+	ToolsetCards,
+	ToolsetLoans,
+	ToolsetPlanning,
+	ToolsetAdmin,
+}
 
 var validToolsets = map[string]struct{}{
 	ToolsetCore:     {},
@@ -96,29 +105,30 @@ var toolDescriptions = map[string]string{
 	"undo_change":                  `Deshace un cambio de la bitácora por su ID. Ejemplo: {"changeId": "<uuid>"}`,
 	"list_budgets":                 `Lista presupuestos con monto, gastado y restante del ciclo actual. Ejemplo: {}`,
 	"create_budget":                `Crea un presupuesto semanal, mensual o anual (categoryId null = general). Ejemplo: {"categoryId": "Comida", "amount": "4000.00", "period": "monthly", "startDate": "2026-12-01"}`,
-	"update_budget":                `Reemplaza categoría, monto, periodo y fecha de inicio de un presupuesto. Ejemplo: {"budgetId": "<uuid>", "categoryId": "Comida", "amount": "4500.00", "period": "monthly", "startDate": "2026-12-01"}`,
+	"update_budget":                `Reemplaza un presupuesto; consulta list_budgets primero y envía todos los campos actuales (categoryId null = general). Ejemplo: {"budgetId": "<uuid>", "categoryId": "Comida", "amount": "4500.00", "period": "monthly", "startDate": "2026-12-01"}`,
 	"delete_budget":                `Elimina un presupuesto existente por su ID. Ejemplo: {"budgetId": "<uuid>"}`,
 	"list_savings_goals":           `Lista metas de ahorro con progreso y monto restante. Ejemplo: {"includeCompleted": false}`,
 	"create_savings_goal":          `Crea una meta de ahorro con saldo inicial cero. Ejemplo: {"name": "Fondo de emergencia", "targetAmount": "50000.00", "accountId": "Nómina", "order": 0}`,
-	"update_savings_goal":          `Reemplaza nombre, objetivo, fecha, cuenta y orden de una meta de ahorro. Ejemplo: {"goalId": "<uuid>", "name": "Vacaciones", "targetAmount": "20000.00", "accountId": "Nómina", "order": 1}`,
+	"update_savings_goal":          `Reemplaza una meta de ahorro; consulta list_savings_goals primero y envía todos los campos actuales (usa null para dejarlo vacío). Ejemplo: {"goalId": "<uuid>", "name": "Vacaciones", "targetAmount": "20000.00", "targetDate": "2027-06-01", "accountId": "Nómina", "order": 1}`,
 	"delete_savings_goal":          `Elimina una meta de ahorro por su ID. Ejemplo: {"goalId": "<uuid>"}`,
 	"list_recurring_transactions":  `Lista gastos recurrentes y su próxima fecha de aplicación. Ejemplo: {"includeInactive": false}`,
 	"create_recurring_transaction": `Crea una plantilla de gasto recurrente mensual o anual. Ejemplo: {"accountId": "4915", "categoryId": "Suscripciones", "description": "Spotify", "amount": "129.00", "frequency": "monthly", "startDate": "2026-12-01"}`,
-	"update_recurring_transaction": `Reemplaza todos los campos de un gasto recurrente existente. Ejemplo: {"recurringId": "<uuid>", "accountId": "4915", "description": "Spotify", "amount": "149.00", "frequency": "monthly", "startDate": "2026-12-01", "isActive": true}`,
+	"update_recurring_transaction": `Reemplaza un gasto recurrente; consulta list_recurring_transactions primero y envía todos los campos actuales (usa null para dejarlo vacío). Ejemplo: {"recurringId": "<uuid>", "accountId": "4915", "categoryId": "Suscripciones", "description": "Spotify", "merchant": "Spotify", "amount": "149.00", "frequency": "monthly", "startDate": "2026-12-01", "isActive": true}`,
 	"delete_recurring_transaction": `Elimina una plantilla de gasto recurrente por su ID. Ejemplo: {"recurringId": "<uuid>"}`,
 	"list_msi_purchases":           `Lista compras a meses sin intereses con cuotas y deuda restante. Ejemplo: {"status": "active"}`,
 	"create_msi_purchase":          `Registra una compra a meses sin intereses en una tarjeta de crédito. Ejemplo: {"accountId": "Banamex Oro", "categoryId": "Tecnología", "description": "Laptop", "totalAmount": "18000.00", "installmentCount": 12, "startDate": "2026-12-01"}`,
-	"update_msi_purchase":          `Reemplaza una compra MSI y regenera su calendario de mensualidades. Ejemplo: {"msiPurchaseId": "<uuid>", "accountId": "Banamex Oro", "description": "Laptop", "totalAmount": "18000.00", "installmentCount": 6, "startDate": "2026-12-01"}`,
+	"update_msi_purchase":          `Reemplaza una compra MSI y regenera su calendario; consulta list_msi_purchases primero y envía todos los campos actuales (usa null para dejarlo vacío). Ejemplo: {"msiPurchaseId": "<uuid>", "accountId": "Banamex Oro", "categoryId": "Tecnología", "description": "Laptop", "merchant": "Apple", "totalAmount": "18000.00", "installmentCount": 6, "startDate": "2026-12-01"}`,
 	"delete_msi_purchase":          `Elimina una compra MSI por su ID. Ejemplo: {"msiPurchaseId": "<uuid>"}`,
 	"list_account_yields":          `Lista cuentas de ahorro con tasa anual y rendimiento estimado. Ejemplo: {}`,
 	"reconcile_account_yield":      `Concilia el saldo real de una cuenta de ahorro y registra rendimientos. Ejemplo: {"accountId": "Nómina", "expectedBudgBalance": "10000.00", "currentBalance": "10120.50"}`,
 }
 
 // parseToolsets parses a comma-separated MCP_TOOLSETS env value. An empty value
-// defaults to ["core"]. Unknown or blank entries are rejected.
+// enables all toolsets to stay backwards-compatible with existing MCP clients;
+// small-model clients like Hermes opt into a smaller subset (e.g. "core").
 func parseToolsets(raw string) ([]string, error) {
 	if strings.TrimSpace(raw) == "" {
-		return []string{ToolsetCore}, nil
+		return slices.Clone(allToolsets), nil
 	}
 	parts := strings.Split(raw, ",")
 	return validateToolsets(parts)
@@ -126,7 +136,7 @@ func parseToolsets(raw string) ([]string, error) {
 
 func validateToolsets(list []string) ([]string, error) {
 	if len(list) == 0 {
-		return []string{ToolsetCore}, nil
+		return slices.Clone(allToolsets), nil
 	}
 	seen := make(map[string]struct{}, len(list))
 	result := make([]string, 0, len(list))

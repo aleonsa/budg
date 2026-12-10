@@ -42,7 +42,7 @@ del agente usan `additionalProperties: false`). Toda consulta lleva el
 | `MCP_AUTH_TOKEN` | sí | Token Bearer, mínimo 32 caracteres, aleatorio |
 | `MCP_USER_ID` | sí | UUID del usuario de Supabase cuyos datos se exponen |
 | `MCP_ENABLE_WRITES` | no | `true` registra las herramientas de escritura. Por defecto `false` |
-| `MCP_TOOLSETS` | no | Lista separada por comas de grupos a exponer: `core`, `cards`, `loans`, `planning`, `admin`. Por defecto `core`. Un grupo desconocido falla al arrancar |
+| `MCP_TOOLSETS` | no | Lista separada por comas de grupos a exponer: `core`, `cards`, `loans`, `planning`, `admin`. Por defecto habilita **todos los grupos** (compatibilidad con clientes actuales); para Hermes configurar `MCP_TOOLSETS=core` explícitamente. Un grupo desconocido falla al arrancar |
 | `MCP_CONFIRMATION_SECRET` | si hay escrituras | Secreto HMAC (≥16 caracteres) que firma los tokens de confirmación. No se genera uno efímero: falla al arrancar si falta |
 | `MCP_CONFIRMATION_TTL_SECONDS` | no | Vigencia del token de confirmación, 30–1800, por defecto 300 |
 | `MCP_TOOL_TIMEOUT_SECONDS` | no | Tope por llamada, 1–120, por defecto 30 |
@@ -61,26 +61,36 @@ esquemas internos de `internal/agent` (el agente interno no cambia):
 
 - **Montos en pesos:** los campos de entrada `*Cents` del agente se exponen sin
   el sufijo `Cents` (`amount`, `targetAmount`, `totalAmount`, etc.) como texto
-  decimal en pesos (`"250.50"`). El adaptador convierte a centavos exactos sin
-  punto flotante y rechaza más de 2 decimales o valores negativos/cero según el
-  campo. En los resultados se añade el monto legible (`"$250.50"`) junto a los
-  campos `*Cents` existentes sin romper el JSON previo.
+  decimal en pesos (`"250.50"`, `".50"`), y también se aceptan como número JSON
+  (`250.5`) usando el mismo parser entero sin punto flotante. El adaptador
+  rechaza más de 2 decimales o valores negativos/cero según el campo. En los
+  resultados se añade el monto legible (`"$250.50"`) junto a los campos `*Cents`
+  existentes sin romper el JSON previo.
 - **Referencias por nombre:** los campos de cuenta (`accountId`,
-  `transferToAccountId`) aceptan UUID, nombre o últimos 4 dígitos (`last4`); los
-  de categoría (`categoryId`) aceptan UUID o nombre. La búsqueda ignora acentos,
-  mayúsculas y espacios repetidos. Si una referencia es ambigua o no existe, el
+  `transferToAccountId`) aceptan UUID, nombre o últimos 4 dígitos (`last4`,
+  ignorando caracteres no dígito como `"*4915"` o `"x4915"`); los de categoría
+  (`categoryId`) aceptan UUID o nombre. La búsqueda ignora acentos, mayúsculas y
+  espacios repetidos. Si varias cuentas coinciden de forma exacta y solo una está
+  activa, se prefiere la activa; si sigue siendo ambigua o no existe, el
   adaptador devuelve error con las candidatas y `nextActions` concretas.
 - **Fechas y formato de resultado:** fechas `YYYY-MM-DD`. Cada resultado es el
   `ToolResult` serializado como JSON en un único bloque de texto:
   `{ status, summary, data, retryable, nextActions }`. `isError` es `true`
   cuando `status` es `error`, y los errores incluyen siempre `nextActions`.
-- **Descripciones:** el adaptador expone descripciones cortas en español con un
-  ejemplo de argumentos por herramienta.
+- **Descripciones y `update_*`:** el adaptador expone descripciones cortas en
+  español con un ejemplo de argumentos por herramienta. En los `update_*` de
+  reemplazo total (`update_budget`, `update_savings_goal`,
+  `update_recurring_transaction`, `update_msi_purchase`), todos los campos
+  (incluidos los nulables) permanecen en `required`: hay que consultar `list_*`
+  primero y pasar `null` solo para dejar el campo vacío.
 
 ### Conjuntos de herramientas (`MCP_TOOLSETS`)
 
-`MCP_TOOLSETS` limita qué herramientas aparecen en `tools/list` (por defecto
-`core`). Las herramientas fuera de los grupos activos no se registran.
+`MCP_TOOLSETS` limita qué herramientas aparecen en `tools/list`. Por defecto se
+habilitan todos los grupos (`core,cards,loans,planning,admin`) para mantener
+compatibilidad con clientes MCP existentes; clientes con modelos pequeños como
+Hermes deben fijar `MCP_TOOLSETS=core` explícitamente. Las herramientas fuera de
+los grupos activos no se registran.
 
 | Grupo | Herramientas | Estado actual |
 | --- | --- | --- |
