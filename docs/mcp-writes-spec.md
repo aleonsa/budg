@@ -95,8 +95,9 @@ Solo en la capa MCP (`internal/mcpserver`). El agente interno no cambia.
   (`"250.50"`). El adaptador convierte a centavos y rechaza más de dos
   decimales. Los resultados incluyen el monto formateado (`$250.50`) junto a los
   centavos.
-- **Conjuntos de herramientas:** `MCP_TOOLSETS` (por defecto `core`) limita lo
-  que aparece en `tools/list`:
+- **Conjuntos de herramientas:** `MCP_TOOLSETS` limita lo que aparece en
+  `tools/list`. Por defecto expone todos los grupos, para no ocultar nada a los
+  clientes ya configurados; Hermes usa `MCP_TOOLSETS=core`:
   - `core`: lectura principal + movimientos + `list_recent_changes` +
     `undo_change`.
   - `cards`, `loans`, `planning` (presupuestos, metas, recurrentes, MSI),
