@@ -151,17 +151,31 @@ otorgados en la migración `00024_budg_mcp_role.sql`:
 | `public.savings_goal_allocations` | `SELECT`, `INSERT`, `DELETE` | Validación en mutaciones de transacciones y reparto/reversión de rendimientos |
 | `public.create_idempotency_receipts`, `public.agent_change_log` | `SELECT`, `INSERT`, `UPDATE` | Idempotencia de altas y bitácora/reversión atómica |
 | `public.loan_payments` | `SELECT` | Guardia de solo lectura al editar o borrar transacciones |
+| `public.credit_card_statements` | `SELECT`, `UPDATE (updated_at)` | Lock `FOR KEY SHARE` en `validateTransactionStatement` al editar o revertir pagos ligados a un estado de cuenta; sin permiso para modificar saldos, fechas ni insertar/borrar |
 | `public.valid_annual_yield_tiers(jsonb)` | `EXECUTE` | Evaluada por restricciones `CHECK` en `accounts` y `account_yield_reconciliations` |
 
-Sin acceso (`permission denied`): `public.rules`, `public.loans`,
-`public.credit_card_statements` y `public.goose_db_version`.
+Sin acceso (`permission denied`): `public.rules`, `public.loans` y
+`public.goose_db_version`.
+
+Nota: `budg_mcp` ya está incluido en las políticas RLS de `public.rules`,
+`public.loans` y `public.credit_card_statements` para mantener `FORCE RLS`
+uniforme. Cuando se agreguen los conjuntos de herramientas `cards` y `loans` (o
+nuevas tablas en el agente), habrá que ampliar los `GRANT` correspondientes en
+una migración nueva.
 
 ### Pasos de producción
 
-1. Ejecutar `backend/scripts/bootstrap-runtime-role.sql` contra la base de
-   producción (usuario `postgres` por conexión directa/sesión) pasando tanto la
+1. Aplicar la migración con `goose up` (o mediante el workflow `Migrate
+   production` al integrar la PR). Si `budg_mcp` aún no existe, la migración
+   `00024` lo crea como `NOLOGIN NOBYPASSRLS` y le otorga los privilegios de
+   tablas y funciones, pero **no** otorga `CONNECT` ni `USAGE ON SCHEMA public`.
+2. Ejecutar `backend/scripts/bootstrap-runtime-role.sql` **después** de
+   `goose up` (o volver a correrlo si ya se ejecutó antes) contra la base de
+   producción (usuario `postgres` por conexión directa/sesión), pasando tanto la
    contraseña vigente de `budg_api` como la nueva contraseña segura de
-   `budg_mcp`:
+   `budg_mcp`. Este paso promueve `budg_mcp` a `LOGIN NOBYPASSRLS`, fija su
+   contraseña, timeouts y `search_path`, y otorga `CONNECT` y
+   `USAGE ON SCHEMA public`:
 
    ```bash
    psql "$MIGRATIONS_DATABASE_URL" \
@@ -170,10 +184,6 @@ Sin acceso (`permission denied`): `public.rules`, `public.loans`,
      -f backend/scripts/bootstrap-runtime-role.sql
    ```
 
-2. Aplicar la migración con `goose up` (o mediante el workflow `Migrate
-   production` al integrar la PR). Si `goose up` se ejecuta antes del bootstrap,
-   la migración `00024` crea `budg_mcp` como `NOLOGIN NOBYPASSRLS` y el paso 1
-   lo promueve a `LOGIN` con su contraseña.
 3. En Coolify, actualizar `DATABASE_URL` del servicio `budg-mcp` para usar el
    usuario `budg_mcp.<project-ref>` con la contraseña configurada y
    `sslmode=verify-full`, y reiniciar el servicio. Si después se rota la
@@ -185,10 +195,10 @@ Sin acceso (`permission denied`): `public.rules`, `public.loans`,
   `FORCE ROW LEVEL SECURITY` acotada por `app.user_id`. Un compromiso del
   servidor casero (donde vive el DSN de `budg_mcp`) permitiría operar sobre las
   tablas otorgadas a `budg_mcp` fijando `app.user_id`, pero sin acceso a las
-  tablas excluidas (`rules`, `loans`, `credit_card_statements`,
-  `goose_db_version`) ni a las credenciales de `budg_api`. El acceso se revoca
-  rotando la contraseña o aplicando `ALTER ROLE budg_mcp NOLOGIN` sin afectar
-  la API.
+  tablas excluidas (`rules`, `loans`, `goose_db_version`) ni a las credenciales
+  de `budg_api`, y sin poder insertar, borrar ni alterar montos/fechas en
+  `credit_card_statements` o `loan_payments`. El acceso se revoca rotando la
+  contraseña o aplicando `ALTER ROLE budg_mcp NOLOGIN` sin afectar la API.
 - Token estático sin rotación automática ni limitación de intentos. Aceptable
   solo detrás de Tailscale.
 - Sin cache: cada llamada consulta Postgres en Supabase desde el servidor casero

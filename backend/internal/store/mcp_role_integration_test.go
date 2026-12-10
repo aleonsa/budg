@@ -384,12 +384,18 @@ func TestMCPRoleLeastPrivilegeDeniesExcludedTablesAndWrites(t *testing.T) {
 			query: `SELECT 1 FROM public.loans LIMIT 1`,
 		},
 		{
-			name:  "select excluded table public.credit_card_statements",
-			query: `SELECT 1 FROM public.credit_card_statements LIMIT 1`,
-		},
-		{
 			name:  "select excluded table public.goose_db_version",
 			query: `SELECT 1 FROM public.goose_db_version LIMIT 1`,
+		},
+		{
+			name:  "update balance disallowed on public.credit_card_statements",
+			query: `UPDATE public.credit_card_statements SET statement_balance_cents = 0 WHERE user_id = $1`,
+			args:  []any{userA},
+		},
+		{
+			name:  "delete disallowed on public.credit_card_statements",
+			query: `DELETE FROM public.credit_card_statements WHERE user_id = $1`,
+			args:  []any{userA},
 		},
 		{
 			name:  "delete disallowed on public.accounts",
@@ -428,4 +434,308 @@ func TestMCPRoleLeastPrivilegeDeniesExcludedTablesAndWrites(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMCPRoleAllAgentWriteFlowsAndUndo exercises every write tool surface in
+// AgentStore (create/update/delete for transactions, budgets, savings goals,
+// recurring transactions, and MSI purchases, plus yield reconciliation, a
+// credit_card_statement-linked transfer update, and undo_change) connected as
+// budg_mcp so any missing table, column, or lock grant fails immediately.
+func TestMCPRoleAllAgentWriteFlowsAndUndo(t *testing.T) {
+	mcpPool := setupMCPPool(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	admin := newAdminPool(t, ctx)
+	defer admin.Close()
+
+	userID := seedTestUser(t, ctx, admin)
+	cleanupMCPUsers(t, ctx, admin, userID)
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cleanCancel()
+		cAdmin := newAdminPool(t, cleanCtx)
+		defer cAdmin.Close()
+		cleanupMCPUsers(t, cleanCtx, cAdmin, userID)
+	})
+
+	const tiersJSON = `[{"upToCents": 2500000, "annualYieldBps": 1500}, {"upToCents": null, "annualYieldBps": 700}]`
+	var debitID, creditID, expenseCatID, incomeCatID, statementID string
+	if err := admin.QueryRow(ctx, `
+		INSERT INTO public.accounts (
+			user_id, name, type, institution, last4, currency,
+			balance_cents, balance_tracking_enabled, balance_tracking_started_at,
+			annual_yield_tiers
+		)
+		VALUES ($1, 'Debit Yield', 'debit', 'Nu', '1111', 'MXN', 500000, true, now() - interval '10 days', $2::jsonb)
+		RETURNING id::text
+	`, userID, tiersJSON).Scan(&debitID); err != nil {
+		t.Fatalf("seed debit account: %v", err)
+	}
+	if err := admin.QueryRow(ctx, `
+		INSERT INTO public.accounts (
+			user_id, name, type, institution, last4, currency,
+			credit_limit_cents, available_credit_cents, statement_cut_day, payment_due_day,
+			balance_tracking_enabled, balance_tracking_started_at
+		)
+		VALUES ($1, 'Credit Card', 'credit', 'Banamex', '4915', 'MXN', 1000000, 900000, 15, 5, true, now() - interval '10 days')
+		RETURNING id::text
+	`, userID).Scan(&creditID); err != nil {
+		t.Fatalf("seed credit account: %v", err)
+	}
+	if err := admin.QueryRow(ctx, `
+		INSERT INTO public.categories (user_id, name, kind, color, icon, sort_order)
+		VALUES ($1, 'Food', 'expense', 'blue', 'Utensils', 1)
+		RETURNING id::text
+	`, userID).Scan(&expenseCatID); err != nil {
+		t.Fatalf("seed expense category: %v", err)
+	}
+	if err := admin.QueryRow(ctx, `
+		INSERT INTO public.categories (user_id, name, kind, color, icon, sort_order)
+		VALUES ($1, 'Interest', 'income', 'green', 'TrendingUp', 2)
+		RETURNING id::text
+	`, userID).Scan(&incomeCatID); err != nil {
+		t.Fatalf("seed income category: %v", err)
+	}
+	if err := admin.QueryRow(ctx, `
+		INSERT INTO public.credit_card_statements (
+			user_id, account_id, cycle_start_date, cycle_end_date, payment_due_date, statement_balance_cents
+		)
+		VALUES ($1, $2, '2026-08-16', '2026-09-15', '2026-10-05', 100000)
+		RETURNING id::text
+	`, userID, creditID).Scan(&statementID); err != nil {
+		t.Fatalf("seed credit_card_statement: %v", err)
+	}
+
+	nowUTC := time.Now().UTC()
+	yesterday := nowUTC.AddDate(0, 0, -1).Format(time.DateOnly)
+	today := nowUTC.Format(time.DateOnly)
+	nextMonth := nowUTC.AddDate(0, 1, 0).Format(time.DateOnly)
+
+	agentStore := store.NewAgentStore(mcpPool)
+	mcpAudit := func(tool, key string) context.Context {
+		return store.WithChangeAudit(store.WithChangeSource(ctx, store.ChangeSourceMCP), tool, key)
+	}
+	undoLatest := func(label, key string) {
+		t.Helper()
+		logs, err := agentStore.ListChangeLogs(ctx, userID, 1)
+		if err != nil {
+			t.Fatalf("%s: ListChangeLogs: %v", label, err)
+		}
+		if len(logs) == 0 {
+			t.Fatalf("%s: expected at least one change log entry", label)
+		}
+		if _, err := agentStore.UndoChange(mcpAudit("undo_change", key), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+			t.Fatalf("%s: UndoChange: %v", label, err)
+		}
+	}
+
+	// 1. Transactions: create -> update -> delete -> undo.
+	txKey := "all-flows-tx-create"
+	affectsBalance := true
+	tx, err := agentStore.CreateTransaction(mcpAudit("create_transaction", txKey), userID, store.TransactionInput{
+		AccountID:      debitID,
+		Type:           "expense",
+		Amount:         10000,
+		CategoryID:     &expenseCatID,
+		Date:           yesterday,
+		Description:    "Lunch",
+		AffectsBalance: &affectsBalance,
+		IdempotencyKey: &txKey,
+	})
+	if err != nil {
+		t.Fatalf("CreateTransaction: %v", err)
+	}
+	txDesc := "Lunch updated"
+	if _, err := agentStore.UpdateTransaction(mcpAudit("update_transaction", "all-flows-tx-upd"), userID, tx.ID, store.TransactionPatch{
+		Description: &txDesc,
+	}); err != nil {
+		t.Fatalf("UpdateTransaction: %v", err)
+	}
+	if err := agentStore.DeleteTransaction(mcpAudit("delete_transaction", "all-flows-tx-del"), userID, tx.ID); err != nil {
+		t.Fatalf("DeleteTransaction: %v", err)
+	}
+	undoLatest("transaction delete", "all-flows-tx-undo")
+
+	// 2. Statement-linked transfer: update + undo as budg_mcp exercises
+	// SELECT ... FOR KEY SHARE on public.credit_card_statements.
+	adminTxRepo := store.NewTransactionRepository(admin)
+	stmtTransfer, err := adminTxRepo.Create(ctx, userID, store.TransactionInput{
+		AccountID:             debitID,
+		Type:                  "transfer",
+		Amount:                50000,
+		Date:                  yesterday,
+		Description:           "Pago tarjeta",
+		TransferToAccount:     &creditID,
+		CreditCardStatementID: &statementID,
+		AffectsBalance:        &affectsBalance,
+	})
+	if err != nil {
+		t.Fatalf("seed statement-linked transfer: %v", err)
+	}
+	stmtNewDesc := "Pago tarjeta Banamex"
+	updatedStmtTx, err := agentStore.UpdateTransaction(mcpAudit("update_transaction", "all-flows-stmt-tx-upd"), userID, stmtTransfer.ID, store.TransactionPatch{
+		Description: &stmtNewDesc,
+	})
+	if err != nil {
+		t.Fatalf("UpdateTransaction on credit_card_statement transfer as budg_mcp: %v", err)
+	}
+	if updatedStmtTx.Description != stmtNewDesc {
+		t.Fatalf("updated statement transfer description = %q, want %q", updatedStmtTx.Description, stmtNewDesc)
+	}
+	undoLatest("statement-linked transfer update", "all-flows-stmt-tx-undo")
+	txsAfterStmtUndo, err := agentStore.ListTransactions(ctx, userID)
+	if err != nil {
+		t.Fatalf("ListTransactions after statement undo: %v", err)
+	}
+	foundRestored := false
+	for _, item := range txsAfterStmtUndo {
+		if item.ID == stmtTransfer.ID {
+			if item.Description != "Pago tarjeta" {
+				t.Fatalf("statement transfer description after undo = %q, want %q", item.Description, "Pago tarjeta")
+			}
+			foundRestored = true
+		}
+	}
+	if !foundRestored {
+		t.Fatalf("statement transfer %s missing after undo", stmtTransfer.ID)
+	}
+
+	// 3. Budgets: create -> update -> delete -> undo.
+	budgetKey := "all-flows-budget-create"
+	budget, err := agentStore.CreateBudget(mcpAudit("create_budget", budgetKey), userID, store.BudgetInput{
+		CategoryID:     &expenseCatID,
+		Amount:         300000,
+		Period:         "monthly",
+		StartDate:      yesterday,
+		IdempotencyKey: &budgetKey,
+	})
+	if err != nil {
+		t.Fatalf("CreateBudget: %v", err)
+	}
+	budgetAmt := int64(350000)
+	if _, err := agentStore.UpdateBudget(mcpAudit("update_budget", "all-flows-budget-upd"), userID, budget.ID, store.BudgetPatch{
+		Amount: &budgetAmt,
+	}); err != nil {
+		t.Fatalf("UpdateBudget: %v", err)
+	}
+	if err := agentStore.DeleteBudget(mcpAudit("delete_budget", "all-flows-budget-del"), userID, budget.ID); err != nil {
+		t.Fatalf("DeleteBudget: %v", err)
+	}
+	undoLatest("budget delete", "all-flows-budget-undo")
+
+	// 4. Savings goals: create -> update -> delete -> undo.
+	goalKey := "all-flows-goal-create"
+	goal, err := agentStore.CreateSavingsGoal(mcpAudit("create_savings_goal", goalKey), userID, store.SavingsGoalInput{
+		Name:           "Emergency",
+		TargetAmount:   500000,
+		AccountID:      &debitID,
+		IdempotencyKey: &goalKey,
+	})
+	if err != nil {
+		t.Fatalf("CreateSavingsGoal: %v", err)
+	}
+	goalName := "Emergency Fund"
+	if _, err := agentStore.UpdateSavingsGoal(mcpAudit("update_savings_goal", "all-flows-goal-upd"), userID, goal.ID, store.SavingsGoalPatch{
+		Name: &goalName,
+	}); err != nil {
+		t.Fatalf("UpdateSavingsGoal: %v", err)
+	}
+	if err := agentStore.DeleteSavingsGoal(mcpAudit("delete_savings_goal", "all-flows-goal-del"), userID, goal.ID); err != nil {
+		t.Fatalf("DeleteSavingsGoal: %v", err)
+	}
+	undoLatest("savings goal delete", "all-flows-goal-undo")
+
+	// 5. Recurring transactions: create -> update -> delete -> undo.
+	recKey := "all-flows-rec-create"
+	rec, err := agentStore.CreateRecurringTransaction(mcpAudit("create_recurring_transaction", recKey), userID, store.RecurringTransactionInput{
+		AccountID:      debitID,
+		CategoryID:     &expenseCatID,
+		Description:    "Internet",
+		Amount:         59900,
+		Frequency:      "monthly",
+		StartDate:      nextMonth,
+		IdempotencyKey: &recKey,
+	})
+	if err != nil {
+		t.Fatalf("CreateRecurringTransaction: %v", err)
+	}
+	activeTrue := true
+	materializeFalse := false
+	if _, err := agentStore.UpdateRecurringTransaction(mcpAudit("update_recurring_transaction", "all-flows-rec-upd"), userID, rec.ID, store.RecurringTransactionUpdateInput{
+		AccountID:              debitID,
+		CategoryID:             &expenseCatID,
+		Description:            "Internet Fiber",
+		Amount:                 69900,
+		Frequency:              "monthly",
+		StartDate:              nextMonth,
+		IsActive:               &activeTrue,
+		MaterializeOccurrences: &materializeFalse,
+	}); err != nil {
+		t.Fatalf("UpdateRecurringTransaction: %v", err)
+	}
+	if err := agentStore.DeleteRecurringTransaction(mcpAudit("delete_recurring_transaction", "all-flows-rec-del"), userID, rec.ID); err != nil {
+		t.Fatalf("DeleteRecurringTransaction: %v", err)
+	}
+	undoLatest("recurring delete", "all-flows-rec-undo")
+
+	// 6. MSI purchases: create -> update -> delete -> undo.
+	msiKey := "all-flows-msi-create"
+	msi, err := agentStore.CreateMSIPurchase(mcpAudit("create_msi_purchase", msiKey), userID, store.MSIPurchaseInput{
+		AccountID:        creditID,
+		CategoryID:       &expenseCatID,
+		Description:      "Monitor",
+		TotalAmount:      60000,
+		InstallmentCount: 6,
+		StartDate:        nextMonth,
+		IdempotencyKey:   &msiKey,
+	})
+	if err != nil {
+		t.Fatalf("CreateMSIPurchase: %v", err)
+	}
+	if _, err := agentStore.UpdateMSIPurchase(mcpAudit("update_msi_purchase", "all-flows-msi-upd"), userID, msi.ID, store.MSIPurchaseInput{
+		AccountID:        creditID,
+		CategoryID:       &expenseCatID,
+		Description:      "Monitor 4K",
+		TotalAmount:      90000,
+		InstallmentCount: 6,
+		StartDate:        nextMonth,
+	}); err != nil {
+		t.Fatalf("UpdateMSIPurchase: %v", err)
+	}
+	if err := agentStore.DeleteMSIPurchase(mcpAudit("delete_msi_purchase", "all-flows-msi-del"), userID, msi.ID); err != nil {
+		t.Fatalf("DeleteMSIPurchase: %v", err)
+	}
+	undoLatest("msi delete", "all-flows-msi-undo")
+
+	// 7. Account yield reconciliation: fund the goal via admin so ReconcileYield
+	// + UndoChange also exercise savings_goal_allocations INSERT/DELETE and the
+	// enforce_savings_allocation_currency trigger as budg_mcp.
+	if _, err := store.NewSavingsGoalRepository(admin).Contribute(ctx, userID, goal.ID, 50000); err != nil {
+		t.Fatalf("fund savings goal: %v", err)
+	}
+	accountsBefore, err := agentStore.ListAccounts(ctx, userID)
+	if err != nil {
+		t.Fatalf("ListAccounts before yield: %v", err)
+	}
+	var debitBalanceBefore int64
+	for _, acc := range accountsBefore {
+		if acc.ID == debitID {
+			debitBalanceBefore = *acc.BalanceCents
+		}
+	}
+	yieldKey := "all-flows-yield-rec"
+	if _, err := agentStore.ReconcileYield(mcpAudit("reconcile_account_yield", yieldKey), userID, debitID, store.YieldReconciliationInput{
+		CurrentBalanceCents: debitBalanceBefore + 1500,
+		YieldCents:          1500,
+		CategoryID:          &incomeCatID,
+		Date:                today,
+		IdempotencyKey:      &yieldKey,
+	}); err != nil {
+		t.Fatalf("ReconcileYield as budg_mcp: %v", err)
+	}
+	if _, err := agentStore.ListYieldReconciliations(ctx, userID); err != nil {
+		t.Fatalf("ListYieldReconciliations as budg_mcp: %v", err)
+	}
+	undoLatest("yield reconciliation", "all-flows-yield-undo")
 }

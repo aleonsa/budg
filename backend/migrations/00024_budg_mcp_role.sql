@@ -61,11 +61,16 @@ ALTER POLICY agent_change_log_user_scoped ON public.agent_change_log TO budg_api
 --   * public.loan_payments (SELECT): read-only guard in TransactionRepository
 --     (transactionHasLoanPayment) on update_transaction, delete_transaction, and
 --     undo_change.
+--   * public.credit_card_statements (SELECT, UPDATE (updated_at)): read + row
+--     lock (SELECT ... FOR KEY SHARE in validateTransactionStatement) when
+--     update_transaction or undo_change touches a transfer linked to a
+--     statement. Restricting UPDATE to updated_at satisfies Postgres's
+--     FOR KEY SHARE privilege rule without allowing edits to balances or dates.
 --   * public.valid_annual_yield_tiers(jsonb) (EXECUTE): evaluated by CHECK
 --     constraints on public.accounts and public.account_yield_reconciliations.
 --
 -- Excluded tables (no grants): public.rules, public.loans,
--- public.credit_card_statements, public.goose_db_version.
+-- public.goose_db_version.
 GRANT SELECT, UPDATE ON TABLE public.accounts TO budg_mcp;
 GRANT SELECT ON TABLE public.categories TO budg_mcp;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.transactions TO budg_mcp;
@@ -79,6 +84,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.account_yield_reconciliatio
 GRANT SELECT, INSERT, UPDATE ON TABLE public.create_idempotency_receipts TO budg_mcp;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.agent_change_log TO budg_mcp;
 GRANT SELECT ON TABLE public.loan_payments TO budg_mcp;
+GRANT SELECT ON TABLE public.credit_card_statements TO budg_mcp;
+GRANT UPDATE (updated_at) ON TABLE public.credit_card_statements TO budg_mcp;
 GRANT EXECUTE ON FUNCTION public.valid_annual_yield_tiers(jsonb) TO budg_mcp;
 
 -- +goose Down
@@ -96,7 +103,8 @@ REVOKE ALL ON TABLE
     public.account_yield_reconciliations,
     public.create_idempotency_receipts,
     public.agent_change_log,
-    public.loan_payments
+    public.loan_payments,
+    public.credit_card_statements
 FROM budg_mcp;
 
 ALTER POLICY agent_change_log_user_scoped ON public.agent_change_log TO budg_api;
