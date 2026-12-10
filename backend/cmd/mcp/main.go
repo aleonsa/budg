@@ -69,6 +69,7 @@ func run(cfg mcpserver.Config, logger *slog.Logger) error {
 		Confirmer:    confirmer,
 		UserID:       cfg.UserID,
 		EnableWrites: cfg.EnableWrites,
+		Toolsets:     cfg.Toolsets,
 		Location:     cfg.Location,
 		ToolTimeout:  cfg.ToolTimeout,
 		Logger:       logger,
@@ -89,7 +90,7 @@ func run(cfg mcpserver.Config, logger *slog.Logger) error {
 
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("mcp server starting", "addr", srv.Addr, "environment", cfg.Environment, "writes_enabled", cfg.EnableWrites)
+		logger.Info("mcp server starting", "addr", srv.Addr, "environment", cfg.Environment, "writes_enabled", cfg.EnableWrites, "toolsets", cfg.Toolsets)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErr <- err
 		}
