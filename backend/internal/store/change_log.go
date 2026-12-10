@@ -1624,6 +1624,21 @@ func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry Agen
 			if !current.BalanceTrackingEnabled {
 				return nil, nil, ErrChangeStateChanged
 			}
+			// Reject undo if any subsequent balance ledger entry occurred after
+			// this reconciliation, even when opposing movements net to zero.
+			var newerLedgerEntry bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1
+					FROM public.account_balance_entries
+					WHERE user_id = $1 AND account_id = $2 AND created_at > $3
+				)
+			`, userID, entry.EntityID, entry.CreatedAt).Scan(&newerLedgerEntry); err != nil {
+				return nil, nil, err
+			}
+			if newerLedgerEntry {
+				return nil, nil, ErrChangeStateChanged
+			}
 			var delta int64
 			switch current.Type {
 			case "debit":

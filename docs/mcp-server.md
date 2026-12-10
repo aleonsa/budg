@@ -146,28 +146,27 @@ El servidor MCP se conecta con el rol dedicado `budg_mcp` (`LOGIN NOBYPASSRLS`,
 `search_path = public, pg_catalog`). Comparte las políticas `FORCE RLS` de
 `budg_api` (acotadas por `current_setting('app.user_id', true)`), pero tiene
 credencial separada, atribución propia en `current_user` y privilegios mínimos
-otorgados en la migración `00024_budg_mcp_role.sql`:
+otorgados en las migraciones `00024_budg_mcp_role.sql` y
+`00025_budg_mcp_finance_tools_grants.sql`:
 
 | Objeto | Privilegios de `budg_mcp` | Motivo |
 | --- | --- | --- |
-| `public.accounts` | `SELECT`, `UPDATE` | Lectura de cuentas y actualización de saldos/rendimientos |
-| `public.categories` | `SELECT` | Lectura de categorías y validación de categoría de rendimiento |
-| `public.transactions`, `public.budgets`, `public.savings_goals`, `public.msi_purchases`, `public.recurring_transactions` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Herramientas CRUD del agente y `undo_change` |
-| `public.account_balance_entries`, `public.account_yield_reconciliations` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Libro de saldos, conciliación de rendimientos y `SELECT ... FOR UPDATE` |
+| `public.accounts` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Lectura, alta (`create_account`), edición (`update_account`), conciliación (`reconcile_account_balance`, saldos/rendimientos) y reversión en `undo_change` de cuentas sin movimientos |
+| `public.categories` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Lectura, alta (`create_category`), edición (`update_category`) y reversión en `undo_change` de categorías sin referencias |
+| `public.transactions`, `public.budgets`, `public.savings_goals`, `public.msi_purchases`, `public.recurring_transactions` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Herramientas CRUD del agente, `pay_credit_card` y `undo_change` |
+| `public.account_balance_entries`, `public.account_yield_reconciliations` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Libro de saldos, conciliación de saldos/rendimientos y `SELECT ... FOR UPDATE` |
 | `public.savings_goal_allocations` | `SELECT`, `INSERT`, `DELETE` | Validación en mutaciones de transacciones y reparto/reversión de rendimientos |
-| `public.create_idempotency_receipts`, `public.agent_change_log` | `SELECT`, `INSERT`, `UPDATE` | Idempotencia de altas y bitácora/reversión atómica |
-| `public.loan_payments` | `SELECT` | Guardia de solo lectura al editar o borrar transacciones |
-| `public.credit_card_statements` | `SELECT`, `UPDATE (updated_at)` | Lock `FOR KEY SHARE` en `validateTransactionStatement` al editar o revertir pagos ligados a un estado de cuenta; sin permiso para modificar saldos, fechas ni insertar/borrar |
+| `public.create_idempotency_receipts`, `public.agent_change_log` | `SELECT`, `INSERT`, `UPDATE` | Idempotencia de altas y bitácora/reversión atómica (sin `DELETE`) |
+| `public.loans` | `SELECT`, `UPDATE` | `list_loans`, `get_loan` (`FOR UPDATE`), actualización de estado al pagar o revertir mensualidades/aportaciones; sin `INSERT` ni `DELETE` |
+| `public.loan_payments` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | `pay_loan_installment`, `add_loan_extra_payment`, regeneración del calendario pendiente y `undo_change` |
+| `public.credit_card_statements` | `SELECT`, `UPDATE (updated_at)` | `list_credit_card_statements` y lock `FOR KEY SHARE` en `validateTransactionStatement` para `pay_credit_card` / `update_transaction` / `undo_change`; sin permiso para modificar saldos, fechas ni insertar/borrar |
+| `public.rules` | `SELECT` | Guardia de solo lectura al deshacer `create_category` para evitar borrado en cascada de reglas del usuario; sin escritura |
 | `public.valid_annual_yield_tiers(jsonb)` | `EXECUTE` | Evaluada por restricciones `CHECK` en `accounts` y `account_yield_reconciliations` |
 
-Sin acceso (`permission denied`): `public.rules`, `public.loans` y
-`public.goose_db_version`.
-
-Nota: `budg_mcp` ya está incluido en las políticas RLS de `public.rules`,
-`public.loans` y `public.credit_card_statements` para mantener `FORCE RLS`
-uniforme. Cuando se agreguen los conjuntos de herramientas `cards` y `loans` (o
-nuevas tablas en el agente), habrá que ampliar los `GRANT` correspondientes en
-una migración nueva.
+Sin acceso (`permission denied`): `public.goose_db_version`. Sin escritura en
+`public.rules`, sin `INSERT`/`DELETE` en `public.loans`, sin `DELETE` en
+`public.agent_change_log`, y sin `INSERT`/`DELETE` ni edición de saldos/fechas
+en `public.credit_card_statements`.
 
 ### Pasos de producción
 
@@ -200,11 +199,12 @@ una migración nueva.
 - Tanto `budg_api` como `budg_mcp` son `NOBYPASSRLS` y todas las tablas aplican
   `FORCE ROW LEVEL SECURITY` acotada por `app.user_id`. Un compromiso del
   servidor casero (donde vive el DSN de `budg_mcp`) permitiría operar sobre las
-  tablas otorgadas a `budg_mcp` fijando `app.user_id`, pero sin acceso a las
-  tablas excluidas (`rules`, `loans`, `goose_db_version`) ni a las credenciales
-  de `budg_api`, y sin poder insertar, borrar ni alterar montos/fechas en
-  `credit_card_statements` o `loan_payments`. El acceso se revoca rotando la
-  contraseña o aplicando `ALTER ROLE budg_mcp NOLOGIN` sin afectar la API.
+  tablas otorgadas a `budg_mcp` fijando `app.user_id`, pero sin acceso a
+  `goose_db_version` ni a las credenciales de `budg_api`, sin escritura en
+  `rules`, sin `INSERT`/`DELETE` en `loans`, sin `DELETE` en `agent_change_log`,
+  y sin poder insertar, borrar ni alterar montos/fechas en
+  `credit_card_statements`. El acceso se revoca rotando la contraseña o
+  aplicando `ALTER ROLE budg_mcp NOLOGIN` sin afectar la API.
 - Token estático sin rotación automática ni limitación de intentos. Aceptable
   solo detrás de Tailscale.
 - Sin cache: cada llamada consulta Postgres en Supabase desde el servidor casero
