@@ -192,7 +192,7 @@ func (r *SavingsGoalRepository) Contribute(ctx context.Context, userID, id strin
 			INSERT INTO public.savings_goal_allocations (
 				user_id, goal_id, account_id, amount_cents, kind, occurred_on
 			)
-			VALUES ($1, $2, $3, $4, 'manual', CURRENT_DATE)
+			VALUES ($1, $2, $3, $4, 'manual', (now() AT TIME ZONE 'America/Mexico_City')::date)
 		`, userID, id, existing.AccountID, effectiveAmount); err != nil {
 			return err
 		}

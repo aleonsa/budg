@@ -239,8 +239,8 @@ func (r *AccountYieldRepository) Reconcile(ctx context.Context, userID, accountI
 	if err != nil || in.YieldCents < 0 || accountID == "" {
 		return YieldReconciliationResult{}, ErrInvalidTransactionShape
 	}
-	// Allow one day of clock skew so users west of UTC can use their local today.
-	if date.After(time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)) {
+	// Users reconcile in Mexico City dates; a date after local today is a typo.
+	if today, _ := currentLocalDate(nil); date.After(today) {
 		return YieldReconciliationResult{}, ErrInvalidTransactionShape
 	}
 	if in.CategoryID != nil && strings.TrimSpace(*in.CategoryID) == "" {
@@ -317,7 +317,7 @@ func (r *AccountYieldRepository) Reconcile(ctx context.Context, userID, accountI
 		case reconciledOn != nil:
 			periodStart = *reconciledOn
 		case trackingStartedAt != nil:
-			periodStart = trackingStartedAt.UTC().Format(time.DateOnly)
+			periodStart = trackingStartedAt.In(userLocation).Format(time.DateOnly)
 		}
 		start, err := time.Parse(time.DateOnly, periodStart)
 		if err != nil {

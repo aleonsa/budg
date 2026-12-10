@@ -85,7 +85,7 @@ func TestCreditCardStatementRepositoryAndPaymentLinks(t *testing.T) {
 	if len(listed) != 1 || listed[0].Status != "pending" || listed[0].PaidAmountCents != 0 {
 		t.Fatalf("future payment statement list = %+v, want pending with zero paid", listed)
 	}
-	paymentDate := time.Now().UTC().Format("2006-01-02")
+	paymentDate := localNow().Format("2006-01-02")
 	if _, err := transactions.Update(ctx, userID, transfer.ID, store.TransactionPatch{Date: &paymentDate}); err != nil {
 		t.Fatalf("post linked payment: %v", err)
 	}
@@ -271,7 +271,7 @@ func TestStatementPaymentRequiresTrackingOnBothAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("confirm tracked card statement: %v", err)
 	}
-	paymentDate := time.Now().UTC().Format("2006-01-02")
+	paymentDate := localNow().Format("2006-01-02")
 	payment := store.TransactionInput{
 		AccountID: source.ID, Type: "transfer", Amount: 1000, Date: paymentDate,
 		Description: "Statement tracking payment", TransferToAccount: &trackedCard.ID,

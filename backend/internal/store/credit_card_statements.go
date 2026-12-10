@@ -45,7 +45,7 @@ const creditCardStatementQuery = `
 		COALESCE(payments.paid_amount, 0)::bigint AS paid_amount,
 		CASE
 			WHEN COALESCE(payments.paid_amount, 0) >= s.statement_balance_cents THEN 'paid'
-			WHEN CURRENT_DATE > s.payment_due_date THEN 'overdue'
+			WHEN (now() AT TIME ZONE 'America/Mexico_City')::date > s.payment_due_date THEN 'overdue'
 			WHEN COALESCE(payments.paid_amount, 0) > 0 THEN 'partial'
 			ELSE 'pending'
 		END AS status,
@@ -57,7 +57,7 @@ const creditCardStatementQuery = `
 		WHERE t.user_id = s.user_id
 			AND t.credit_card_statement_id = s.id
 			AND t.type = 'transfer'
-			AND t.date <= CURRENT_DATE
+			AND t.date <= (now() AT TIME ZONE 'America/Mexico_City')::date
 	) payments ON true`
 
 func scanCreditCardStatement(row pgx.Row, statement *CreditCardStatement) error {
