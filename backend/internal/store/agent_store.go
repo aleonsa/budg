@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -13,14 +14,29 @@ import (
 // satisfy an interface requiring distinctly named methods without this small
 // adapter. It carries no logic of its own.
 type AgentStore struct {
-	accounts     *AccountRepository
-	categories   *CategoryRepository
-	transactions *TransactionRepository
-	budgets      *BudgetRepository
-	savingsGoals *SavingsGoalRepository
-	recurring    *RecurringTransactionRepository
-	msiPurchases *MSIPurchaseRepository
-	yields       *AccountYieldRepository
+	accounts             *AccountRepository
+	categories           *CategoryRepository
+	transactions         *TransactionRepository
+	budgets              *BudgetRepository
+	savingsGoals         *SavingsGoalRepository
+	recurring            *RecurringTransactionRepository
+	msiPurchases         *MSIPurchaseRepository
+	yields               *AccountYieldRepository
+	creditCardStatements *CreditCardStatementRepository
+	loans                *LoanRepository
+	changeLogs           *ChangeLogRepository
+}
+
+func (s *AgentStore) ListChangeLogs(ctx context.Context, userID string, limit int) ([]AgentChangeLog, error) {
+	return s.changeLogs.List(ctx, userID, limit)
+}
+
+func (s *AgentStore) GetChangeLog(ctx context.Context, userID, id string) (AgentChangeLog, error) {
+	return s.changeLogs.Get(ctx, userID, id)
+}
+
+func (s *AgentStore) UndoChange(ctx context.Context, userID, id string, maxAge time.Duration) (UndoChangeResult, error) {
+	return s.changeLogs.Undo(ctx, userID, id, maxAge)
 }
 
 func (s *AgentStore) ListYieldReconciliations(ctx context.Context, userID string) ([]YieldReconciliation, error) {
@@ -119,18 +135,61 @@ func (s *AgentStore) DeleteMSIPurchase(ctx context.Context, userID, id string) e
 	return s.msiPurchases.Delete(ctx, userID, id)
 }
 
+func (s *AgentStore) ListCreditCardStatements(ctx context.Context, userID, accountID string) ([]CreditCardStatement, error) {
+	return s.creditCardStatements.List(ctx, userID, accountID)
+}
+
+func (s *AgentStore) ListLoans(ctx context.Context, userID string) ([]Loan, error) {
+	return s.loans.List(ctx, userID)
+}
+
+func (s *AgentStore) GetLoan(ctx context.Context, userID, id string) (Loan, []LoanPayment, error) {
+	return s.loans.Get(ctx, userID, id)
+}
+
+func (s *AgentStore) PayLoanInstallment(ctx context.Context, userID, loanID, paymentID string, in PayLoanPaymentInput) (LoanPayment, error) {
+	return s.loans.Pay(ctx, userID, loanID, paymentID, in)
+}
+
+func (s *AgentStore) AddLoanExtraPayment(ctx context.Context, userID, loanID string, in ExtraLoanPaymentInput) (LoanPayment, []LoanPayment, error) {
+	return s.loans.AddExtraPayment(ctx, userID, loanID, in)
+}
+
+func (s *AgentStore) CreateAccount(ctx context.Context, userID string, in AccountInput) (Account, error) {
+	return s.accounts.Create(ctx, userID, in)
+}
+
+func (s *AgentStore) UpdateAccount(ctx context.Context, userID, id string, patch AccountPatch) (Account, error) {
+	return s.accounts.Update(ctx, userID, id, patch)
+}
+
+func (s *AgentStore) ReconcileAccountBalance(ctx context.Context, userID, id string, currentAmount int64) (Account, error) {
+	return s.accounts.ReconcileBalance(ctx, userID, id, currentAmount)
+}
+
+func (s *AgentStore) CreateCategory(ctx context.Context, userID string, in CategoryInput) (Category, error) {
+	return s.categories.Create(ctx, userID, in)
+}
+
+func (s *AgentStore) UpdateCategory(ctx context.Context, userID, id string, patch CategoryPatch) (Category, error) {
+	return s.categories.Update(ctx, userID, id, patch)
+}
+
 // NewAgentStore wires every repository the agent tool registry needs onto one
 // pool. Both the API process and the MCP process build the same set, so the
 // composition lives here instead of being duplicated per binary.
 func NewAgentStore(pool *pgxpool.Pool) *AgentStore {
 	return &AgentStore{
-		accounts:     NewAccountRepository(pool),
-		categories:   NewCategoryRepository(pool),
-		transactions: NewTransactionRepository(pool),
-		budgets:      NewBudgetRepository(pool),
-		savingsGoals: NewSavingsGoalRepository(pool),
-		recurring:    NewRecurringTransactionRepository(pool),
-		msiPurchases: NewMSIPurchaseRepository(pool),
-		yields:       NewAccountYieldRepository(pool),
+		accounts:             NewAccountRepository(pool),
+		categories:           NewCategoryRepository(pool),
+		transactions:         NewTransactionRepository(pool),
+		budgets:              NewBudgetRepository(pool),
+		savingsGoals:         NewSavingsGoalRepository(pool),
+		recurring:            NewRecurringTransactionRepository(pool),
+		msiPurchases:         NewMSIPurchaseRepository(pool),
+		yields:               NewAccountYieldRepository(pool),
+		creditCardStatements: NewCreditCardStatementRepository(pool),
+		loans:                NewLoanRepository(pool),
+		changeLogs:           NewChangeLogRepository(pool),
 	}
 }

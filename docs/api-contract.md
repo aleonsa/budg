@@ -211,6 +211,29 @@ Amounts are always positive. Direction is derived from `type`.
 - `categoryId` is nullable.
 - The last installment may absorb division remainders.
 
+### Recurring Transaction
+
+```json
+{
+  "id": "b63d2d34-9c44-4d6f-a64f-5195e7130d9c",
+  "accountId": "90405133-59ae-408a-9ebf-c56ac82f3437",
+  "categoryId": "7d885a8e-2482-465f-af37-c87c92fd85c7",
+  "description": "Streaming",
+  "merchant": "Netflix",
+  "amount": 24900,
+  "frequency": "monthly",
+  "startDate": "2026-01-15",
+  "nextDate": "2026-08-15",
+  "isActive": true
+}
+```
+
+- `frequency`: `monthly | yearly`.
+- `categoryId` is nullable; `merchant` is optional.
+- `startDate` anchors the calendar day (month-end and leap days clamp to the
+  last valid day of each cycle and recover in longer months/leap years).
+- `nextDate` is server-derived in `America/Mexico_City`.
+
 ### Rule
 
 The API rule shape follows the frontend `Rule`. Category display data is
@@ -350,6 +373,26 @@ before tracking remain historical.
 
 Deletes the master purchase and generated installments. Any tracked principal
 charge is reversed atomically. Returns `204`.
+
+### Recurring Transactions
+
+- `GET /v1/recurring-transactions`: returns `{ data: RecurringTransaction[] }`,
+  ordered by `isActive DESC, nextDate ASC, id ASC`.
+- `POST /v1/recurring-transactions`: creates a recurring expense template.
+  `nextDate` (and internal occurrence count) is aligned to the first scheduled
+  occurrence on or after today in `America/Mexico_City` (`>= today`). A past
+  `startDate` anchors the day of month/year without backfilling historical
+  transactions or altering account balances.
+- `PUT /v1/recurring-transactions/:id`: replaces all user-controlled template
+  fields (`isActive` required). When `frequency` or `startDate` changes, or a
+  paused template resumes, `nextDate` realigns to the first strictly future
+  occurrence (`> today` in `America/Mexico_City`).
+- `DELETE /v1/recurring-transactions/:id`: deletes only the template (`204`);
+  previously materialized transactions remain in history.
+- `POST /v1/recurring-transactions/process`: atomically materializes active
+  templates whose `nextDate <= today` in `America/Mexico_City` (local midnight
+  cutoff) as balance-affecting expenses (`affectsBalance: true`), returning
+  `{ created }`.
 
 ### `POST /v1/accounts/:id/statement-reconciliations`
 

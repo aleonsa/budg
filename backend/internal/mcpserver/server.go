@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/aleonsa/budg/backend/internal/agent"
+	"github.com/aleonsa/budg/backend/internal/store"
 )
 
 // confirmationTokenField is the extra argument MCP write tools accept. The
@@ -140,6 +141,7 @@ func (a *adapter) handler(spec toolSpec) mcp.ToolHandler {
 		started := time.Now()
 		ctx, cancel := context.WithTimeout(ctx, a.opts.ToolTimeout)
 		defer cancel()
+		ctx = store.WithChangeSource(ctx, store.ChangeSourceMCP)
 
 		arguments := req.Params.Arguments
 		if mutating {

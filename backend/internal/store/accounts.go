@@ -252,6 +252,26 @@ func (r *AccountRepository) Create(ctx context.Context, userID string, in Accoun
 
 	var a Account
 	err = RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
+		if meta, ok := ChangeAuditFromContext(ctx); ok && meta.IdempotencyKey != "" {
+			replayID, undone, found, err := lookupAuditIdempotency(ctx, tx, userID, meta.IdempotencyKey, ChangeEntityAccount)
+			if err != nil {
+				return err
+			}
+			if found {
+				if undone {
+					return newIdempotencyReplayDeletedError(replayID)
+				}
+				if err := scanAccount(tx.QueryRow(ctx, `
+					SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2
+				`, userID, replayID), &a); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return newIdempotencyReplayDeletedError(replayID)
+					}
+					return err
+				}
+				return nil
+			}
+		}
 		row := tx.QueryRow(ctx, `
 			INSERT INTO public.accounts (
 				user_id, name, type, institution, last4, currency,
@@ -271,14 +291,15 @@ func (r *AccountRepository) Create(ctx context.Context, userID string, in Accoun
 		if err := scanAccount(row, &a); err != nil {
 			return err
 		}
-		if !in.TrackBalance {
-			return nil
+		if in.TrackBalance {
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO public.account_balance_entries (user_id, account_id, kind, delta_cents)
+				VALUES ($1, $2, 'opening', $3)
+			`, userID, a.ID, openingAmount); err != nil {
+				return err
+			}
 		}
-		_, err := tx.Exec(ctx, `
-			INSERT INTO public.account_balance_entries (user_id, account_id, kind, delta_cents)
-			VALUES ($1, $2, 'opening', $3)
-		`, userID, a.ID, openingAmount)
-		return err
+		return recordChangeLogStrict(ctx, tx, userID, ChangeEntityAccount, a.ID, nil, a)
 	})
 	if err != nil {
 		return Account{}, fmt.Errorf("create account: %w", err)
@@ -290,21 +311,22 @@ func (r *AccountRepository) Create(ctx context.Context, userID string, in Accoun
 func (r *AccountRepository) Update(ctx context.Context, userID, id string, patch AccountPatch) (Account, error) {
 	var a Account
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		var accountType string
-		var trackingEnabled bool
-		var creditLimit *int64
-		var availableCredit *int64
-		if err := tx.QueryRow(ctx, `
-			SELECT type, balance_tracking_enabled, credit_limit_cents, available_credit_cents
+		var before Account
+		if err := scanAccount(tx.QueryRow(ctx, `
+			SELECT `+accountColumns+`
 			FROM public.accounts
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
-		`, userID, id).Scan(&accountType, &trackingEnabled, &creditLimit, &availableCredit); err != nil {
+		`, userID, id), &before); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
 		}
+		accountType := before.Type
+		trackingEnabled := before.BalanceTrackingEnabled
+		creditLimit := before.CreditLimitCents
+		availableCredit := before.AvailableCreditCents
 		if patch.AnnualYieldBps.Set && !validAnnualYield(accountType, patch.AnnualYieldBps.Value) {
 			return ErrInvalidAccountShape
 		}
@@ -386,7 +408,10 @@ func (r *AccountRepository) Update(ctx context.Context, userID, id string, patch
 			patch.AnnualYieldBps.Set, patch.AnnualYieldBps.Value,
 			patch.AnnualYieldTiers.Set, tiersDBValue,
 		)
-		return scanAccount(row, &a)
+		if err := scanAccount(row, &a); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntityAccount, a.ID, before, a)
 	})
 	if err != nil {
 		return Account{}, fmt.Errorf("update account: %w", err)
@@ -484,50 +509,67 @@ func (r *AccountRepository) EnableBalanceTracking(ctx context.Context, userID, i
 func (r *AccountRepository) ReconcileBalance(ctx context.Context, userID, id string, currentAmount int64) (Account, error) {
 	var a Account
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		var isTracking bool
-		var accType string
-		var oldBalance *int64
-		var creditLimit *int64
-		var oldAvailable *int64
-		err := tx.QueryRow(ctx, `
-			SELECT balance_tracking_enabled, type, balance_cents, credit_limit_cents, available_credit_cents
+		if meta, ok := ChangeAuditFromContext(ctx); ok && meta.IdempotencyKey != "" {
+			replayID, undone, found, err := lookupAuditIdempotency(ctx, tx, userID, meta.IdempotencyKey, ChangeEntityAccount)
+			if err != nil {
+				return err
+			}
+			if found {
+				if replayID != id {
+					return ErrIdempotencyConflict
+				}
+				if undone {
+					return newIdempotencyReplayDeletedError(replayID)
+				}
+				if err := scanAccount(tx.QueryRow(ctx, `
+					SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2
+				`, userID, id), &a); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return ErrNotFound
+					}
+					return err
+				}
+				return nil
+			}
+		}
+		var before Account
+		if err := scanAccount(tx.QueryRow(ctx, `
+			SELECT `+accountColumns+`
 			FROM public.accounts
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
-		`, userID, id).Scan(&isTracking, &accType, &oldBalance, &creditLimit, &oldAvailable)
-		if err != nil {
+		`, userID, id), &before); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
 		}
-		if !isTracking {
+		if !before.BalanceTrackingEnabled {
 			return ErrBalanceTrackingNotEnabled
 		}
 
 		var oldVal int64
-		if accType == "debit" {
-			if oldBalance == nil {
+		if before.Type == "debit" {
+			if before.BalanceCents == nil {
 				return ErrInvalidAccountShape
 			}
-			oldVal = *oldBalance
-		} else if accType == "credit" {
-			if creditLimit == nil || oldAvailable == nil {
+			oldVal = *before.BalanceCents
+		} else if before.Type == "credit" {
+			if before.CreditLimitCents == nil || before.AvailableCreditCents == nil {
 				return ErrInvalidAccountShape
 			}
-			oldVal = *oldAvailable
+			oldVal = *before.AvailableCreditCents
 		} else {
 			return ErrInvalidAccountShape
 		}
 
 		delta := currentAmount - oldVal
 		if delta == 0 {
-			return scanAccount(tx.QueryRow(ctx, `
-				SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2
-			`, userID, id), &a)
+			a = before
+			return nil
 		}
 
-		if accType == "debit" {
+		if before.Type == "debit" {
 			if _, err := tx.Exec(ctx, `
 				UPDATE public.accounts
 				SET balance_cents = $3, updated_at = now()
@@ -552,9 +594,12 @@ func (r *AccountRepository) ReconcileBalance(ctx context.Context, userID, id str
 			return err
 		}
 
-		return scanAccount(tx.QueryRow(ctx, `
+		if err := scanAccount(tx.QueryRow(ctx, `
 			SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2
-		`, userID, id), &a)
+		`, userID, id), &a); err != nil {
+			return err
+		}
+		return recordChangeLogStrict(ctx, tx, userID, ChangeEntityAccount, a.ID, before, a)
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrBalanceTrackingNotEnabled) || errors.Is(err, ErrInvalidAccountShape) {

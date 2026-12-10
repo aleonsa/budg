@@ -224,9 +224,9 @@ func newReconcileAccountYieldTool(data Store, confirmer *Confirmer, userID, curr
 			}
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Conciliación de rendimientos pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
-					key := stableIdempotencyKey(ConfirmationTokenFromContext(ctx))
-					result, err := data.ReconcileYield(ctx, userID, account.ID, store.YieldReconciliationInput{
+				func(auditCtx context.Context) (ToolResult, error) {
+					key := stableIdempotencyKey(ConfirmationTokenFromContext(auditCtx))
+					result, err := data.ReconcileYield(auditCtx, userID, account.ID, store.YieldReconciliationInput{
 						CurrentBalanceCents: args.CurrentBalanceCents, YieldCents: yield,
 						CategoryID: args.CategoryID, Date: date, IdempotencyKey: &key,
 					})
@@ -234,7 +234,7 @@ func newReconcileAccountYieldTool(data Store, confirmer *Confirmer, userID, curr
 						if replay, replayErr, ok := idempotentDeletedReplayResult(err, "La conciliación ya se había registrado y después se deshizo; no se repitió.", "reconciliationId"); ok {
 							return replay, replayErr
 						}
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Rendimientos conciliados.", map[string]any{
 						"executed": true, "reconciliationId": result.Reconciliation.ID,

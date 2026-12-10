@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/aleonsa/budg/backend/internal/store"
 )
@@ -84,9 +85,85 @@ type fakeWriteStore struct {
 	yieldAccountID string
 	yieldInput     store.YieldReconciliationInput
 	yieldErr       error
+
+	loanPayCalls     int
+	loanPayLoanID    string
+	loanPayPaymentID string
+	loanPayInput     store.PayLoanPaymentInput
+	loanPayResult    store.LoanPayment
+	loanPayErr       error
+
+	loanExtraCalls    int
+	loanExtraLoanID   string
+	loanExtraInput    store.ExtraLoanPaymentInput
+	loanExtraResult   store.LoanPayment
+	loanExtraSchedule []store.LoanPayment
+	loanExtraErr      error
+
+	accountCreateCalls  int
+	accountCreateInput  store.AccountInput
+	accountCreateResult store.Account
+	accountCreateErr    error
+
+	accountUpdateCalls  int
+	accountUpdateID     string
+	accountUpdatePatch  store.AccountPatch
+	accountUpdateResult store.Account
+	accountUpdateErr    error
+
+	accountReconcileCalls  int
+	accountReconcileID     string
+	accountReconcileAmount int64
+	accountReconcileResult store.Account
+	accountReconcileErr    error
+
+	categoryCreateCalls  int
+	categoryCreateInput  store.CategoryInput
+	categoryCreateResult store.Category
+	categoryCreateErr    error
+
+	categoryUpdateCalls  int
+	categoryUpdateID     string
+	categoryUpdatePatch  store.CategoryPatch
+	categoryUpdateResult store.Category
+	categoryUpdateErr    error
+
+	undoCalls   int
+	undoID      string
+	undoMaxAge  time.Duration
+	undoResult  store.UndoChangeResult
+	undoErr     error
+	lastAudit   store.ChangeAuditMeta
+	hasAuditCtx bool
 }
 
-func (s *fakeWriteStore) ReconcileYield(_ context.Context, _, accountID string, in store.YieldReconciliationInput) (store.YieldReconciliationResult, error) {
+func (s *fakeWriteStore) recordAudit(ctx context.Context) {
+	s.lastAudit, s.hasAuditCtx = store.ChangeAuditFromContext(ctx)
+}
+
+func (s *fakeWriteStore) UndoChange(ctx context.Context, _, id string, maxAge time.Duration) (store.UndoChangeResult, error) {
+	s.recordAudit(ctx)
+	s.undoCalls++
+	s.undoID = id
+	s.undoMaxAge = maxAge
+	if s.undoErr != nil {
+		return store.UndoChangeResult{}, s.undoErr
+	}
+	res := s.undoResult
+	if res.UndoChange.ID == "" {
+		res.UndoChange.ID = "undo-log-1"
+	}
+	if res.EntityType == "" {
+		res.EntityType = store.ChangeEntityTransaction
+	}
+	if res.EntityID == "" {
+		res.EntityID = "tx-1"
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) ReconcileYield(ctx context.Context, _, accountID string, in store.YieldReconciliationInput) (store.YieldReconciliationResult, error) {
+	s.recordAudit(ctx)
 	s.yieldCalls++
 	s.yieldAccountID = accountID
 	s.yieldInput = in
@@ -98,7 +175,118 @@ func (s *fakeWriteStore) ReconcileYield(_ context.Context, _, accountID string, 
 	}}, nil
 }
 
-func (s *fakeWriteStore) CreateTransaction(_ context.Context, _ string, in store.TransactionInput) (store.Transaction, error) {
+func (s *fakeWriteStore) PayLoanInstallment(ctx context.Context, _, loanID, paymentID string, in store.PayLoanPaymentInput) (store.LoanPayment, error) {
+	s.recordAudit(ctx)
+	s.loanPayCalls++
+	s.loanPayLoanID = loanID
+	s.loanPayPaymentID = paymentID
+	s.loanPayInput = in
+	if s.loanPayErr != nil {
+		return store.LoanPayment{}, s.loanPayErr
+	}
+	res := s.loanPayResult
+	if res.ID == "" {
+		res.ID = paymentID
+	}
+	if res.Sequence == 0 {
+		res.Sequence = 1
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) AddLoanExtraPayment(ctx context.Context, _, loanID string, in store.ExtraLoanPaymentInput) (store.LoanPayment, []store.LoanPayment, error) {
+	s.recordAudit(ctx)
+	s.loanExtraCalls++
+	s.loanExtraLoanID = loanID
+	s.loanExtraInput = in
+	if s.loanExtraErr != nil {
+		return store.LoanPayment{}, nil, s.loanExtraErr
+	}
+	res := s.loanExtraResult
+	if res.ID == "" {
+		res.ID = "loan-extra-1"
+	}
+	if res.TotalCents == 0 {
+		res.TotalCents = in.AmountCents
+	}
+	return res, s.loanExtraSchedule, nil
+}
+
+func (s *fakeWriteStore) CreateAccount(ctx context.Context, _ string, in store.AccountInput) (store.Account, error) {
+	s.recordAudit(ctx)
+	s.accountCreateCalls++
+	s.accountCreateInput = in
+	if s.accountCreateErr != nil {
+		return store.Account{}, s.accountCreateErr
+	}
+	res := s.accountCreateResult
+	if res.ID == "" {
+		res.ID = "new-account-id"
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) UpdateAccount(ctx context.Context, _, id string, patch store.AccountPatch) (store.Account, error) {
+	s.recordAudit(ctx)
+	s.accountUpdateCalls++
+	s.accountUpdateID = id
+	s.accountUpdatePatch = patch
+	if s.accountUpdateErr != nil {
+		return store.Account{}, s.accountUpdateErr
+	}
+	res := s.accountUpdateResult
+	if res.ID == "" {
+		res.ID = id
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) ReconcileAccountBalance(ctx context.Context, _, id string, currentAmount int64) (store.Account, error) {
+	s.recordAudit(ctx)
+	s.accountReconcileCalls++
+	s.accountReconcileID = id
+	s.accountReconcileAmount = currentAmount
+	if s.accountReconcileErr != nil {
+		return store.Account{}, s.accountReconcileErr
+	}
+	res := s.accountReconcileResult
+	if res.ID == "" {
+		res.ID = id
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) CreateCategory(ctx context.Context, _ string, in store.CategoryInput) (store.Category, error) {
+	s.recordAudit(ctx)
+	s.categoryCreateCalls++
+	s.categoryCreateInput = in
+	if s.categoryCreateErr != nil {
+		return store.Category{}, s.categoryCreateErr
+	}
+	res := s.categoryCreateResult
+	if res.ID == "" {
+		res.ID = "new-category-id"
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) UpdateCategory(ctx context.Context, _, id string, patch store.CategoryPatch) (store.Category, error) {
+	s.recordAudit(ctx)
+	s.categoryUpdateCalls++
+	s.categoryUpdateID = id
+	s.categoryUpdatePatch = patch
+	if s.categoryUpdateErr != nil {
+		return store.Category{}, s.categoryUpdateErr
+	}
+	res := s.categoryUpdateResult
+	if res.ID == "" {
+		res.ID = id
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) CreateTransaction(ctx context.Context, _ string, in store.TransactionInput) (store.Transaction, error) {
+	s.recordAudit(ctx)
 	s.createCalls++
 	s.createInput = in
 	if s.createErr != nil {
@@ -111,7 +299,8 @@ func (s *fakeWriteStore) CreateTransaction(_ context.Context, _ string, in store
 	return result, nil
 }
 
-func (s *fakeWriteStore) UpdateTransaction(_ context.Context, _, id string, patch store.TransactionPatch) (store.Transaction, error) {
+func (s *fakeWriteStore) UpdateTransaction(ctx context.Context, _, id string, patch store.TransactionPatch) (store.Transaction, error) {
+	s.recordAudit(ctx)
 	s.updateCalls++
 	s.updateID = id
 	s.updatePatch = patch
@@ -121,13 +310,15 @@ func (s *fakeWriteStore) UpdateTransaction(_ context.Context, _, id string, patc
 	return s.updateResult, nil
 }
 
-func (s *fakeWriteStore) DeleteTransaction(_ context.Context, _, id string) error {
+func (s *fakeWriteStore) DeleteTransaction(ctx context.Context, _, id string) error {
+	s.recordAudit(ctx)
 	s.deleteCalls++
 	s.deleteID = id
 	return s.deleteErr
 }
 
-func (s *fakeWriteStore) CreateBudget(_ context.Context, _ string, in store.BudgetInput) (store.Budget, error) {
+func (s *fakeWriteStore) CreateBudget(ctx context.Context, _ string, in store.BudgetInput) (store.Budget, error) {
+	s.recordAudit(ctx)
 	s.budgetCreateCalls++
 	s.budgetCreateInput = in
 	if s.budgetCreateErr != nil {
@@ -140,7 +331,8 @@ func (s *fakeWriteStore) CreateBudget(_ context.Context, _ string, in store.Budg
 	return result, nil
 }
 
-func (s *fakeWriteStore) UpdateBudget(_ context.Context, _, id string, patch store.BudgetPatch) (store.Budget, error) {
+func (s *fakeWriteStore) UpdateBudget(ctx context.Context, _, id string, patch store.BudgetPatch) (store.Budget, error) {
+	s.recordAudit(ctx)
 	s.budgetUpdateCalls++
 	s.budgetUpdateID = id
 	s.budgetUpdatePatch = patch
@@ -154,13 +346,15 @@ func (s *fakeWriteStore) UpdateBudget(_ context.Context, _, id string, patch sto
 	return result, nil
 }
 
-func (s *fakeWriteStore) DeleteBudget(_ context.Context, _ string, id string) error {
+func (s *fakeWriteStore) DeleteBudget(ctx context.Context, _ string, id string) error {
+	s.recordAudit(ctx)
 	s.budgetDeleteCalls++
 	s.budgetDeleteID = id
 	return s.budgetDeleteErr
 }
 
-func (s *fakeWriteStore) CreateSavingsGoal(_ context.Context, _ string, in store.SavingsGoalInput) (store.SavingsGoal, error) {
+func (s *fakeWriteStore) CreateSavingsGoal(ctx context.Context, _ string, in store.SavingsGoalInput) (store.SavingsGoal, error) {
+	s.recordAudit(ctx)
 	s.goalCreateCalls++
 	s.goalCreateInput = in
 	if s.goalCreateErr != nil {
@@ -173,7 +367,8 @@ func (s *fakeWriteStore) CreateSavingsGoal(_ context.Context, _ string, in store
 	return result, nil
 }
 
-func (s *fakeWriteStore) UpdateSavingsGoal(_ context.Context, _ string, id string, patch store.SavingsGoalPatch) (store.SavingsGoal, error) {
+func (s *fakeWriteStore) UpdateSavingsGoal(ctx context.Context, _, id string, patch store.SavingsGoalPatch) (store.SavingsGoal, error) {
+	s.recordAudit(ctx)
 	s.goalUpdateCalls++
 	s.goalUpdateID = id
 	s.goalUpdatePatch = patch
@@ -187,13 +382,15 @@ func (s *fakeWriteStore) UpdateSavingsGoal(_ context.Context, _ string, id strin
 	return result, nil
 }
 
-func (s *fakeWriteStore) DeleteSavingsGoal(_ context.Context, _ string, id string) error {
+func (s *fakeWriteStore) DeleteSavingsGoal(ctx context.Context, _ string, id string) error {
+	s.recordAudit(ctx)
 	s.goalDeleteCalls++
 	s.goalDeleteID = id
 	return s.goalDeleteErr
 }
 
-func (s *fakeWriteStore) CreateRecurringTransaction(_ context.Context, _ string, in store.RecurringTransactionInput) (store.RecurringTransaction, error) {
+func (s *fakeWriteStore) CreateRecurringTransaction(ctx context.Context, _ string, in store.RecurringTransactionInput) (store.RecurringTransaction, error) {
+	s.recordAudit(ctx)
 	s.recurringCreateCalls++
 	s.recurringCreateInput = in
 	if s.recurringCreateErr != nil {
@@ -206,7 +403,8 @@ func (s *fakeWriteStore) CreateRecurringTransaction(_ context.Context, _ string,
 	return result, nil
 }
 
-func (s *fakeWriteStore) UpdateRecurringTransaction(_ context.Context, _ string, id string, in store.RecurringTransactionUpdateInput) (store.RecurringTransaction, error) {
+func (s *fakeWriteStore) UpdateRecurringTransaction(ctx context.Context, _ string, id string, in store.RecurringTransactionUpdateInput) (store.RecurringTransaction, error) {
+	s.recordAudit(ctx)
 	s.recurringUpdateCalls++
 	s.recurringUpdateID = id
 	s.recurringUpdateInput = in
@@ -220,13 +418,15 @@ func (s *fakeWriteStore) UpdateRecurringTransaction(_ context.Context, _ string,
 	return result, nil
 }
 
-func (s *fakeWriteStore) DeleteRecurringTransaction(_ context.Context, _ string, id string) error {
+func (s *fakeWriteStore) DeleteRecurringTransaction(ctx context.Context, _ string, id string) error {
+	s.recordAudit(ctx)
 	s.recurringDeleteCalls++
 	s.recurringDeleteID = id
 	return s.recurringDeleteErr
 }
 
-func (s *fakeWriteStore) CreateMSIPurchase(_ context.Context, _ string, in store.MSIPurchaseInput) (store.MSIPurchase, error) {
+func (s *fakeWriteStore) CreateMSIPurchase(ctx context.Context, _ string, in store.MSIPurchaseInput) (store.MSIPurchase, error) {
+	s.recordAudit(ctx)
 	s.msiCreateCalls++
 	s.msiCreateInput = in
 	if s.msiCreateErr != nil {
@@ -239,7 +439,8 @@ func (s *fakeWriteStore) CreateMSIPurchase(_ context.Context, _ string, in store
 	return result, nil
 }
 
-func (s *fakeWriteStore) UpdateMSIPurchase(_ context.Context, _ string, id string, in store.MSIPurchaseInput) (store.MSIPurchase, error) {
+func (s *fakeWriteStore) UpdateMSIPurchase(ctx context.Context, _ string, id string, in store.MSIPurchaseInput) (store.MSIPurchase, error) {
+	s.recordAudit(ctx)
 	s.msiUpdateCalls++
 	s.msiUpdateID = id
 	s.msiUpdateInput = in
@@ -253,7 +454,8 @@ func (s *fakeWriteStore) UpdateMSIPurchase(_ context.Context, _ string, id strin
 	return result, nil
 }
 
-func (s *fakeWriteStore) DeleteMSIPurchase(_ context.Context, _ string, id string) error {
+func (s *fakeWriteStore) DeleteMSIPurchase(ctx context.Context, _ string, id string) error {
+	s.recordAudit(ctx)
 	s.msiDeleteCalls++
 	s.msiDeleteID = id
 	return s.msiDeleteErr

@@ -256,7 +256,7 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 		}
 	}
 	for name := range tools {
-		for _, prefix := range []string{"create_", "update_", "delete_", "reconcile_"} {
+		for _, prefix := range []string{"create_", "update_", "delete_", "reconcile_", "pay_", "add_", "undo_"} {
 			if strings.HasPrefix(name, prefix) {
 				t.Errorf("write tool %q is exposed with writes disabled", name)
 			}
