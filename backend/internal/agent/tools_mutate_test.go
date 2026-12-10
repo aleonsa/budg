@@ -86,6 +86,48 @@ type fakeWriteStore struct {
 	yieldInput     store.YieldReconciliationInput
 	yieldErr       error
 
+	loanPayCalls     int
+	loanPayLoanID    string
+	loanPayPaymentID string
+	loanPayInput     store.PayLoanPaymentInput
+	loanPayResult    store.LoanPayment
+	loanPayErr       error
+
+	loanExtraCalls    int
+	loanExtraLoanID   string
+	loanExtraInput    store.ExtraLoanPaymentInput
+	loanExtraResult   store.LoanPayment
+	loanExtraSchedule []store.LoanPayment
+	loanExtraErr      error
+
+	accountCreateCalls  int
+	accountCreateInput  store.AccountInput
+	accountCreateResult store.Account
+	accountCreateErr    error
+
+	accountUpdateCalls  int
+	accountUpdateID     string
+	accountUpdatePatch  store.AccountPatch
+	accountUpdateResult store.Account
+	accountUpdateErr    error
+
+	accountReconcileCalls  int
+	accountReconcileID     string
+	accountReconcileAmount int64
+	accountReconcileResult store.Account
+	accountReconcileErr    error
+
+	categoryCreateCalls  int
+	categoryCreateInput  store.CategoryInput
+	categoryCreateResult store.Category
+	categoryCreateErr    error
+
+	categoryUpdateCalls  int
+	categoryUpdateID     string
+	categoryUpdatePatch  store.CategoryPatch
+	categoryUpdateResult store.Category
+	categoryUpdateErr    error
+
 	undoCalls   int
 	undoID      string
 	undoMaxAge  time.Duration
@@ -131,6 +173,116 @@ func (s *fakeWriteStore) ReconcileYield(ctx context.Context, _, accountID string
 	return store.YieldReconciliationResult{Reconciliation: store.YieldReconciliation{
 		ID: "yield-1", YieldCents: in.YieldCents, Allocations: []store.YieldAllocation{},
 	}}, nil
+}
+
+func (s *fakeWriteStore) PayLoanInstallment(ctx context.Context, _, loanID, paymentID string, in store.PayLoanPaymentInput) (store.LoanPayment, error) {
+	s.recordAudit(ctx)
+	s.loanPayCalls++
+	s.loanPayLoanID = loanID
+	s.loanPayPaymentID = paymentID
+	s.loanPayInput = in
+	if s.loanPayErr != nil {
+		return store.LoanPayment{}, s.loanPayErr
+	}
+	res := s.loanPayResult
+	if res.ID == "" {
+		res.ID = paymentID
+	}
+	if res.Sequence == 0 {
+		res.Sequence = 1
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) AddLoanExtraPayment(ctx context.Context, _, loanID string, in store.ExtraLoanPaymentInput) (store.LoanPayment, []store.LoanPayment, error) {
+	s.recordAudit(ctx)
+	s.loanExtraCalls++
+	s.loanExtraLoanID = loanID
+	s.loanExtraInput = in
+	if s.loanExtraErr != nil {
+		return store.LoanPayment{}, nil, s.loanExtraErr
+	}
+	res := s.loanExtraResult
+	if res.ID == "" {
+		res.ID = "loan-extra-1"
+	}
+	if res.TotalCents == 0 {
+		res.TotalCents = in.AmountCents
+	}
+	return res, s.loanExtraSchedule, nil
+}
+
+func (s *fakeWriteStore) CreateAccount(ctx context.Context, _ string, in store.AccountInput) (store.Account, error) {
+	s.recordAudit(ctx)
+	s.accountCreateCalls++
+	s.accountCreateInput = in
+	if s.accountCreateErr != nil {
+		return store.Account{}, s.accountCreateErr
+	}
+	res := s.accountCreateResult
+	if res.ID == "" {
+		res.ID = "new-account-id"
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) UpdateAccount(ctx context.Context, _, id string, patch store.AccountPatch) (store.Account, error) {
+	s.recordAudit(ctx)
+	s.accountUpdateCalls++
+	s.accountUpdateID = id
+	s.accountUpdatePatch = patch
+	if s.accountUpdateErr != nil {
+		return store.Account{}, s.accountUpdateErr
+	}
+	res := s.accountUpdateResult
+	if res.ID == "" {
+		res.ID = id
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) ReconcileAccountBalance(ctx context.Context, _, id string, currentAmount int64) (store.Account, error) {
+	s.recordAudit(ctx)
+	s.accountReconcileCalls++
+	s.accountReconcileID = id
+	s.accountReconcileAmount = currentAmount
+	if s.accountReconcileErr != nil {
+		return store.Account{}, s.accountReconcileErr
+	}
+	res := s.accountReconcileResult
+	if res.ID == "" {
+		res.ID = id
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) CreateCategory(ctx context.Context, _ string, in store.CategoryInput) (store.Category, error) {
+	s.recordAudit(ctx)
+	s.categoryCreateCalls++
+	s.categoryCreateInput = in
+	if s.categoryCreateErr != nil {
+		return store.Category{}, s.categoryCreateErr
+	}
+	res := s.categoryCreateResult
+	if res.ID == "" {
+		res.ID = "new-category-id"
+	}
+	return res, nil
+}
+
+func (s *fakeWriteStore) UpdateCategory(ctx context.Context, _, id string, patch store.CategoryPatch) (store.Category, error) {
+	s.recordAudit(ctx)
+	s.categoryUpdateCalls++
+	s.categoryUpdateID = id
+	s.categoryUpdatePatch = patch
+	if s.categoryUpdateErr != nil {
+		return store.Category{}, s.categoryUpdateErr
+	}
+	res := s.categoryUpdateResult
+	if res.ID == "" {
+		res.ID = id
+	}
+	return res, nil
 }
 
 func (s *fakeWriteStore) CreateTransaction(ctx context.Context, _ string, in store.TransactionInput) (store.Transaction, error) {

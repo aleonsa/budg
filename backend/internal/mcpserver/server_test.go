@@ -189,7 +189,7 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 	session := connect(t, fake, false)
 	tools := listTools(t, session)
 
-	for _, name := range []string{"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "list_budgets", "list_savings_goals", "list_msi_purchases", "get_cash_flow_forecast"} {
+	for _, name := range []string{"list_accounts", "list_categories", "search_transactions", "get_financial_summary", "list_budgets", "list_savings_goals", "list_msi_purchases", "get_cash_flow_forecast", "list_credit_card_statements", "list_loans", "get_loan"} {
 		tool, ok := tools[name]
 		if !ok {
 			t.Fatalf("read tool %q is missing", name)
@@ -199,7 +199,7 @@ func TestReadOnlyServerCannotWrite(t *testing.T) {
 		}
 	}
 	for name := range tools {
-		for _, prefix := range []string{"create_", "update_", "delete_", "reconcile_"} {
+		for _, prefix := range []string{"create_", "update_", "delete_", "reconcile_", "pay_", "add_", "undo_"} {
 			if strings.HasPrefix(name, prefix) {
 				t.Errorf("write tool %q is exposed with writes disabled", name)
 			}

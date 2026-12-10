@@ -111,15 +111,35 @@ func (r *CategoryRepository) List(ctx context.Context, userID string) ([]Categor
 func (r *CategoryRepository) Create(ctx context.Context, userID string, in CategoryInput) (Category, error) {
 	var c Category
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		if meta, ok := ChangeAuditFromContext(ctx); ok && meta.IdempotencyKey != "" {
+			replayID, undone, found, err := lookupAuditIdempotency(ctx, tx, userID, meta.IdempotencyKey, ChangeEntityCategory)
+			if err != nil {
+				return err
+			}
+			if found {
+				if undone {
+					return newIdempotencyReplayDeletedError(replayID)
+				}
+				if err := scanCategory(tx.QueryRow(ctx, `
+					SELECT `+categoryColumns+` FROM public.categories WHERE user_id = $1 AND id = $2
+				`, userID, replayID), &c); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return newIdempotencyReplayDeletedError(replayID)
+					}
+					return err
+				}
+				return nil
+			}
+		}
+		if err := scanCategory(tx.QueryRow(ctx, `
 			INSERT INTO public.categories (user_id, name, kind, color, icon, parent_id, sort_order)
 			VALUES ($1, $2, $3, $4, $5, $6, $7)
 			RETURNING `+categoryColumns,
 			userID, in.Name, in.Kind, in.Color, in.Icon, in.ParentID, in.SortOrder,
-		).Scan(
-			&c.ID, &c.UserID, &c.Name, &c.Kind, &c.Color, &c.Icon,
-			&c.ParentID, &c.IsSystem, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt,
-		)
+		), &c); err != nil {
+			return err
+		}
+		return recordChangeLogStrict(ctx, tx, userID, ChangeEntityCategory, c.ID, nil, c)
 	})
 	if err != nil {
 		return Category{}, fmt.Errorf("create category: %w", err)
@@ -131,7 +151,19 @@ func (r *CategoryRepository) Create(ctx context.Context, userID string, in Categ
 func (r *CategoryRepository) Update(ctx context.Context, userID, id string, patch CategoryPatch) (Category, error) {
 	var c Category
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		var before Category
+		if err := scanCategory(tx.QueryRow(ctx, `
+			SELECT `+categoryColumns+`
+			FROM public.categories
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, id), &before); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if err := scanCategory(tx.QueryRow(ctx, `
 			UPDATE public.categories SET
 				name        = COALESCE($3, name),
 				color       = COALESCE($4, color),
@@ -143,13 +175,13 @@ func (r *CategoryRepository) Update(ctx context.Context, userID, id string, patc
 			RETURNING `+categoryColumns,
 			userID, id, patch.Name, patch.Color, patch.Icon,
 			patch.ParentID.Set, patch.ParentID.Value, patch.SortOrder,
-		).Scan(
-			&c.ID, &c.UserID, &c.Name, &c.Kind, &c.Color, &c.Icon,
-			&c.ParentID, &c.IsSystem, &c.SortOrder, &c.CreatedAt, &c.UpdatedAt,
-		)
+		), &c); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntityCategory, c.ID, before, c)
 	})
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, ErrNotFound) {
 			return Category{}, ErrNotFound
 		}
 		return Category{}, fmt.Errorf("update category: %w", err)

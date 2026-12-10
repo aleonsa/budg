@@ -376,14 +376,6 @@ func TestMCPRoleLeastPrivilegeDeniesExcludedTablesAndWrites(t *testing.T) {
 		args  []any
 	}{
 		{
-			name:  "select excluded table public.rules",
-			query: `SELECT 1 FROM public.rules LIMIT 1`,
-		},
-		{
-			name:  "select excluded table public.loans",
-			query: `SELECT 1 FROM public.loans LIMIT 1`,
-		},
-		{
 			name:  "select excluded table public.goose_db_version",
 			query: `SELECT 1 FROM public.goose_db_version LIMIT 1`,
 		},
@@ -398,18 +390,18 @@ func TestMCPRoleLeastPrivilegeDeniesExcludedTablesAndWrites(t *testing.T) {
 			args:  []any{userA},
 		},
 		{
-			name:  "delete disallowed on public.accounts",
-			query: `DELETE FROM public.accounts WHERE user_id = $1`,
+			name:  "delete disallowed on public.loans",
+			query: `DELETE FROM public.loans WHERE user_id = $1`,
 			args:  []any{userA},
 		},
 		{
-			name:  "delete disallowed on public.categories",
-			query: `DELETE FROM public.categories WHERE user_id = $1`,
+			name:  "update disallowed on read-only public.rules",
+			query: `UPDATE public.rules SET is_active = false WHERE user_id = $1`,
 			args:  []any{userA},
 		},
 		{
-			name:  "delete disallowed on read-only public.loan_payments",
-			query: `DELETE FROM public.loan_payments WHERE user_id = $1`,
+			name:  "delete disallowed on read-only public.rules",
+			query: `DELETE FROM public.rules WHERE user_id = $1`,
 			args:  []any{userA},
 		},
 		{
@@ -516,7 +508,7 @@ func TestMCPRoleAllAgentWriteFlowsAndUndo(t *testing.T) {
 	mcpAudit := func(tool, key string) context.Context {
 		return store.WithChangeAudit(store.WithChangeSource(ctx, store.ChangeSourceMCP), tool, key)
 	}
-	undoLatest := func(label, key string) {
+	latestLogID := func(label string) string {
 		t.Helper()
 		logs, err := agentStore.ListChangeLogs(ctx, userID, 1)
 		if err != nil {
@@ -525,9 +517,17 @@ func TestMCPRoleAllAgentWriteFlowsAndUndo(t *testing.T) {
 		if len(logs) == 0 {
 			t.Fatalf("%s: expected at least one change log entry", label)
 		}
-		if _, err := agentStore.UndoChange(mcpAudit("undo_change", key), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
-			t.Fatalf("%s: UndoChange: %v", label, err)
+		return logs[0].ID
+	}
+	undoByID := func(label, logID, key string) {
+		t.Helper()
+		if _, err := agentStore.UndoChange(mcpAudit("undo_change", key), userID, logID, store.DefaultChangeUndoWindow); err != nil {
+			t.Fatalf("%s: UndoChange(%s): %v", label, logID, err)
 		}
+	}
+	undoLatest := func(label, key string) {
+		t.Helper()
+		undoByID(label, latestLogID(label), key)
 	}
 
 	// 1. Transactions: create -> update -> delete -> undo.
@@ -738,4 +738,140 @@ func TestMCPRoleAllAgentWriteFlowsAndUndo(t *testing.T) {
 		t.Fatalf("ListYieldReconciliations as budg_mcp: %v", err)
 	}
 	undoLatest("yield reconciliation", "all-flows-yield-undo")
+
+	// 8. Credit card statements read + pay_credit_card + undo as budg_mcp.
+	stmts, err := agentStore.ListCreditCardStatements(ctx, userID, creditID)
+	if err != nil || len(stmts) == 0 {
+		t.Fatalf("ListCreditCardStatements as budg_mcp: err=%v len=%d", err, len(stmts))
+	}
+	payCardKey := "all-flows-pay-card"
+	if _, err := agentStore.CreateTransaction(mcpAudit("pay_credit_card", payCardKey), userID, store.TransactionInput{
+		AccountID:             debitID,
+		Type:                  "transfer",
+		Amount:                25000,
+		Date:                  yesterday,
+		Description:           "Pago tarjeta MCP",
+		TransferToAccount:     &creditID,
+		CreditCardStatementID: &statementID,
+		AffectsBalance:        &affectsBalance,
+		IdempotencyKey:        &payCardKey,
+	}); err != nil {
+		t.Fatalf("pay_credit_card as budg_mcp: %v", err)
+	}
+	undoLatest("pay credit card", "all-flows-pay-card-undo")
+
+	// 9. Loans: seed via admin, then list, get, pay installment, add extra payment,
+	// and undo both as budg_mcp.
+	seededLoan, err := store.NewLoanRepository(admin).Create(ctx, userID, store.LoanInput{
+		AccountID:           debitID,
+		Description:         "Auto MCP",
+		PrincipalCents:      1_000_000,
+		AnnualRateBps:       1200,
+		TermMonths:          12,
+		MonthlyPaymentCents: 88_849,
+		StartDate:           "2026-08-15",
+		DayOfMonth:          15,
+	})
+	if err != nil {
+		t.Fatalf("seed loan: %v", err)
+	}
+	loansList, err := agentStore.ListLoans(ctx, userID)
+	if err != nil || len(loansList) == 0 {
+		t.Fatalf("ListLoans as budg_mcp: err=%v len=%d", err, len(loansList))
+	}
+	_, loanSchedule, err := agentStore.GetLoan(ctx, userID, seededLoan.ID)
+	if err != nil || len(loanSchedule) == 0 {
+		t.Fatalf("GetLoan as budg_mcp: err=%v len=%d", err, len(loanSchedule))
+	}
+	if _, err := agentStore.PayLoanInstallment(mcpAudit("pay_loan_installment", "all-flows-loan-pay"), userID, seededLoan.ID, loanSchedule[0].ID, store.PayLoanPaymentInput{
+		Date:       "2026-08-15",
+		CategoryID: &expenseCatID,
+	}); err != nil {
+		t.Fatalf("PayLoanInstallment as budg_mcp: %v", err)
+	}
+	loanPayLogID := latestLogID("pay loan installment")
+	extraKey := "all-flows-loan-extra"
+	if _, _, err := agentStore.AddLoanExtraPayment(mcpAudit("add_loan_extra_payment", extraKey), userID, seededLoan.ID, store.ExtraLoanPaymentInput{
+		AmountCents:    100_000,
+		Date:           "2026-08-20",
+		CategoryID:     &expenseCatID,
+		IdempotencyKey: &extraKey,
+	}); err != nil {
+		t.Fatalf("AddLoanExtraPayment as budg_mcp: %v", err)
+	}
+	loanExtraLogID := latestLogID("add loan extra payment")
+	undoByID("loan extra payment", loanExtraLogID, "all-flows-loan-extra-undo")
+	undoByID("loan installment", loanPayLogID, "all-flows-loan-pay-undo")
+
+	// 10. Accounts: create -> update -> reconcile -> undo reconcile -> undo update -> undo create.
+	openAccBal := int64(200_000)
+	newAcc, err := agentStore.CreateAccount(mcpAudit("create_account", "all-flows-acc-create"), userID, store.AccountInput{
+		Name:         "Cuenta MCP",
+		Type:         "debit",
+		Institution:  "Nu",
+		Last4:        "7777",
+		Currency:     "MXN",
+		BalanceCents: &openAccBal,
+		TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount as budg_mcp: %v", err)
+	}
+	accNewName := "Cuenta MCP Editada"
+	if _, err := agentStore.UpdateAccount(mcpAudit("update_account", "all-flows-acc-upd"), userID, newAcc.ID, store.AccountPatch{
+		Name: &accNewName,
+	}); err != nil {
+		t.Fatalf("UpdateAccount as budg_mcp: %v", err)
+	}
+	accUpdLogID := latestLogID("update account")
+	if _, err := agentStore.ReconcileAccountBalance(mcpAudit("reconcile_account_balance", "all-flows-acc-rec"), userID, newAcc.ID, 225_000); err != nil {
+		t.Fatalf("ReconcileAccountBalance as budg_mcp: %v", err)
+	}
+	accRecLogID := latestLogID("reconcile account balance")
+	undoByID("reconcile account balance", accRecLogID, "all-flows-acc-rec-undo")
+	undoByID("update account", accUpdLogID, "all-flows-acc-upd-undo")
+	// Separate unused account to verify undo create_account (checks linked records + DELETE).
+	unusedBal := int64(10_000)
+	if _, err := agentStore.CreateAccount(mcpAudit("create_account", "all-flows-acc-unused"), userID, store.AccountInput{
+		Name:         "Cuenta Temporal",
+		Type:         "debit",
+		Institution:  "Nu",
+		Last4:        "8888",
+		Currency:     "MXN",
+		BalanceCents: &unusedBal,
+		TrackBalance: true,
+	}); err != nil {
+		t.Fatalf("CreateAccount unused as budg_mcp: %v", err)
+	}
+	undoLatest("create account unused", "all-flows-acc-unused-undo")
+
+	// 11. Categories: create -> update -> undo update -> undo create (exercises rules guard + DELETE).
+	newCat, err := agentStore.CreateCategory(mcpAudit("create_category", "all-flows-cat-create"), userID, store.CategoryInput{
+		Name:      "Mascotas MCP",
+		Kind:      "expense",
+		Color:     "orange",
+		Icon:      "PawPrint",
+		SortOrder: 5,
+	})
+	if err != nil {
+		t.Fatalf("CreateCategory as budg_mcp: %v", err)
+	}
+	catNewName := "Veterinario MCP"
+	if _, err := agentStore.UpdateCategory(mcpAudit("update_category", "all-flows-cat-upd"), userID, newCat.ID, store.CategoryPatch{
+		Name: &catNewName,
+	}); err != nil {
+		t.Fatalf("UpdateCategory as budg_mcp: %v", err)
+	}
+	undoLatest("update category", "all-flows-cat-upd-undo")
+	// Separate unused category to verify undo create_category (checks public.rules + DELETE).
+	if _, err := agentStore.CreateCategory(mcpAudit("create_category", "all-flows-cat-unused"), userID, store.CategoryInput{
+		Name:      "Categoría Temporal",
+		Kind:      "expense",
+		Color:     "gray",
+		Icon:      "Tag",
+		SortOrder: 6,
+	}); err != nil {
+		t.Fatalf("CreateCategory unused as budg_mcp: %v", err)
+	}
+	undoLatest("create category unused", "all-flows-cat-unused-undo")
 }

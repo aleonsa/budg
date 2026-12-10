@@ -906,3 +906,377 @@ func TestAgentChangeLogUndoMSIAfterInstallmentDatePasses(t *testing.T) {
 		t.Fatalf("msi purchases after undo = %d (err=%v), want 0", len(msis), err)
 	}
 }
+
+func cleanupFinanceToolTables(t *testing.T, ctx context.Context, userID string) {
+	t.Helper()
+	admin := newAdminPool(t, ctx)
+	defer admin.Close()
+	for _, table := range []string{
+		"public.agent_change_log",
+		"public.create_idempotency_receipts",
+		"public.account_yield_reconciliations",
+		"public.savings_goal_allocations",
+		"public.loan_payments",
+		"public.loans",
+		"public.credit_card_statements",
+		"public.transactions",
+		"public.msi_purchases",
+		"public.recurring_transactions",
+		"public.budgets",
+		"public.savings_goals",
+		"public.rules",
+		"public.accounts",
+		"public.categories",
+	} {
+		if _, err := admin.Exec(ctx, `DELETE FROM `+table+` WHERE user_id = $1`, userID); err != nil {
+			t.Fatalf("cleanup %s: %v", table, err)
+		}
+	}
+}
+
+func TestFinanceToolsChangeLogIdempotencyAndUndo(t *testing.T) {
+	pool, userID := setupPool(t, "public.agent_change_log")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cleanupFinanceToolTables(t, ctx, userID)
+	t.Cleanup(func() {
+		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cleanCancel()
+		cleanupFinanceToolTables(t, cleanCtx, userID)
+	})
+
+	agentStore := store.NewAgentStore(pool)
+	statementsRepo := store.NewCreditCardStatementRepository(pool)
+	loansRepo := store.NewLoanRepository(pool)
+	rulesRepo := store.NewRuleRepository(pool)
+
+	// --- 1. create_account: audit + idempotent retry + undo unused vs undo with movements ---
+	openBal := int64(500_000)
+	accKey1 := "k-fin-acc-create-1"
+	debit, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", accKey1), userID, store.AccountInput{
+		Name: "Nómina MCP", Type: "debit", Institution: "BBVA", Last4: "1111", Currency: "MXN",
+		BalanceCents: &openBal, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount debit: %v", err)
+	}
+	// Idempotent retry must return the exact same account without duplicating.
+	debitReplay, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", accKey1), userID, store.AccountInput{
+		Name: "Nómina MCP", Type: "debit", Institution: "BBVA", Last4: "1111", Currency: "MXN",
+		BalanceCents: &openBal, TrackBalance: true,
+	})
+	if err != nil || debitReplay.ID != debit.ID {
+		t.Fatalf("CreateAccount replay = %+v (err=%v), want id=%s", debitReplay, err, debit.ID)
+	}
+
+	// Create a second unused account and undo its creation -> deleted cleanly.
+	unusedBal := int64(10_000)
+	accKeyUnused := "k-fin-acc-unused"
+	unusedAcc, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", accKeyUnused), userID, store.AccountInput{
+		Name: "Temporal", Type: "debit", Institution: "Nu", Last4: "2222", Currency: "MXN",
+		BalanceCents: &unusedBal, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount unused: %v", err)
+	}
+	logs, err := agentStore.ListChangeLogs(ctx, userID, 1)
+	if err != nil || len(logs) == 0 || logs[0].EntityID != unusedAcc.ID {
+		t.Fatalf("expected change log for unusedAcc, got %+v (%v)", logs, err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-acc-unused"), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo unused create_account: %v", err)
+	}
+	// Replay of undone create_account must report ErrIdempotencyReplayDeleted.
+	if _, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", accKeyUnused), userID, store.AccountInput{
+		Name: "Temporal", Type: "debit", Institution: "Nu", Last4: "2222", Currency: "MXN",
+		BalanceCents: &unusedBal, TrackBalance: true,
+	}); !errors.Is(err, store.ErrIdempotencyReplayDeleted) {
+		t.Fatalf("replay undone create_account err = %v, want ErrIdempotencyReplayDeleted", err)
+	}
+
+	// --- 2. update_account -> undo restores before ---
+	creditLimit := int64(1_000_000)
+	creditAvail := int64(800_000)
+	credit, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", "k-fin-acc-credit"), userID, store.AccountInput{
+		Name: "Oro", Type: "credit", Institution: "Banamex", Last4: "3333", Currency: "MXN",
+		CreditLimitCents: &creditLimit, AvailableCreditCents: &creditAvail, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount credit: %v", err)
+	}
+	newName := "Oro Renombrada"
+	inactive := false
+	if _, err := agentStore.UpdateAccount(auditCtx(store.ChangeSourceMCP, "update_account", "k-fin-acc-upd"), userID, credit.ID, store.AccountPatch{
+		Name: &newName, IsActive: &inactive,
+	}); err != nil {
+		t.Fatalf("UpdateAccount: %v", err)
+	}
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 1)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-acc-upd"), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo update_account: %v", err)
+	}
+	accs, _ := agentStore.ListAccounts(ctx, userID)
+	for _, a := range accs {
+		if a.ID == credit.ID && (a.Name != "Oro" || !a.IsActive) {
+			t.Fatalf("credit account after undo = %+v, want Oro active", a)
+		}
+	}
+
+	// --- 3. reconcile_account_balance: idempotent retry + undo keeps ledger sum exact ---
+	recKey := "k-fin-reconcile-bal"
+	if _, err := agentStore.ReconcileAccountBalance(auditCtx(store.ChangeSourceMCP, "reconcile_account_balance", recKey), userID, debit.ID, 550_000); err != nil {
+		t.Fatalf("ReconcileAccountBalance: %v", err)
+	}
+	// Retry with same key must be a no-op (even if called again).
+	reconciledReplay, err := agentStore.ReconcileAccountBalance(auditCtx(store.ChangeSourceMCP, "reconcile_account_balance", recKey), userID, debit.ID, 550_000)
+	if err != nil || reconciledReplay.BalanceCents == nil || *reconciledReplay.BalanceCents != 550_000 {
+		t.Fatalf("reconcile replay = %+v (%v)", reconciledReplay, err)
+	}
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 1)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-rec-bal"), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo reconcile_account_balance: %v", err)
+	}
+	admin := newAdminPool(t, ctx)
+	defer admin.Close()
+	var ledgerSum int64
+	if err := admin.QueryRow(ctx, `SELECT COALESCE(SUM(delta_cents), 0) FROM public.account_balance_entries WHERE user_id = $1 AND account_id = $2`, userID, debit.ID).Scan(&ledgerSum); err != nil {
+		t.Fatalf("sum account_balance_entries: %v", err)
+	}
+	if ledgerSum != openBal {
+		t.Fatalf("ledger sum after reconcile undo = %d, want %d", ledgerSum, openBal)
+	}
+
+	// --- 4. pay_credit_card (transfer linked to statement) -> undo deletes transfer ---
+	stmt, err := statementsRepo.Confirm(ctx, userID, credit.ID, store.CreditCardStatementInput{
+		CycleStartDate: "2026-07-01", CycleEndDate: "2026-07-31", PaymentDueDate: "2026-08-20",
+		StatementBalanceCents: 150_000,
+	})
+	if err != nil {
+		t.Fatalf("confirm statement: %v", err)
+	}
+	payCardKey := "k-fin-pay-card"
+	_, err = agentStore.CreateTransaction(auditCtx(store.ChangeSourceMCP, "pay_credit_card", payCardKey), userID, store.TransactionInput{
+		AccountID: debit.ID, Type: "transfer", Amount: 150_000, Date: "2026-08-14",
+		Description: "Pago Oro", TransferToAccount: &credit.ID, CreditCardStatementID: &stmt.ID,
+		IdempotencyKey: &payCardKey,
+	})
+	if err != nil {
+		t.Fatalf("pay_credit_card CreateTransaction: %v", err)
+	}
+	stmtsAfterPay, _ := agentStore.ListCreditCardStatements(ctx, userID, credit.ID)
+	if len(stmtsAfterPay) != 1 || stmtsAfterPay[0].PaidAmountCents != 150_000 {
+		t.Fatalf("statement after pay = %+v, want paid=150000", stmtsAfterPay)
+	}
+	// A freshly created account that receives a non-affecting (or any) transaction cannot be undone.
+	txAccBal := int64(50_000)
+	txAcc, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", "k-fin-acc-with-tx"), userID, store.AccountInput{
+		Name: "Con Movimiento", Type: "debit", Institution: "BBVA", Last4: "4444", Currency: "MXN",
+		BalanceCents: &txAccBal, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount with tx: %v", err)
+	}
+	txAccCreateLogs, _ := agentStore.ListChangeLogs(ctx, userID, 1)
+	affectsFalse := false
+	if _, err := agentStore.CreateTransaction(ctx, userID, store.TransactionInput{
+		AccountID: txAcc.ID, Type: "expense", Amount: 1_000, Date: "2026-08-14",
+		Description: "Registro histórico", AffectsBalance: &affectsFalse,
+	}); err != nil {
+		t.Fatalf("create tx on txAcc: %v", err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-acc-with-tx"), userID, txAccCreateLogs[0].ID, store.DefaultChangeUndoWindow); !errors.Is(err, store.ErrChangeNotReversible) {
+		t.Fatalf("undo create_account with linked tx err = %v, want ErrChangeNotReversible", err)
+	}
+
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 10)
+	var payCardLogID string
+	for _, entry := range logs {
+		if entry.Tool == "pay_credit_card" {
+			payCardLogID = entry.ID
+			break
+		}
+	}
+	if payCardLogID == "" {
+		t.Fatal("missing pay_credit_card change log entry")
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-pay-card"), userID, payCardLogID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo pay_credit_card: %v", err)
+	}
+	stmtsAfterUndo, _ := agentStore.ListCreditCardStatements(ctx, userID, credit.ID)
+	if len(stmtsAfterUndo) != 1 || stmtsAfterUndo[0].PaidAmountCents != 0 {
+		t.Fatalf("statement after undo = %+v, want paid=0", stmtsAfterUndo)
+	}
+
+	// --- 5. Loans: pay_loan_installment & add_loan_extra_payment -> idempotent retry + undo ---
+	loan, err := loansRepo.Create(ctx, userID, store.LoanInput{
+		AccountID: debit.ID, Description: "Préstamo Auto",
+		PrincipalCents: 1_000_000, AnnualRateBps: 1200, TermMonths: 12, MonthlyPaymentCents: 88_849,
+		StartDate: "2026-08-15", DayOfMonth: 15,
+	})
+	if err != nil {
+		t.Fatalf("create loan: %v", err)
+	}
+	_, schedule, err := agentStore.GetLoan(ctx, userID, loan.ID)
+	if err != nil || len(schedule) == 0 {
+		t.Fatalf("GetLoan: %v (len=%d)", err, len(schedule))
+	}
+	firstPayment := schedule[0]
+	payLoanKey := "k-fin-loan-pay-1"
+	paidInst, err := agentStore.PayLoanInstallment(auditCtx(store.ChangeSourceMCP, "pay_loan_installment", payLoanKey), userID, loan.ID, firstPayment.ID, store.PayLoanPaymentInput{
+		Date: "2026-08-15",
+	})
+	if err != nil {
+		t.Fatalf("PayLoanInstallment: %v", err)
+	}
+	// Idempotent retry (even with empty paymentID simulating defaulted next-pending shift) returns same payment.
+	paidReplay, err := agentStore.PayLoanInstallment(auditCtx(store.ChangeSourceMCP, "pay_loan_installment", payLoanKey), userID, loan.ID, "", store.PayLoanPaymentInput{
+		Date: "2026-08-15",
+	})
+	if err != nil || paidReplay.ID != paidInst.ID {
+		t.Fatalf("PayLoanInstallment replay = %+v (%v), want id=%s", paidReplay, err, paidInst.ID)
+	}
+	// Extra payment -> logged -> undo extra -> undo installment.
+	extraKey := "k-fin-loan-extra-1"
+	extraPay, _, err := agentStore.AddLoanExtraPayment(auditCtx(store.ChangeSourceMCP, "add_loan_extra_payment", extraKey), userID, loan.ID, store.ExtraLoanPaymentInput{
+		AmountCents: 200_000, Date: "2026-08-20", IdempotencyKey: &extraKey,
+	})
+	if err != nil {
+		t.Fatalf("AddLoanExtraPayment: %v", err)
+	}
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 2)
+	if len(logs) < 2 || logs[0].EntityID != extraPay.ID || logs[1].EntityID != paidInst.ID {
+		t.Fatalf("unexpected loan change logs: %+v", logs)
+	}
+	// Undoing installment before extra must fail (only latest loan payment can be undone).
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-loan-oob"), userID, logs[1].ID, store.DefaultChangeUndoWindow); !errors.Is(err, store.ErrChangeNotReversible) {
+		t.Fatalf("out-of-order loan undo err = %v, want ErrChangeNotReversible", err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-loan-extra"), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo extra loan payment: %v", err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-loan-inst"), userID, logs[1].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo loan installment: %v", err)
+	}
+	// Retry after undo must return ErrIdempotencyReplayDeleted.
+	if _, err := agentStore.PayLoanInstallment(auditCtx(store.ChangeSourceMCP, "pay_loan_installment", payLoanKey), userID, loan.ID, firstPayment.ID, store.PayLoanPaymentInput{
+		Date: "2026-08-15",
+	}); !errors.Is(err, store.ErrIdempotencyReplayDeleted) {
+		t.Fatalf("replay undone loan pay err = %v, want ErrIdempotencyReplayDeleted", err)
+	}
+
+	// --- 6. Categories: create_category + idempotency + update_category + undo (unused vs referenced by rule) ---
+	catKey := "k-fin-cat-create"
+	cat, err := agentStore.CreateCategory(auditCtx(store.ChangeSourceMCP, "create_category", catKey), userID, store.CategoryInput{
+		Name: "Mascotas", Kind: "expense", Color: "orange", Icon: "PawPrint", SortOrder: 1,
+	})
+	if err != nil {
+		t.Fatalf("CreateCategory: %v", err)
+	}
+	catReplay, err := agentStore.CreateCategory(auditCtx(store.ChangeSourceMCP, "create_category", catKey), userID, store.CategoryInput{
+		Name: "Mascotas", Kind: "expense", Color: "orange", Icon: "PawPrint", SortOrder: 1,
+	})
+	if err != nil || catReplay.ID != cat.ID {
+		t.Fatalf("CreateCategory replay = %+v (%v), want id=%s", catReplay, err, cat.ID)
+	}
+	catNewName := "Veterinario"
+	if _, err := agentStore.UpdateCategory(auditCtx(store.ChangeSourceMCP, "update_category", "k-fin-cat-upd"), userID, cat.ID, store.CategoryPatch{
+		Name: &catNewName,
+	}); err != nil {
+		t.Fatalf("UpdateCategory: %v", err)
+	}
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 2)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-cat-upd"), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo update_category: %v", err)
+	}
+	// Create a second category linked to a rule -> undo create_category must refuse with ErrChangeNotReversible.
+	linkedCat, err := agentStore.CreateCategory(auditCtx(store.ChangeSourceMCP, "create_category", "k-fin-cat-linked"), userID, store.CategoryInput{
+		Name: "Con Regla", Kind: "expense", Color: "blue", Icon: "Tag", SortOrder: 2,
+	})
+	if err != nil {
+		t.Fatalf("CreateCategory linked: %v", err)
+	}
+	if _, err := rulesRepo.Create(ctx, userID, store.RuleInput{
+		Field: "description", Operator: "contains", Value: "vet", CategoryID: linkedCat.ID, IsActive: true,
+	}); err != nil {
+		t.Fatalf("create rule: %v", err)
+	}
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 1)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-cat-linked"), userID, logs[0].ID, store.DefaultChangeUndoWindow); !errors.Is(err, store.ErrChangeNotReversible) {
+		t.Fatalf("undo linked create_category err = %v, want ErrChangeNotReversible", err)
+	}
+
+	// Unused category creation CAN be undone (deleted).
+	unusedCat, err := agentStore.CreateCategory(auditCtx(store.ChangeSourceMCP, "create_category", "k-fin-cat-unused"), userID, store.CategoryInput{
+		Name: "Borrable", Kind: "expense", Color: "gray", Icon: "Tag", SortOrder: 3,
+	})
+	if err != nil {
+		t.Fatalf("CreateCategory unused: %v", err)
+	}
+	logs, _ = agentStore.ListChangeLogs(ctx, userID, 1)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-fin-undo-cat-unused"), userID, logs[0].ID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo unused create_category: %v", err)
+	}
+	cats, _ := agentStore.ListCategories(ctx, userID)
+	for _, c := range cats {
+		if c.ID == unusedCat.ID {
+			t.Fatalf("unused category %s still exists after undo", unusedCat.ID)
+		}
+	}
+}
+
+func TestFinanceToolsMCPGrants(t *testing.T) {
+	_, _ = setupPool(t, "public.agent_change_log")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	admin := newAdminPool(t, ctx)
+	defer admin.Close()
+
+	var exists bool
+	if err := admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'budg_mcp')`).Scan(&exists); err != nil {
+		t.Fatalf("check budg_mcp role: %v", err)
+	}
+	if !exists {
+		t.Skip("budg_mcp role not present; migration 00025 not applied")
+	}
+
+	checks := []struct {
+		table string
+		priv  string
+		want  bool
+	}{
+		{"public.credit_card_statements", "SELECT", true},
+		{"public.credit_card_statements", "INSERT", false},
+		{"public.credit_card_statements", "UPDATE", false},
+		{"public.credit_card_statements", "DELETE", false},
+		{"public.loans", "SELECT", true},
+		{"public.loans", "UPDATE", true},
+		{"public.loans", "INSERT", false},
+		{"public.loans", "DELETE", false},
+		{"public.loan_payments", "SELECT", true},
+		{"public.loan_payments", "INSERT", true},
+		{"public.loan_payments", "UPDATE", true},
+		{"public.loan_payments", "DELETE", true},
+		{"public.accounts", "SELECT", true},
+		{"public.accounts", "INSERT", true},
+		{"public.accounts", "UPDATE", true},
+		{"public.accounts", "DELETE", true},
+		{"public.categories", "SELECT", true},
+		{"public.categories", "INSERT", true},
+		{"public.categories", "UPDATE", true},
+		{"public.categories", "DELETE", true},
+		{"public.rules", "SELECT", true},
+		{"public.rules", "INSERT", false},
+		{"public.rules", "UPDATE", false},
+		{"public.rules", "DELETE", false},
+	}
+	for _, c := range checks {
+		var got bool
+		if err := admin.QueryRow(ctx, `SELECT has_table_privilege('budg_mcp', $1, $2)`, c.table, c.priv).Scan(&got); err != nil {
+			t.Fatalf("has_table_privilege(%s, %s): %v", c.table, c.priv, err)
+		}
+		if got != c.want {
+			t.Errorf("budg_mcp %s on %s = %t, want %t", c.priv, c.table, got, c.want)
+		}
+	}
+}
