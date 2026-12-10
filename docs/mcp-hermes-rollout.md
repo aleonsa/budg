@@ -15,24 +15,17 @@ PRs mergeadas en este orden (pila lineal):
 
 ## 1. Base de datos (producción)
 
-1. Respaldo o punto de restauración en Supabase.
-2. Migraciones:
+Las migraciones 00023, 00024 y 00025 se aplican solas al mergear a `main`
+(`.github/workflows/migrate-prod.yml`). 00024 crea `budg_mcp` sin login, así que
+queda inerte hasta este paso.
 
-   ```bash
-   GOOSE_DRIVER=postgres \
-   GOOSE_DBSTRING="$PROD_ADMIN_DSN" \
-   GOOSE_MIGRATION_DIR=./backend/migrations \
-   goose -env=none up
-   ```
-
-3. Bootstrap del rol `budg_mcp` **después** de `goose up` (la migración lo crea
-   sin login). Ver `docs/mcp-server.md`. Genera la contraseña con
-   `openssl rand -base64 32` y guárdala solo en Coolify.
-4. Comprobación: conectado como `budg_mcp`, `SELECT count(*) FROM
+1. Bootstrap del rol `budg_mcp` con contraseña. Ver `docs/mcp-server.md`.
+   Genera la contraseña con `openssl rand -base64 32` y guárdala solo en Coolify.
+2. Comprobación: conectado como `budg_mcp`, `SELECT count(*) FROM
    public.accounts;` debe devolver 0 filas sin `app.user_id` (RLS activo).
 
-Reversión: `goose down` hasta la versión anterior y regresar `DATABASE_URL` al
-rol `budg_api`.
+Reversión: quitar el login del rol (`ALTER ROLE budg_mcp NOLOGIN;`) y regresar
+`DATABASE_URL` del MCP al rol `budg_api`.
 
 ## 2. Servicio MCP en Coolify (producción)
 
