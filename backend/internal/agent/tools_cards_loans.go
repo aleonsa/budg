@@ -774,12 +774,13 @@ func newPayLoanInstallmentTool(data Store, confirmer *Confirmer, userID, current
 			return confirmedMutation(ctx, confirmer, userID, toolName, resolvedRaw,
 				"Pago de mensualidad de préstamo pendiente de confirmación.", proposal,
 				func(auditCtx context.Context) (ToolResult, error) {
-					paid, err := data.PayLoanInstallment(auditCtx, userID, args.LoanID, target.ID, store.PayLoanPaymentInput{
+					// Execute exactly the signed, resolved amounts.
+					paid, err := data.PayLoanInstallment(auditCtx, userID, loan.ID, target.ID, store.PayLoanPaymentInput{
 						Date:               date,
 						CategoryID:         args.CategoryID,
-						PaidTotalCents:     args.PaidTotalCents,
-						PaidPrincipalCents: args.PaidPrincipalCents,
-						PaidInterestCents:  args.PaidInterestCents,
+						PaidTotalCents:     &paidTotal,
+						PaidPrincipalCents: &principal,
+						PaidInterestCents:  &interest,
 					})
 					if err != nil {
 						if replay, replayErr, ok := idempotentDeletedReplayResult(err, "El pago de préstamo ya se había registrado y después se deshizo; no se repitió.", "paymentId"); ok {
