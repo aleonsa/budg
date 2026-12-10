@@ -71,6 +71,8 @@ type dueRecurringTransaction struct {
 const recurringTransactionColumns = `id, user_id, account_id, category_id, description, merchant,
 	amount, frequency, start_date::text, next_date::text, is_active, created_at, updated_at`
 
+const recurringTransactionSnapshotColumns = recurringTransactionColumns + `, occurrences_generated`
+
 func scanRecurringTransaction(row pgx.Row, r *RecurringTransaction) error {
 	return row.Scan(
 		&r.ID, &r.UserID, &r.AccountID, &r.CategoryID, &r.Description, &r.Merchant,
@@ -78,11 +80,35 @@ func scanRecurringTransaction(row pgx.Row, r *RecurringTransaction) error {
 	)
 }
 
+func scanRecurringTransactionSnapshot(row pgx.Row, snap *recurringChangeSnapshot) error {
+	return row.Scan(
+		&snap.ID, &snap.UserID, &snap.AccountID, &snap.CategoryID, &snap.Description, &snap.Merchant,
+		&snap.Amount, &snap.Frequency, &snap.StartDate, &snap.NextDate, &snap.IsActive,
+		&snap.CreatedAt, &snap.UpdatedAt, &snap.OccurrencesGenerated,
+	)
+}
+
 // RecurringTransactionRepository is the pgx implementation.
-type RecurringTransactionRepository struct{ pool *pgxpool.Pool }
+type RecurringTransactionRepository struct {
+	pool *pgxpool.Pool
+	now  func() time.Time
+}
 
 func NewRecurringTransactionRepository(pool *pgxpool.Pool) *RecurringTransactionRepository {
-	return &RecurringTransactionRepository{pool: pool}
+	return &RecurringTransactionRepository{pool: pool, now: time.Now}
+}
+
+// WithNow overrides the clock used to resolve the local Mexico City date.
+func (r *RecurringTransactionRepository) WithNow(now func() time.Time) *RecurringTransactionRepository {
+	if now == nil {
+		now = time.Now
+	}
+	r.now = now
+	return r
+}
+
+func (r *RecurringTransactionRepository) currentDate() (time.Time, string) {
+	return currentLocalDate(r.now)
 }
 
 func (r *RecurringTransactionRepository) List(ctx context.Context, userID string) ([]RecurringTransaction, error) {
@@ -114,6 +140,7 @@ func (r *RecurringTransactionRepository) List(ctx context.Context, userID string
 }
 
 func (r *RecurringTransactionRepository) Create(ctx context.Context, userID string, in RecurringTransactionInput) (RecurringTransaction, error) {
+	today, _ := r.currentDate()
 	var recurring RecurringTransaction
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
 		replayID, replay, err := beginIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "recurring_transaction", in)
@@ -127,19 +154,30 @@ func (r *RecurringTransactionRepository) Create(ctx context.Context, userID stri
 			}
 			return err
 		}
-		if err := scanRecurringTransaction(tx.QueryRow(ctx, `
-			INSERT INTO public.recurring_transactions (
-				user_id, account_id, category_id, description, merchant, amount,
-				frequency, start_date, next_date
-			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
-			RETURNING `+recurringTransactionColumns,
-			userID, in.AccountID, in.CategoryID, in.Description, in.Merchant, in.Amount,
-			in.Frequency, in.StartDate,
-		), &recurring); err != nil {
+		// Align to the first occurrence >= today so a past startDate never
+		// backfills historical balance-affecting transactions.
+		occurrences, nextDate, err := alignRecurringSchedule(in.StartDate, in.Frequency, today, true)
+		if err != nil {
 			return err
 		}
-		return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "recurring_transaction", recurring.ID)
+		var createdSnap recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
+			INSERT INTO public.recurring_transactions (
+				user_id, account_id, category_id, description, merchant, amount,
+				frequency, start_date, next_date, occurrences_generated
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			RETURNING `+recurringTransactionSnapshotColumns,
+			userID, in.AccountID, in.CategoryID, in.Description, in.Merchant, in.Amount,
+			in.Frequency, in.StartDate, nextDate, occurrences,
+		), &createdSnap); err != nil {
+			return err
+		}
+		recurring = createdSnap.RecurringTransaction
+		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "recurring_transaction", recurring.ID); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, recurring.ID, nil, createdSnap)
 	})
 	if err != nil {
 		return RecurringTransaction{}, fmt.Errorf("create recurring transaction: %w", err)
@@ -177,7 +215,7 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 			return err
 		}
 
-		today := time.Now().UTC().Truncate(24 * time.Hour)
+		today, _ := r.currentDate()
 		dueDate, err := time.Parse("2006-01-02", existing.nextDate)
 		if err != nil {
 			return fmt.Errorf("parse recurring next date %q: %w", existing.nextDate, err)
@@ -192,10 +230,31 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 			}
 		}
 
+		// Capture before AFTER any due occurrences have been materialized so
+		// undoing this edit restores template fields without rewinding
+		// next_date/occurrences_generated into the past (which would duplicate
+		// those already-materialized transactions on the next Process).
+		before := recurringChangeSnapshot{
+			RecurringTransaction: RecurringTransaction{
+				ID:          id,
+				UserID:      userID,
+				AccountID:   existing.accountID,
+				CategoryID:  existing.categoryID,
+				Description: existing.description,
+				Merchant:    existing.merchant,
+				Amount:      existing.amount,
+				Frequency:   existing.frequency,
+				StartDate:   existing.startDate,
+				NextDate:    existing.nextDate,
+				IsActive:    existingActive,
+			},
+			OccurrencesGenerated: existing.occurrences,
+		}
+
 		var occurrences *int
 		var nextDate *string
 		if existing.frequency != in.Frequency || existing.startDate != in.StartDate || (!existingActive && isActive) {
-			alignedOccurrences, alignedNextDate, err := alignRecurringSchedule(in.StartDate, in.Frequency, today)
+			alignedOccurrences, alignedNextDate, err := alignRecurringSchedule(in.StartDate, in.Frequency, today, false)
 			if err != nil {
 				return err
 			}
@@ -203,7 +262,8 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 			nextDate = &alignedNextDate
 		}
 
-		return scanRecurringTransaction(tx.QueryRow(ctx, `
+		var afterSnap recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			UPDATE public.recurring_transactions SET
 				account_id = $3,
 				category_id = $4,
@@ -217,10 +277,14 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 				next_date = COALESCE($12::date, next_date),
 				updated_at = now()
 			WHERE user_id = $1 AND id = $2
-			RETURNING `+recurringTransactionColumns,
+			RETURNING `+recurringTransactionSnapshotColumns,
 			userID, id, in.AccountID, in.CategoryID, in.Description, in.Merchant,
 			in.Amount, in.Frequency, in.StartDate, isActive, occurrences, nextDate,
-		), &recurring)
+		), &afterSnap); err != nil {
+			return err
+		}
+		recurring = afterSnap.RecurringTransaction
+		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, recurring.ID, before, afterSnap)
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -234,23 +298,26 @@ func (r *RecurringTransactionRepository) Update(ctx context.Context, userID, id 
 // Delete removes only the recurring template. Transactions generated by past
 // Process calls remain part of the user's financial history.
 func (r *RecurringTransactionRepository) Delete(ctx context.Context, userID, id string) error {
-	var rowsAffected int64
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+		var deleted recurringChangeSnapshot
+		if err := scanRecurringTransactionSnapshot(tx.QueryRow(ctx, `
 			DELETE FROM public.recurring_transactions
 			WHERE user_id = $1 AND id = $2
-		`, userID, id)
-		if err != nil {
+			RETURNING `+recurringTransactionSnapshotColumns,
+			userID, id,
+		), &deleted); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
 			return err
 		}
-		rowsAffected = tag.RowsAffected()
-		return nil
+		return recordChangeLog(ctx, tx, userID, ChangeEntityRecurringTransaction, deleted.ID, deleted, nil)
 	})
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
 		return fmt.Errorf("delete recurring transaction: %w", err)
-	}
-	if rowsAffected == 0 {
-		return ErrNotFound
 	}
 	return nil
 }
@@ -259,16 +326,17 @@ func (r *RecurringTransactionRepository) Delete(ctx context.Context, userID, id 
 // serializes concurrent app opens, so React StrictMode or multiple browser
 // tabs cannot create duplicate transactions.
 func (r *RecurringTransactionRepository) Process(ctx context.Context, userID string) (int, error) {
+	today, todayDate := r.currentDate()
 	created := 0
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, account_id, category_id, description, merchant, amount,
 				frequency, start_date::text, next_date::text, occurrences_generated
 			FROM public.recurring_transactions
-			WHERE user_id = $1 AND is_active AND next_date <= current_date
+			WHERE user_id = $1 AND is_active AND next_date <= $2::date
 			ORDER BY next_date ASC, id ASC
 			FOR UPDATE
-		`, userID)
+		`, userID, todayDate)
 		if err != nil {
 			return err
 		}
@@ -287,7 +355,6 @@ func (r *RecurringTransactionRepository) Process(ctx context.Context, userID str
 		}
 		rows.Close()
 
-		today := time.Now().UTC().Truncate(24 * time.Hour)
 		accountIDs := make([]string, 0, len(dueRows))
 		for _, recurring := range dueRows {
 			accountIDs = append(accountIDs, recurring.accountID)
@@ -358,12 +425,12 @@ func materializeRecurringTransaction(
 	return created, nil
 }
 
-func alignRecurringSchedule(startDate, frequency string, today time.Time) (int, string, error) {
+func alignRecurringSchedule(startDate, frequency string, today time.Time, includeToday bool) (int, string, error) {
 	start, err := time.Parse("2006-01-02", startDate)
 	if err != nil {
 		return 0, "", fmt.Errorf("parse recurring start date %q: %w", startDate, err)
 	}
-	today = today.UTC().Truncate(24 * time.Hour)
+	today = time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
 	occurrence := 0
 	if frequency == "monthly" {
 		occurrence = (today.Year()-start.Year())*12 + int(today.Month()-start.Month())
@@ -383,7 +450,11 @@ func alignRecurringSchedule(startDate, frequency string, today time.Time) (int, 
 	if err != nil {
 		return 0, "", err
 	}
-	if !candidateDate.After(today) {
+	needsAdvance := !candidateDate.After(today)
+	if includeToday {
+		needsAdvance = candidateDate.Before(today)
+	}
+	if needsAdvance {
 		occurrence++
 		candidate, err = recurringOccurrenceDate(startDate, frequency, occurrence)
 		if err != nil {

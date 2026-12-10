@@ -7,9 +7,14 @@ set -eu
 container=${SUPABASE_DB_CONTAINER:-supabase_db_budg}
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-docker exec -i "$container" psql \
+set -- \
   --username postgres \
   --dbname postgres \
   --set ON_ERROR_STOP=1 \
-  --set "budg_api_password=$BUDG_API_PASSWORD" \
-  < "$script_dir/bootstrap-runtime-role.sql"
+  --set "budg_api_password=$BUDG_API_PASSWORD"
+
+if [ -n "${BUDG_MCP_PASSWORD:-}" ]; then
+  set -- "$@" --set "budg_mcp_password=$BUDG_MCP_PASSWORD"
+fi
+
+docker exec -i "$container" psql "$@" < "$script_dir/bootstrap-runtime-role.sql"

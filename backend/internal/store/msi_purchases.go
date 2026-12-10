@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"time"
-	// The runtime image has no zoneinfo; embed it so America/Mexico_City loads.
-	_ "time/tzdata"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -176,24 +174,9 @@ func (r *MSIPurchaseRepository) WithNow(now func() time.Time) *MSIPurchaseReposi
 	return r
 }
 
-// msiProgressLocation is the user's time zone: an installment dated today
-// counts as paid from local midnight in Mexico City, not UTC midnight.
-var msiProgressLocation = mustLoadLocation("America/Mexico_City")
-
-func mustLoadLocation(name string) *time.Location {
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		panic(fmt.Sprintf("load time zone %s: %v", name, err))
-	}
-	return loc
-}
-
 func (r *MSIPurchaseRepository) currentDate() string {
-	now := r.now
-	if now == nil {
-		now = time.Now
-	}
-	return now().In(msiProgressLocation).Format("2006-01-02")
+	_, date := currentLocalDate(r.now)
+	return date
 }
 
 func loadMSIPurchaseWithProgress(ctx context.Context, tx pgx.Tx, userID, id, asOf string, m *MSIPurchase) error {
@@ -327,7 +310,10 @@ func (r *MSIPurchaseRepository) Create(ctx context.Context, userID string, in MS
 		if err := loadMSIPurchaseWithProgress(ctx, tx, userID, m.ID, asOf, &m); err != nil {
 			return err
 		}
-		return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "msi_purchase", m.ID)
+		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "msi_purchase", m.ID); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, m.ID, nil, msiSnapshotFromPurchase(m))
 	})
 	if err != nil {
 		return MSIPurchase{}, fmt.Errorf("create msi purchase: %w", err)
@@ -354,79 +340,13 @@ func (r *MSIPurchaseRepository) Update(ctx context.Context, userID, id string, i
 			}
 			return err
 		}
-		if existing.InstallmentsPaid > 0 {
-			return ErrMSIPurchaseHasPaidInstallments
-		}
-
-		if err := lockMSIInstallments(ctx, tx, userID, id); err != nil {
-			return err
-		}
-		entries, hadPurchaseEntry, err := loadMSIRelatedBalanceEntries(ctx, tx, userID, id)
+		var err error
+		m, err = updateMSIPurchaseTx(ctx, tx, userID, id, existing, in, asOf)
 		if err != nil {
 			return err
 		}
-		accountIDs := []string{existing.AccountID, in.AccountID}
-		for _, entry := range entries {
-			accountIDs = append(accountIDs, entry.accountID)
-		}
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
-		if err != nil {
-			return err
-		}
-		newAccount := accounts[in.AccountID]
-		if newAccount.typeName != "credit" {
-			return ErrMSIRequiresCreditAccount
-		}
-		if hadPurchaseEntry && !newAccount.trackingEnabled {
-			return ErrBalanceTrackingNotEnabled
-		}
-		if !hadPurchaseEntry &&
-			(existing.AccountID != in.AccountID || existing.TotalAmount != in.TotalAmount ||
-				existing.InstallmentCount != in.InstallmentCount || existing.StartDate != in.StartDate) {
-			return ErrMSILegacyBalanceChange
-		}
-		if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-			return err
-		}
-		if err := deleteMSIInstallmentsAndEntries(ctx, tx, userID, id); err != nil {
-			return err
-		}
-
-		installmentAmount := in.TotalAmount / int64(in.InstallmentCount)
-		if err := tx.QueryRow(ctx, `
-			UPDATE public.msi_purchases SET
-				account_id = $3,
-				category_id = $4,
-				description = $5,
-				merchant = $6,
-				total_amount = $7,
-				installment_amount = $8,
-				installment_count = $9,
-				installments_paid = LEAST(installments_paid, $9),
-				start_date = $10,
-				next_installment_date = $10,
-				status = CASE WHEN installments_paid >= $9 THEN 'completed' ELSE 'active' END,
-				updated_at = now()
-			WHERE user_id = $1 AND id = $2
-			RETURNING `+msiPurchaseColumns,
-			userID, id, in.AccountID, in.CategoryID, in.Description, in.Merchant,
-			in.TotalAmount, installmentAmount, in.InstallmentCount, in.StartDate,
-		).Scan(
-			&m.ID, &m.UserID, &m.AccountID, &m.CategoryID, &m.Description, &m.Merchant,
-			&m.TotalAmount, &m.InstallmentAmount, &m.InstallmentCount, &m.InstallmentsPaid,
-			&m.StartDate, &m.NextInstallmentDate, &m.Status, &m.CreatedAt, &m.UpdatedAt,
-		); err != nil {
-			return err
-		}
-		if hadPurchaseEntry {
-			if err := applyMSIPurchaseBalance(ctx, tx, userID, id, in.TotalAmount, newAccount); err != nil {
-				return err
-			}
-		}
-		if err := insertMSIInstallments(ctx, tx, userID, id, in); err != nil {
-			return err
-		}
-		return loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &m)
+		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, m.ID,
+			msiSnapshotFromPurchase(existing), msiSnapshotFromPurchase(m))
 	})
 	if err != nil {
 		return MSIPurchase{}, fmt.Errorf("update msi purchase: %w", err)
@@ -434,50 +354,151 @@ func (r *MSIPurchaseRepository) Update(ctx context.Context, userID, id string, i
 	return m, nil
 }
 
+func updateMSIPurchaseTx(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, id string,
+	existing MSIPurchase,
+	in MSIPurchaseInput,
+	asOf string,
+) (MSIPurchase, error) {
+	if existing.InstallmentsPaid > 0 {
+		return MSIPurchase{}, ErrMSIPurchaseHasPaidInstallments
+	}
+
+	if err := lockMSIInstallments(ctx, tx, userID, id); err != nil {
+		return MSIPurchase{}, err
+	}
+	entries, hadPurchaseEntry, err := loadMSIRelatedBalanceEntries(ctx, tx, userID, id)
+	if err != nil {
+		return MSIPurchase{}, err
+	}
+	accountIDs := []string{existing.AccountID, in.AccountID}
+	for _, entry := range entries {
+		accountIDs = append(accountIDs, entry.accountID)
+	}
+	accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
+	if err != nil {
+		return MSIPurchase{}, err
+	}
+	newAccount := accounts[in.AccountID]
+	if newAccount.typeName != "credit" {
+		return MSIPurchase{}, ErrMSIRequiresCreditAccount
+	}
+	if hadPurchaseEntry && !newAccount.trackingEnabled {
+		return MSIPurchase{}, ErrBalanceTrackingNotEnabled
+	}
+	if !hadPurchaseEntry &&
+		(existing.AccountID != in.AccountID || existing.TotalAmount != in.TotalAmount ||
+			existing.InstallmentCount != in.InstallmentCount || existing.StartDate != in.StartDate) {
+		return MSIPurchase{}, ErrMSILegacyBalanceChange
+	}
+	if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
+		return MSIPurchase{}, err
+	}
+	if err := deleteMSIInstallmentsAndEntries(ctx, tx, userID, id); err != nil {
+		return MSIPurchase{}, err
+	}
+
+	var m MSIPurchase
+	installmentAmount := in.TotalAmount / int64(in.InstallmentCount)
+	if err := scanMSIPurchase(tx.QueryRow(ctx, `
+		UPDATE public.msi_purchases SET
+			account_id = $3,
+			category_id = $4,
+			description = $5,
+			merchant = $6,
+			total_amount = $7,
+			installment_amount = $8,
+			installment_count = $9,
+			installments_paid = LEAST(installments_paid, $9),
+			start_date = $10,
+			next_installment_date = $10,
+			status = CASE WHEN installments_paid >= $9 THEN 'completed' ELSE 'active' END,
+			updated_at = now()
+		WHERE user_id = $1 AND id = $2
+		RETURNING `+msiPurchaseColumns,
+		userID, id, in.AccountID, in.CategoryID, in.Description, in.Merchant,
+		in.TotalAmount, installmentAmount, in.InstallmentCount, in.StartDate,
+	), &m); err != nil {
+		return MSIPurchase{}, err
+	}
+	if hadPurchaseEntry {
+		if err := applyMSIPurchaseBalance(ctx, tx, userID, id, in.TotalAmount, newAccount); err != nil {
+			return MSIPurchase{}, err
+		}
+	}
+	if err := insertMSIInstallments(ctx, tx, userID, id, in); err != nil {
+		return MSIPurchase{}, err
+	}
+	if err := loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &m); err != nil {
+		return MSIPurchase{}, err
+	}
+	return m, nil
+}
+
 // Delete reverses any tracked principal charge before removing the purchase
 // and every generated installment.
 func (r *MSIPurchaseRepository) Delete(ctx context.Context, userID, id string) error {
+	asOf := r.currentDate()
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		var accountID string
-		if err := tx.QueryRow(ctx, `
-			SELECT account_id
+		var existing MSIPurchase
+		if err := scanMSIPurchase(tx.QueryRow(ctx, `
+			SELECT `+msiPurchaseColumns+`
 			FROM public.msi_purchases
 			WHERE user_id = $1 AND id = $2
 			FOR UPDATE
-		`, userID, id).Scan(&accountID); err != nil {
+		`, userID, id), &existing); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
 		}
-		if err := lockMSIInstallments(ctx, tx, userID, id); err != nil {
-			return err
+		hadPaidInstallments := existing.InstallmentsPaid > 0
+		if _, audited := ChangeAuditFromContext(ctx); audited {
+			var derived MSIPurchase
+			if err := loadMSIPurchaseWithProgress(ctx, tx, userID, id, asOf, &derived); err != nil {
+				return err
+			}
+			hadPaidInstallments = derived.InstallmentsPaid > 0
 		}
-		entries, _, err := loadMSIRelatedBalanceEntries(ctx, tx, userID, id)
+		reversedEntries, hadPurchaseEntry, err := deleteMSIPurchaseTx(ctx, tx, userID, id, existing.AccountID)
 		if err != nil {
 			return err
 		}
-		accountIDs := []string{accountID}
-		for _, entry := range entries {
-			accountIDs = append(accountIDs, entry.accountID)
-		}
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
-		if err != nil {
-			return err
-		}
-		if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-			return err
-		}
-		if err := deleteMSIInstallmentsAndEntries(ctx, tx, userID, id); err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `DELETE FROM public.msi_purchases WHERE user_id = $1 AND id = $2`, userID, id)
-		return err
+		return recordChangeLog(ctx, tx, userID, ChangeEntityMSIPurchase, id,
+			newMSIDeleteSnapshot(existing, hadPaidInstallments, hadPurchaseEntry, reversedEntries), nil)
 	})
 	if err != nil {
 		return fmt.Errorf("delete msi purchase: %w", err)
 	}
 	return nil
+}
+
+func deleteMSIPurchaseTx(ctx context.Context, tx pgx.Tx, userID, id, accountID string) ([]balanceEntry, bool, error) {
+	if err := lockMSIInstallments(ctx, tx, userID, id); err != nil {
+		return nil, false, err
+	}
+	entries, hadPurchaseEntry, err := loadMSIRelatedBalanceEntries(ctx, tx, userID, id)
+	if err != nil {
+		return nil, false, err
+	}
+	accountIDs := []string{accountID}
+	for _, entry := range entries {
+		accountIDs = append(accountIDs, entry.accountID)
+	}
+	accounts, err := lockTransactionAccounts(ctx, tx, userID, accountIDs)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
+		return nil, false, err
+	}
+	if err := deleteMSIInstallmentsAndEntries(ctx, tx, userID, id); err != nil {
+		return nil, false, err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM public.msi_purchases WHERE user_id = $1 AND id = $2`, userID, id)
+	return entries, hadPurchaseEntry, err
 }
 
 func insertMSIInstallments(ctx context.Context, tx pgx.Tx, userID, purchaseID string, in MSIPurchaseInput) error {

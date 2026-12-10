@@ -105,3 +105,14 @@ func newAdminPool(t *testing.T, ctx context.Context) *pgxpool.Pool {
 	}
 	return admin
 }
+
+// localNow is the current time in the user's calendar zone. Store code treats
+// "today" as the Mexico City date, so tests must too: near midnight UTC the
+// UTC date is already tomorrow.
+func localNow() time.Time {
+	loc, err := time.LoadLocation("America/Mexico_City")
+	if err != nil {
+		panic(err)
+	}
+	return time.Now().In(loc)
+}

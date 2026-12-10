@@ -462,6 +462,30 @@ func (r *LoanRepository) Delete(ctx context.Context, userID, id string) error {
 func (r *LoanRepository) Pay(ctx context.Context, userID, loanID, paymentID string, in PayLoanPaymentInput) (LoanPayment, error) {
 	var payment LoanPayment
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
+		if meta, ok := ChangeAuditFromContext(ctx); ok && meta.IdempotencyKey != "" {
+			replayID, undone, found, err := lookupAuditIdempotency(ctx, tx, userID, meta.IdempotencyKey, ChangeEntityLoanPayment)
+			if err != nil {
+				return err
+			}
+			if found {
+				if undone {
+					return newIdempotencyReplayDeletedError(replayID)
+				}
+				if err := scanLoanPayment(tx.QueryRow(ctx, `
+					SELECT `+loanPaymentColumns+` FROM public.loan_payments
+					WHERE user_id = $1 AND loan_id = $2 AND id = $3
+				`, userID, loanID, replayID), &payment); err != nil {
+					if errors.Is(err, pgx.ErrNoRows) {
+						return newIdempotencyReplayDeletedError(replayID)
+					}
+					return err
+				}
+				return nil
+			}
+		}
+		if paymentID == "" {
+			return ErrLoanInvalid
+		}
 		loan, err := loadLoan(ctx, tx, userID, loanID, true)
 		if err != nil {
 			return err
@@ -475,6 +499,7 @@ func (r *LoanRepository) Pay(ctx context.Context, userID, loanID, paymentID stri
 			}
 			return err
 		}
+		before := payment
 		if payment.Status == "paid" {
 			if payment.PaidAt == nil || *payment.PaidAt != in.Date || (in.PaidTotalCents != nil && (payment.PaidTotalCents == nil || *in.PaidTotalCents != *payment.PaidTotalCents)) || (in.PaidPrincipalCents != nil && (payment.PaidPrincipalCents == nil || *in.PaidPrincipalCents != *payment.PaidPrincipalCents)) || (in.PaidInterestCents != nil && (payment.PaidInterestCents == nil || *in.PaidInterestCents != *payment.PaidInterestCents)) {
 				return ErrLoanInvalid
@@ -540,10 +565,10 @@ func (r *LoanRepository) Pay(ctx context.Context, userID, loanID, paymentID stri
 			return err
 		}
 
-		if err := tx.QueryRow(ctx, `
+		if err := scanLoanPayment(tx.QueryRow(ctx, `
 			UPDATE public.loan_payments SET
 				status = 'paid',
-    created_at = now(),
+				created_at = now(),
 				paid_principal_cents = $4,
 				paid_interest_cents = $5,
 				paid_total_cents = $6,
@@ -554,15 +579,13 @@ func (r *LoanRepository) Pay(ctx context.Context, userID, loanID, paymentID stri
 			userID, loanID, paymentID,
 			principal, interest, paidTotal,
 			transaction.ID, in.Date,
-		).Scan(
-			&payment.ID, &payment.LoanID, &payment.Sequence, &payment.DueDate,
-			&payment.PrincipalCents, &payment.InterestCents, &payment.TotalCents,
-			&payment.PaidPrincipalCents, &payment.PaidInterestCents, &payment.PaidTotalCents,
-			&payment.Status, &payment.TransactionID, &payment.PaidAt, &payment.CreatedAt,
-		); err != nil {
+		), &payment); err != nil {
 			return err
 		}
-		return regenerateLoanSchedule(ctx, tx, userID, loan, "")
+		if err := regenerateLoanSchedule(ctx, tx, userID, loan, ""); err != nil {
+			return err
+		}
+		return recordChangeLogStrict(ctx, tx, userID, ChangeEntityLoanPayment, payment.ID, before, payment)
 	})
 	if err != nil {
 		return LoanPayment{}, fmt.Errorf("pay loan payment: %w", err)
@@ -640,7 +663,7 @@ func (r *LoanRepository) AddExtraPayment(ctx context.Context, userID, loanID str
 		}
 
 		// Unnumbered principal payments do not consume monthly installment numbers.
-		if err := tx.QueryRow(ctx, `
+		if err := scanLoanPayment(tx.QueryRow(ctx, `
 			INSERT INTO public.loan_payments (
 				user_id, loan_id, sequence, due_date,
 				principal_cents, interest_cents, total_cents,
@@ -650,12 +673,7 @@ func (r *LoanRepository) AddExtraPayment(ctx context.Context, userID, loanID str
 			VALUES ($1, $2, 0, $3::date, $4, 0, $4, $4, $4, 'paid', $5, $3::date)
 			RETURNING `+loanPaymentColumns,
 			userID, loanID, in.Date, in.AmountCents, transaction.ID,
-		).Scan(
-			&extra.ID, &extra.LoanID, &extra.Sequence, &extra.DueDate,
-			&extra.PrincipalCents, &extra.InterestCents, &extra.TotalCents,
-			&extra.PaidPrincipalCents, &extra.PaidInterestCents, &extra.PaidTotalCents,
-			&extra.Status, &extra.TransactionID, &extra.PaidAt, &extra.CreatedAt,
-		); err != nil {
+		), &extra); err != nil {
 			return err
 		}
 
@@ -663,6 +681,9 @@ func (r *LoanRepository) AddExtraPayment(ctx context.Context, userID, loanID str
 			return err
 		}
 		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "loan_extra", extra.ID); err != nil {
+			return err
+		}
+		if err := recordChangeLog(ctx, tx, userID, ChangeEntityLoanPayment, extra.ID, nil, extra); err != nil {
 			return err
 		}
 		return loadScheduleInto(ctx, tx, userID, loanID, &regenerated)
@@ -862,58 +883,62 @@ func transactionHasLoanPayment(ctx context.Context, tx pgx.Tx, userID, transacti
 // Undo reverses only the latest settled event, preserving chronological debt history.
 func (r *LoanRepository) Undo(ctx context.Context, userID, loanID, paymentID string) error {
 	return RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		loan, err := loadLoan(ctx, tx, userID, loanID, true)
+		return undoLoanPaymentTx(ctx, tx, userID, loanID, paymentID)
+	})
+}
+
+func undoLoanPaymentTx(ctx context.Context, tx pgx.Tx, userID, loanID, paymentID string) error {
+	loan, err := loadLoan(ctx, tx, userID, loanID, true)
+	if err != nil {
+		return err
+	}
+	var payment LoanPayment
+	if err := scanLoanPayment(tx.QueryRow(ctx, `SELECT `+loanPaymentColumns+` FROM public.loan_payments WHERE user_id=$1 AND loan_id=$2 AND id=$3`, userID, loanID, paymentID), &payment); err != nil {
+		return ErrNotFound
+	}
+	var latest string
+	if err := tx.QueryRow(ctx, `SELECT id FROM public.loan_payments WHERE user_id=$1 AND loan_id=$2 AND status<>'pending' ORDER BY created_at DESC,id DESC LIMIT 1`, userID, loanID).Scan(&latest); err != nil {
+		return ErrNotFound
+	}
+	if latest != paymentID {
+		return ErrLoanInvalid
+	}
+	if payment.TransactionID != nil {
+		// Clear the managed reference in this transaction before reversing/deleting
+		// its ledger row; intermediate state is never committed.
+		if _, err := tx.Exec(ctx, `DELETE FROM public.loan_payments WHERE user_id=$1 AND id=$2`, userID, paymentID); err != nil {
+			return err
+		}
+		entries, err := loadTransactionBalanceEntries(ctx, tx, userID, *payment.TransactionID)
 		if err != nil {
 			return err
 		}
-		var payment LoanPayment
-		if err := scanLoanPayment(tx.QueryRow(ctx, `SELECT `+loanPaymentColumns+` FROM public.loan_payments WHERE user_id=$1 AND loan_id=$2 AND id=$3`, userID, loanID, paymentID), &payment); err != nil {
-			return ErrNotFound
+		ids := []string{}
+		for _, e := range entries {
+			ids = append(ids, e.accountID)
 		}
-		var latest string
-		if err := tx.QueryRow(ctx, `SELECT id FROM public.loan_payments WHERE user_id=$1 AND loan_id=$2 AND status<>'pending' ORDER BY created_at DESC,id DESC LIMIT 1`, userID, loanID).Scan(&latest); err != nil {
-			return ErrNotFound
+		accounts, err := lockTransactionAccounts(ctx, tx, userID, ids)
+		if err != nil {
+			return err
 		}
-		if latest != paymentID {
-			return ErrLoanInvalid
+		if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
+			return err
 		}
-		if payment.TransactionID != nil {
-			// Clear the managed reference in this transaction before reversing/deleting
-			// its ledger row; intermediate state is never committed.
-			if _, err := tx.Exec(ctx, `DELETE FROM public.loan_payments WHERE user_id=$1 AND id=$2`, userID, paymentID); err != nil {
-				return err
-			}
-			entries, err := loadTransactionBalanceEntries(ctx, tx, userID, *payment.TransactionID)
-			if err != nil {
-				return err
-			}
-			ids := []string{}
-			for _, e := range entries {
-				ids = append(ids, e.accountID)
-			}
-			accounts, err := lockTransactionAccounts(ctx, tx, userID, ids)
-			if err != nil {
-				return err
-			}
-			if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM public.transactions WHERE user_id=$1 AND id=$2`, userID, *payment.TransactionID); err != nil {
-				return err
-			}
+		if _, err := tx.Exec(ctx, `DELETE FROM public.transactions WHERE user_id=$1 AND id=$2`, userID, *payment.TransactionID); err != nil {
+			return err
 		}
-		if payment.Sequence > 0 {
-			if _, err := tx.Exec(ctx, `DELETE FROM public.loan_payments WHERE user_id=$1 AND loan_id=$2 AND status='pending'`, userID, loanID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO public.loan_payments(user_id,loan_id,sequence,due_date,principal_cents,interest_cents,total_cents) VALUES ($1,$2,$3,$4,$5,$6,$7)`, userID, loanID, payment.Sequence, payment.DueDate, payment.PrincipalCents, payment.InterestCents, payment.TotalCents); err != nil {
-				return err
-			}
-		} else {
-			if _, err := tx.Exec(ctx, `DELETE FROM public.loan_payments WHERE user_id=$1 AND id=$2`, userID, paymentID); err != nil {
-				return err
-			}
+	}
+	if payment.Sequence > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM public.loan_payments WHERE user_id=$1 AND loan_id=$2 AND status='pending'`, userID, loanID); err != nil {
+			return err
 		}
-		return regenerateLoanSchedule(ctx, tx, userID, loan, payment.DueDate)
-	})
+		if _, err := tx.Exec(ctx, `INSERT INTO public.loan_payments(user_id,loan_id,sequence,due_date,principal_cents,interest_cents,total_cents) VALUES ($1,$2,$3,$4,$5,$6,$7)`, userID, loanID, payment.Sequence, payment.DueDate, payment.PrincipalCents, payment.InterestCents, payment.TotalCents); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, `DELETE FROM public.loan_payments WHERE user_id=$1 AND id=$2`, userID, paymentID); err != nil {
+			return err
+		}
+	}
+	return regenerateLoanSchedule(ctx, tx, userID, loan, payment.DueDate)
 }

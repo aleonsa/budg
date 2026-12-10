@@ -23,11 +23,12 @@ func confirmedMutation(
 	raw json.RawMessage,
 	summary string,
 	proposal any,
-	execute func() (ToolResult, error),
+	execute func(ctx context.Context) (ToolResult, error),
 ) (ToolResult, error) {
 	if token := ConfirmationTokenFromContext(ctx); token != "" {
 		if err := confirmer.Verify(token, userID, toolName, raw); err == nil {
-			return execute()
+			auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+			return execute(auditCtx)
 		}
 	}
 	token, expiresAt, err := confirmer.Issue(userID, toolName, raw)
@@ -217,9 +218,9 @@ func newCreateBudgetTool(data Store, confirmer *Confirmer, userID string) Tool {
 			proposal["startDate"] = args.StartDate
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Creación de presupuesto pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
-					key := stableIdempotencyKey(ConfirmationTokenFromContext(ctx))
-					created, err := data.CreateBudget(ctx, userID, store.BudgetInput{
+				func(auditCtx context.Context) (ToolResult, error) {
+					key := stableIdempotencyKey(ConfirmationTokenFromContext(auditCtx))
+					created, err := data.CreateBudget(auditCtx, userID, store.BudgetInput{
 						CategoryID: args.CategoryID, Amount: args.AmountCents, Period: args.Period, StartDate: args.StartDate,
 						IdempotencyKey: &key,
 					})
@@ -227,7 +228,7 @@ func newCreateBudgetTool(data Store, confirmer *Confirmer, userID string) Tool {
 						if result, resultErr, ok := idempotentDeletedReplayResult(err, "El presupuesto ya se había creado y después fue eliminado; no se recreó.", "budgetId"); ok {
 							return result, resultErr
 						}
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Presupuesto creado.", map[string]any{"executed": true, "budgetId": created.ID})
 				})
@@ -285,9 +286,9 @@ func newUpdateBudgetTool(data Store, confirmer *Confirmer, userID string) Tool {
 			proposal["startDate"] = args.StartDate
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Actualización de presupuesto pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
+				func(auditCtx context.Context) (ToolResult, error) {
 					amount, period, startDate := args.AmountCents, args.Period, args.StartDate
-					updated, err := data.UpdateBudget(ctx, userID, args.BudgetID, store.BudgetPatch{
+					updated, err := data.UpdateBudget(auditCtx, userID, args.BudgetID, store.BudgetPatch{
 						CategoryID: store.Field[string]{Set: true, Value: args.CategoryID},
 						Amount:     &amount, Period: &period, StartDate: &startDate,
 					})
@@ -295,7 +296,7 @@ func newUpdateBudgetTool(data Store, confirmer *Confirmer, userID string) Tool {
 						if result, resultErr, ok := idempotentDeletedReplayResult(err, "La meta ya se había creado y después fue eliminada; no se recreó.", "goalId"); ok {
 							return result, resultErr
 						}
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Presupuesto actualizado.", map[string]any{"executed": true, "budgetId": updated.ID})
 				})
@@ -322,7 +323,8 @@ func newDeleteBudgetTool(data Store, confirmer *Confirmer, userID string) Tool {
 			}
 			existing, ok := findBudgetByID(budgets, args.BudgetID)
 			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
-				err := data.DeleteBudget(ctx, userID, args.BudgetID)
+				auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+				err := data.DeleteBudget(auditCtx, userID, args.BudgetID)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return resourceMutationError(ctx, err)
 				}
@@ -334,7 +336,9 @@ func newDeleteBudgetTool(data Store, confirmer *Confirmer, userID string) Tool {
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Eliminación de presupuesto pendiente de confirmación.",
 				map[string]any{"budgetId": existing.ID, "amountCents": existing.Amount, "period": existing.Period},
-				func() (ToolResult, error) { return ToolResult{}, errors.New("unreachable confirmed delete") })
+				func(_ context.Context) (ToolResult, error) {
+					return ToolResult{}, errors.New("unreachable confirmed delete")
+				})
 		},
 	}
 }
@@ -442,9 +446,9 @@ func newCreateSavingsGoalTool(data Store, confirmer *Confirmer, userID string) T
 			proposal := savingsGoalProposal(args.Name, args.TargetAmountCents, args.TargetDate, args.AccountID, args.Order, accountName)
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Creación de meta de ahorro pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
-					key := stableIdempotencyKey(ConfirmationTokenFromContext(ctx))
-					created, err := data.CreateSavingsGoal(ctx, userID, store.SavingsGoalInput{
+				func(auditCtx context.Context) (ToolResult, error) {
+					key := stableIdempotencyKey(ConfirmationTokenFromContext(auditCtx))
+					created, err := data.CreateSavingsGoal(auditCtx, userID, store.SavingsGoalInput{
 						Name: strings.TrimSpace(args.Name), TargetAmount: args.TargetAmountCents,
 						CurrentAmount: 0, TargetDate: args.TargetDate, AccountID: args.AccountID, SortOrder: args.Order,
 						IdempotencyKey: &key,
@@ -453,7 +457,7 @@ func newCreateSavingsGoalTool(data Store, confirmer *Confirmer, userID string) T
 						if result, resultErr, ok := idempotentDeletedReplayResult(err, "La meta ya se había creado y después fue eliminada; no se recreó.", "goalId"); ok {
 							return result, resultErr
 						}
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Meta de ahorro creada.", map[string]any{"executed": true, "goalId": created.ID})
 				})
@@ -508,15 +512,15 @@ func newUpdateSavingsGoalTool(data Store, confirmer *Confirmer, userID string) T
 			proposal["goalId"] = args.GoalID
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Actualización de meta de ahorro pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
+				func(auditCtx context.Context) (ToolResult, error) {
 					name, target, order := strings.TrimSpace(args.Name), args.TargetAmountCents, args.Order
-					updated, err := data.UpdateSavingsGoal(ctx, userID, args.GoalID, store.SavingsGoalPatch{
+					updated, err := data.UpdateSavingsGoal(auditCtx, userID, args.GoalID, store.SavingsGoalPatch{
 						Name: &name, TargetAmount: &target,
 						TargetDate: store.Field[string]{Set: true, Value: args.TargetDate},
 						AccountID:  store.Field[string]{Set: true, Value: args.AccountID}, SortOrder: &order,
 					})
 					if err != nil {
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Meta de ahorro actualizada.", map[string]any{"executed": true, "goalId": updated.ID})
 				})
@@ -543,7 +547,8 @@ func newDeleteSavingsGoalTool(data Store, confirmer *Confirmer, userID string) T
 			}
 			existing, ok := findSavingsGoalByID(goals, args.GoalID)
 			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
-				err := data.DeleteSavingsGoal(ctx, userID, args.GoalID)
+				auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+				err := data.DeleteSavingsGoal(auditCtx, userID, args.GoalID)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return resourceMutationError(ctx, err)
 				}
@@ -555,7 +560,9 @@ func newDeleteSavingsGoalTool(data Store, confirmer *Confirmer, userID string) T
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Eliminación de meta de ahorro pendiente de confirmación.",
 				map[string]any{"goalId": existing.ID, "name": existing.Name, "currentAmountCents": existing.CurrentAmount},
-				func() (ToolResult, error) { return ToolResult{}, errors.New("unreachable confirmed delete") })
+				func(_ context.Context) (ToolResult, error) {
+					return ToolResult{}, errors.New("unreachable confirmed delete")
+				})
 		},
 	}
 }
@@ -685,14 +692,14 @@ func newCreateRecurringTransactionTool(data Store, confirmer *Confirmer, userID 
 			}
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Creación de gasto recurrente pendiente de confirmación.", recurringProposal(args, account, category),
-				func() (ToolResult, error) {
-					key := stableIdempotencyKey(ConfirmationTokenFromContext(ctx))
-					created, err := data.CreateRecurringTransaction(ctx, userID, recurringInput(args, &key))
+				func(auditCtx context.Context) (ToolResult, error) {
+					key := stableIdempotencyKey(ConfirmationTokenFromContext(auditCtx))
+					created, err := data.CreateRecurringTransaction(auditCtx, userID, recurringInput(args, &key))
 					if err != nil {
 						if result, resultErr, ok := idempotentDeletedReplayResult(err, "El gasto recurrente ya se había creado y después fue eliminado; no se recreó.", "recurringId"); ok {
 							return result, resultErr
 						}
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Gasto recurrente creado.", map[string]any{"executed": true, "recurringId": created.ID})
 				})
@@ -738,18 +745,18 @@ func newUpdateRecurringTransactionTool(data Store, confirmer *Confirmer, userID 
 			proposal["isActive"] = args.IsActive
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Actualización de gasto recurrente pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
+				func(auditCtx context.Context) (ToolResult, error) {
 					active := args.IsActive
 					materializeOccurrences := false
 					input := recurringInput(base, nil)
-					updated, err := data.UpdateRecurringTransaction(ctx, userID, args.RecurringID, store.RecurringTransactionUpdateInput{
+					updated, err := data.UpdateRecurringTransaction(auditCtx, userID, args.RecurringID, store.RecurringTransactionUpdateInput{
 						AccountID: input.AccountID, CategoryID: input.CategoryID, Description: input.Description,
 						Merchant: input.Merchant, Amount: input.Amount, Frequency: input.Frequency,
 						StartDate: input.StartDate, IsActive: &active,
 						MaterializeOccurrences: &materializeOccurrences,
 					})
 					if err != nil {
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Gasto recurrente actualizado.", map[string]any{"executed": true, "recurringId": updated.ID})
 				})
@@ -772,7 +779,8 @@ func newDeleteRecurringTransactionTool(data Store, confirmer *Confirmer, userID 
 			}
 			existing, ok := findRecurringByID(items, args.RecurringID)
 			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
-				err := data.DeleteRecurringTransaction(ctx, userID, args.RecurringID)
+				auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+				err := data.DeleteRecurringTransaction(auditCtx, userID, args.RecurringID)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return resourceMutationError(ctx, err)
 				}
@@ -784,7 +792,9 @@ func newDeleteRecurringTransactionTool(data Store, confirmer *Confirmer, userID 
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Eliminación de gasto recurrente pendiente de confirmación.",
 				map[string]any{"recurringId": existing.ID, "description": existing.Description, "amountCents": existing.Amount},
-				func() (ToolResult, error) { return ToolResult{}, errors.New("unreachable confirmed delete") })
+				func(_ context.Context) (ToolResult, error) {
+					return ToolResult{}, errors.New("unreachable confirmed delete")
+				})
 		},
 	}
 }
@@ -920,15 +930,15 @@ func newCreateMSIPurchaseTool(data Store, confirmer *Confirmer, userID string) T
 			}
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Registro de compra MSI pendiente de confirmación.", msiProposal(args, account, category),
-				func() (ToolResult, error) {
-					token := ConfirmationTokenFromContext(ctx)
+				func(auditCtx context.Context) (ToolResult, error) {
+					token := ConfirmationTokenFromContext(auditCtx)
 					key := stableIdempotencyKey(token)
-					created, err := data.CreateMSIPurchase(ctx, userID, msiInput(args, &key))
+					created, err := data.CreateMSIPurchase(auditCtx, userID, msiInput(args, &key))
 					if err != nil {
 						if result, resultErr, ok := idempotentDeletedReplayResult(err, "La compra MSI ya se había registrado y después fue eliminada; no se recreó.", "msiPurchaseId"); ok {
 							return result, resultErr
 						}
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Compra MSI registrada.", map[string]any{"executed": true, "msiPurchaseId": created.ID})
 				})
@@ -978,10 +988,10 @@ func newUpdateMSIPurchaseTool(data Store, confirmer *Confirmer, userID string) T
 			proposal["msiPurchaseId"] = args.MSIPurchaseID
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Actualización de compra MSI pendiente de confirmación.", proposal,
-				func() (ToolResult, error) {
-					updated, err := data.UpdateMSIPurchase(ctx, userID, args.MSIPurchaseID, msiInput(base, nil))
+				func(auditCtx context.Context) (ToolResult, error) {
+					updated, err := data.UpdateMSIPurchase(auditCtx, userID, args.MSIPurchaseID, msiInput(base, nil))
 					if err != nil {
-						return resourceMutationError(ctx, err)
+						return resourceMutationError(auditCtx, err)
 					}
 					return successResult("Compra MSI actualizada.", map[string]any{"executed": true, "msiPurchaseId": updated.ID})
 				})
@@ -1004,7 +1014,8 @@ func newDeleteMSIPurchaseTool(data Store, confirmer *Confirmer, userID string) T
 			}
 			existing, ok := findMSIPurchaseByID(items, args.MSIPurchaseID)
 			if token := ConfirmationTokenFromContext(ctx); token != "" && confirmer.Verify(token, userID, toolName, raw) == nil {
-				err := data.DeleteMSIPurchase(ctx, userID, args.MSIPurchaseID)
+				auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+				err := data.DeleteMSIPurchase(auditCtx, userID, args.MSIPurchaseID)
 				if err != nil && !errors.Is(err, store.ErrNotFound) {
 					return resourceMutationError(ctx, err)
 				}
@@ -1016,7 +1027,9 @@ func newDeleteMSIPurchaseTool(data Store, confirmer *Confirmer, userID string) T
 			return confirmedMutation(ctx, confirmer, userID, toolName, raw,
 				"Eliminación de compra MSI pendiente de confirmación.",
 				map[string]any{"msiPurchaseId": existing.ID, "description": existing.Description, "totalAmountCents": existing.TotalAmount},
-				func() (ToolResult, error) { return ToolResult{}, errors.New("unreachable confirmed delete") })
+				func(_ context.Context) (ToolResult, error) {
+					return ToolResult{}, errors.New("unreachable confirmed delete")
+				})
 		},
 	}
 }

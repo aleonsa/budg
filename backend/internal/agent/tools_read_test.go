@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/aleonsa/budg/backend/internal/store"
 )
@@ -12,15 +13,45 @@ import (
 // fakeReadStore satisfies the read-only data dependencies the tools need. It
 // returns fixed synthetic data so tool behavior is deterministic.
 type fakeReadStore struct {
-	accounts     []store.Account
-	categories   []store.Category
-	transactions []store.Transaction
-	budgets      []store.Budget
-	savingsGoals []store.SavingsGoal
-	recurring    []store.RecurringTransaction
-	msiPurchases []store.MSIPurchase
-	yields       []store.YieldReconciliation
-	err          error
+	accounts             []store.Account
+	categories           []store.Category
+	transactions         []store.Transaction
+	budgets              []store.Budget
+	savingsGoals         []store.SavingsGoal
+	recurring            []store.RecurringTransaction
+	msiPurchases         []store.MSIPurchase
+	yields               []store.YieldReconciliation
+	creditCardStatements map[string][]store.CreditCardStatement
+	loans                []store.Loan
+	loanPayments         map[string][]store.LoanPayment
+	changeLogs           []store.AgentChangeLog
+	err                  error
+}
+
+func (f *fakeReadStore) ListChangeLogs(_ context.Context, _ string, limit int) ([]store.AgentChangeLog, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	if limit > 0 && len(f.changeLogs) > limit {
+		return f.changeLogs[:limit], nil
+	}
+	return f.changeLogs, nil
+}
+
+func (f *fakeReadStore) GetChangeLog(_ context.Context, _ string, id string) (store.AgentChangeLog, error) {
+	if f.err != nil {
+		return store.AgentChangeLog{}, f.err
+	}
+	for _, entry := range f.changeLogs {
+		if entry.ID == id {
+			return entry, nil
+		}
+	}
+	return store.AgentChangeLog{}, store.ErrNotFound
+}
+
+func (f *fakeReadStore) UndoChange(context.Context, string, string, time.Duration) (store.UndoChangeResult, error) {
+	return unsupportedMutation[store.UndoChangeResult]()
 }
 
 func (f *fakeReadStore) ListYieldReconciliations(context.Context, string) ([]store.YieldReconciliation, error) {
@@ -51,6 +82,26 @@ func (f *fakeReadStore) ListRecurringTransactions(context.Context, string) ([]st
 }
 func (f *fakeReadStore) ListMSIPurchases(context.Context, string) ([]store.MSIPurchase, error) {
 	return f.msiPurchases, f.err
+}
+func (f *fakeReadStore) ListCreditCardStatements(_ context.Context, _, accountID string) ([]store.CreditCardStatement, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.creditCardStatements[accountID], nil
+}
+func (f *fakeReadStore) ListLoans(context.Context, string) ([]store.Loan, error) {
+	return f.loans, f.err
+}
+func (f *fakeReadStore) GetLoan(_ context.Context, _, id string) (store.Loan, []store.LoanPayment, error) {
+	if f.err != nil {
+		return store.Loan{}, nil, f.err
+	}
+	for _, l := range f.loans {
+		if l.ID == id {
+			return l, f.loanPayments[id], nil
+		}
+	}
+	return store.Loan{}, nil, store.ErrNotFound
 }
 
 // The methods below let *fakeReadStore satisfy Store (ReadStore +
@@ -112,6 +163,27 @@ func (f *fakeReadStore) UpdateMSIPurchase(context.Context, string, string, store
 }
 func (f *fakeReadStore) DeleteMSIPurchase(context.Context, string, string) error {
 	return errors.New("fakeReadStore does not support mutations; use fakeWriteStore")
+}
+func (f *fakeReadStore) PayLoanInstallment(context.Context, string, string, string, store.PayLoanPaymentInput) (store.LoanPayment, error) {
+	return unsupportedMutation[store.LoanPayment]()
+}
+func (f *fakeReadStore) AddLoanExtraPayment(context.Context, string, string, store.ExtraLoanPaymentInput) (store.LoanPayment, []store.LoanPayment, error) {
+	return store.LoanPayment{}, nil, errors.New("fakeReadStore does not support mutations; use fakeWriteStore")
+}
+func (f *fakeReadStore) CreateAccount(context.Context, string, store.AccountInput) (store.Account, error) {
+	return unsupportedMutation[store.Account]()
+}
+func (f *fakeReadStore) UpdateAccount(context.Context, string, string, store.AccountPatch) (store.Account, error) {
+	return unsupportedMutation[store.Account]()
+}
+func (f *fakeReadStore) ReconcileAccountBalance(context.Context, string, string, int64) (store.Account, error) {
+	return unsupportedMutation[store.Account]()
+}
+func (f *fakeReadStore) CreateCategory(context.Context, string, store.CategoryInput) (store.Category, error) {
+	return unsupportedMutation[store.Category]()
+}
+func (f *fakeReadStore) UpdateCategory(context.Context, string, string, store.CategoryPatch) (store.Category, error) {
+	return unsupportedMutation[store.Category]()
 }
 
 func cents(v int64) *int64 { return &v }

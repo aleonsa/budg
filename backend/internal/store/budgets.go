@@ -120,7 +120,10 @@ func (r *BudgetRepository) Create(ctx context.Context, userID string, in BudgetI
 		), &b); err != nil {
 			return err
 		}
-		return completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "budget", b.ID)
+		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "budget", b.ID); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntityBudget, b.ID, nil, b)
 	})
 	if err != nil {
 		return Budget{}, fmt.Errorf("create budget: %w", err)
@@ -134,7 +137,16 @@ func (r *BudgetRepository) Update(ctx context.Context, userID, id string, patch 
 
 	var b Budget
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+		var existing Budget
+		if err := scanBudget(tx.QueryRow(ctx, `
+			SELECT `+budgetColumns+`
+			FROM public.budgets
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, id), &existing); err != nil {
+			return err
+		}
+		if err := scanBudget(tx.QueryRow(ctx, `
 			UPDATE public.budgets SET
 				category_id = CASE WHEN $3::boolean THEN $4 ELSE category_id END,
 				amount      = COALESCE($5, amount),
@@ -146,10 +158,10 @@ func (r *BudgetRepository) Update(ctx context.Context, userID, id string, patch 
 			userID, id,
 			catPresent, catVal,
 			patch.Amount, patch.Period, patch.StartDate,
-		).Scan(
-			&b.ID, &b.UserID, &b.CategoryID, &b.Amount, &b.Period,
-			&b.StartDate, &b.CreatedAt, &b.UpdatedAt,
-		)
+		), &b); err != nil {
+			return err
+		}
+		return recordChangeLog(ctx, tx, userID, ChangeEntityBudget, b.ID, existing, b)
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -162,23 +174,26 @@ func (r *BudgetRepository) Update(ctx context.Context, userID, id string, patch 
 
 // Delete removes a budget owned by userID.
 func (r *BudgetRepository) Delete(ctx context.Context, userID, id string) error {
-	var rowsAffected int64
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `
+		var deleted Budget
+		if err := scanBudget(tx.QueryRow(ctx, `
 			DELETE FROM public.budgets
 			WHERE user_id = $1 AND id = $2
-		`, userID, id)
-		if err != nil {
+			RETURNING `+budgetColumns,
+			userID, id,
+		), &deleted); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
 			return err
 		}
-		rowsAffected = tag.RowsAffected()
-		return nil
+		return recordChangeLog(ctx, tx, userID, ChangeEntityBudget, deleted.ID, deleted, nil)
 	})
 	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
 		return fmt.Errorf("delete budget: %w", err)
-	}
-	if rowsAffected == 0 {
-		return ErrNotFound
 	}
 	return nil
 }

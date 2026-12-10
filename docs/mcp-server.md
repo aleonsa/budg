@@ -12,7 +12,7 @@ Cliente MCP (Claude)
   -> /mcp (Bearer token estático)
   -> internal/mcpserver (adaptador)
   -> internal/agent (registro de herramientas, Confirmer)
-  -> internal/store -> Postgres (rol budg_api)
+  -> internal/store -> Postgres (rol budg_mcp)
 ```
 
 ## Alcance de usuario
@@ -38,10 +38,11 @@ del agente usan `additionalProperties: false`). Toda consulta lleva el
 
 | Variable | Requerida | Descripción |
 | --- | --- | --- |
-| `DATABASE_URL` | sí | DSN PostgreSQL del rol `budg_api`. En `APP_ENV=production` exige `sslmode=verify-full` (con `sslrootcert=/app/certs/supabase-root-2021-ca.pem` en la imagen) |
+| `DATABASE_URL` | sí | DSN PostgreSQL del rol `budg_mcp` (usuario `budg_mcp.<project-ref>` en Supabase). En `APP_ENV=production` exige `sslmode=verify-full` (con `sslrootcert=/app/certs/supabase-root-2021-ca.pem` en la imagen) |
 | `MCP_AUTH_TOKEN` | sí | Token Bearer, mínimo 32 caracteres, aleatorio |
 | `MCP_USER_ID` | sí | UUID del usuario de Supabase cuyos datos se exponen |
 | `MCP_ENABLE_WRITES` | no | `true` registra las herramientas de escritura. Por defecto `false` |
+| `MCP_TOOLSETS` | no | Lista separada por comas de grupos a exponer: `core`, `cards`, `loans`, `planning`, `admin`. Por defecto habilita **todos los grupos** (compatibilidad con clientes actuales); para Hermes configurar `MCP_TOOLSETS=core` explícitamente. Un grupo desconocido falla al arrancar |
 | `MCP_CONFIRMATION_SECRET` | si hay escrituras | Secreto HMAC (≥16 caracteres) que firma los tokens de confirmación. No se genera uno efímero: falla al arrancar si falta |
 | `MCP_CONFIRMATION_TTL_SECONDS` | no | Vigencia del token de confirmación, 30–1800, por defecto 300 |
 | `MCP_TOOL_TIMEOUT_SECONDS` | no | Tope por llamada, 1–120, por defecto 30 |
@@ -55,12 +56,56 @@ configuración nombran la variable, nunca su valor.
 
 ## Contrato de herramientas
 
-Montos en **centavos enteros**; fechas `YYYY-MM-DD`. Cada resultado es el
-`ToolResult` del agente serializado como JSON en un único bloque de texto:
-`{ status, summary, data, retryable, nextActions }`. `isError` es `true` cuando
-`status` es `error`.
+El adaptador MCP traduce entre una interfaz pensada para modelos pequeños y los
+esquemas internos de `internal/agent` (el agente interno no cambia):
 
-### Lectura (siempre disponibles, `readOnlyHint: true`)
+- **Montos en pesos:** los campos de entrada `*Cents` del agente se exponen sin
+  el sufijo `Cents` (`amount`, `targetAmount`, `totalAmount`, etc.) como texto
+  decimal en pesos (`"250.50"`, `".50"`), y también se aceptan como número JSON
+  (`250.5`) usando el mismo parser entero sin punto flotante. El adaptador
+  rechaza más de 2 decimales o valores negativos/cero según el campo. En los
+  resultados se añade el monto legible (`"$250.50"`) junto a los campos `*Cents`
+  existentes sin romper el JSON previo.
+- **Referencias por nombre:** los campos de cuenta (`accountId`,
+  `transferToAccountId`, `fromAccountId`, `creditCardAccountId`) aceptan UUID,
+  nombre o últimos 4 dígitos (`last4`, ignorando caracteres no dígito como
+  `"*4915"` o `"x4915"`); los de categoría (`categoryId`, y `parentId` en
+  `create_category`/`update_category`) aceptan UUID o nombre. Los demás IDs
+  (`creditCardStatementId`, `loanId`, `paymentId`, `changeId`) se pasan como
+  UUID sin resolución por nombre. La búsqueda ignora acentos, mayúsculas y
+  espacios repetidos. Si varias cuentas coinciden de forma exacta y solo una está
+  activa, se prefiere la activa; si sigue siendo ambigua o no existe, el
+  adaptador devuelve error con las candidatas y `nextActions` concretas.
+- **Fechas y formato de resultado:** fechas `YYYY-MM-DD`. Cada resultado es el
+  `ToolResult` serializado como JSON en un único bloque de texto:
+  `{ status, summary, data, retryable, nextActions }`. `isError` es `true`
+  cuando `status` es `error`, y los errores incluyen siempre `nextActions`.
+- **Descripciones y `update_*`:** el adaptador expone descripciones cortas en
+  español con un ejemplo de argumentos por herramienta. `update_transaction`,
+  `update_account` y `update_category` son actualizaciones parciales (PATCH:
+  omitir o enviar `null` no cambia el campo). En los `update_*` de reemplazo
+  total (`update_budget`, `update_savings_goal`, `update_recurring_transaction`,
+  `update_msi_purchase`), todos los campos (incluidos los nulables) permanecen
+  en `required`: hay que consultar `list_*` primero y pasar `null` solo para
+  dejar el campo vacío.
+
+### Conjuntos de herramientas (`MCP_TOOLSETS`)
+
+`MCP_TOOLSETS` limita qué herramientas aparecen en `tools/list`. Por defecto se
+habilitan todos los grupos (`core,cards,loans,planning,admin`) para mantener
+compatibilidad con clientes MCP existentes; clientes con modelos pequeños como
+Hermes deben fijar `MCP_TOOLSETS=core` explícitamente. Las herramientas fuera de
+los grupos activos no se registran.
+
+| Grupo | Herramientas | Estado actual |
+| --- | --- | --- |
+| `core` | `list_accounts`, `list_categories`, `search_transactions`, `get_financial_summary`, `get_cash_flow_forecast`, `create_transaction`, `update_transaction`, `delete_transaction`, `list_recent_changes`, `undo_change` | Activo |
+| `planning` | Presupuestos, metas de ahorro, recurrentes, MSI y rendimientos (`list_*`, `create_*`, `update_*`, `delete_*`, `reconcile_account_yield`) | Activo |
+| `cards` | `list_credit_card_statements`, `pay_credit_card` | Activo |
+| `loans` | `list_loans`, `get_loan`, `pay_loan_installment`, `add_loan_extra_payment` | Activo |
+| `admin` | `create_account`, `update_account`, `reconcile_account_balance`, `create_category`, `update_category` | Activo |
+
+### Lectura (siempre disponibles dentro de su grupo, `readOnlyHint: true`)
 
 | Herramienta | Qué datos expone |
 | --- | --- |
@@ -74,9 +119,12 @@ Montos en **centavos enteros**; fechas `YYYY-MM-DD`. Cada resultado es el
 | `list_msi_purchases` | Compras a meses sin intereses, cuotas y deuda restante |
 | `get_cash_flow_forecast` | Proyección de liquidez a 30/60/90 días |
 | `list_account_yields` | Cuentas de ahorro con tasa configurada y rendimiento estimado |
+| `list_credit_card_statements` | Estados de cuenta confirmados de una tarjeta de crédito: ciclo, vencimiento, saldo, mínimo, pagado, restante y estado |
+| `list_loans` | Préstamos del usuario: capital inicial, saldo restante, mensualidad, tasa anual y estado |
+| `get_loan` | Detalle de un préstamo con su calendario de pagos y siguiente mensualidad pendiente |
+| `list_recent_changes` | Últimos cambios registrados en la bitácora del agente (`mcp` y `app_agent`), con resumen legible y estado de reversión |
 
-No hay herramientas de préstamos (`/v1/loans`) ni de estados de cuenta PDF: el
-agente actual no las tiene. Agregarlas es trabajo posterior, en `internal/agent`.
+La importación de estados de cuenta PDF sigue fuera del alcance de MCP.
 
 ### Escritura (solo con `MCP_ENABLE_WRITES=true`, `readOnlyHint: false`)
 
@@ -85,7 +133,22 @@ agente actual no las tiene. Agregarlas es trabajo posterior, en `internal/agent`
 `update_savings_goal`, `delete_savings_goal`, `create_recurring_transaction`,
 `update_recurring_transaction`, `delete_recurring_transaction`,
 `create_msi_purchase`, `update_msi_purchase`, `delete_msi_purchase`,
-`reconcile_account_yield`. Las `delete_*` llevan `destructiveHint: true`.
+`reconcile_account_yield`, `pay_credit_card`, `pay_loan_installment`,
+`add_loan_extra_payment`, `create_account`, `update_account`,
+`reconcile_account_balance`, `create_category`, `update_category`,
+`undo_change`. Las `delete_*` llevan `destructiveHint: true`. Cuentas y
+categorías no se borran por herramienta (las cuentas se desactivan con
+`update_account` y `isActive=false`).
+
+Cada escritura ejecutada por el agente o por MCP se registra en
+`public.agent_change_log` dentro de la misma transacción SQL (`source` es `mcp`
+o `app_agent`). `undo_change` revierte cambios de los últimos 30 días siempre
+que el recurso conserve exactamente el estado `after` registrado y el cambio no
+haya sido deshecho antes; la reversión también queda registrada con `undo_of` y
+no puede volver a deshacerse (no existe rehacer automático: si se requiere, se
+vuelve a aplicar el cambio). Al recrear un gasto recurrente eliminado cuyo
+`nextDate` haya vencido mientras estuvo borrado, se realinea a la primera
+ocurrencia `>= hoy` sin generar cargos retroactivos.
 
 Con `MCP_ENABLE_WRITES` en `false` (o ausente) estas herramientas **no se
 registran**: no aparecen en `tools/list` y llamarlas devuelve error de
@@ -101,10 +164,13 @@ Cada herramienta de escritura acepta, además de sus argumentos, un
 2. Tras la aprobación explícita del usuario, se repite la llamada con
    **exactamente los mismos argumentos** más `confirmationToken`.
 
-El token es un HMAC que liga usuario, herramienta y argumentos canonicalizados,
-con expiración. Un token falso, vencido o con argumentos distintos no ejecuta:
-vuelve a proponer. La llave de idempotencia de la escritura se deriva del token,
-así que repetir el paso 2 no duplica el movimiento.
+El token es un HMAC que liga usuario, herramienta y argumentos **ya traducidos
+y resueltos** (UUIDs y centavos enteros) canonicalizados, con expiración. Así,
+la confirmación no depende de cómo se escribió el nombre o el decimal, y repetir
+la llamada con los mismos argumentos de usuario resuelve de forma idéntica. Un
+token falso, vencido o con argumentos distintos no ejecuta: vuelve a proponer.
+La llave de idempotencia de la escritura se deriva del token, así que repetir el
+paso 2 no duplica el movimiento.
 
 ## Datos que expone
 
@@ -121,11 +187,72 @@ Se registra por llamada: nombre de herramienta, si es de escritura, estado y
 duración. **No** se registran argumentos, resultados, tokens ni DSN. Los logs
 van a stdout y su retención la define Coolify/Docker.
 
+## Rol de base de datos (`budg_mcp`)
+
+El servidor MCP se conecta con el rol dedicado `budg_mcp` (`LOGIN NOBYPASSRLS`,
+`statement_timeout = 15s`, `idle_in_transaction_session_timeout = 15s`,
+`search_path = public, pg_catalog`). Comparte las políticas `FORCE RLS` de
+`budg_api` (acotadas por `current_setting('app.user_id', true)`), pero tiene
+credencial separada, atribución propia en `current_user` y privilegios mínimos
+otorgados en las migraciones `00024_budg_mcp_role.sql` y
+`00025_budg_mcp_finance_tools_grants.sql`:
+
+| Objeto | Privilegios de `budg_mcp` | Motivo |
+| --- | --- | --- |
+| `public.accounts` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Lectura, alta (`create_account`), edición (`update_account`), conciliación (`reconcile_account_balance`, saldos/rendimientos) y reversión en `undo_change` de cuentas sin movimientos |
+| `public.categories` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Lectura, alta (`create_category`), edición (`update_category`) y reversión en `undo_change` de categorías sin referencias |
+| `public.transactions`, `public.budgets`, `public.savings_goals`, `public.msi_purchases`, `public.recurring_transactions` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Herramientas CRUD del agente, `pay_credit_card` y `undo_change` |
+| `public.account_balance_entries`, `public.account_yield_reconciliations` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | Libro de saldos, conciliación de saldos/rendimientos y `SELECT ... FOR UPDATE` |
+| `public.savings_goal_allocations` | `SELECT`, `INSERT`, `DELETE` | Validación en mutaciones de transacciones y reparto/reversión de rendimientos |
+| `public.create_idempotency_receipts`, `public.agent_change_log` | `SELECT`, `INSERT`, `UPDATE` | Idempotencia de altas y bitácora/reversión atómica (sin `DELETE`) |
+| `public.loans` | `SELECT`, `UPDATE` | `list_loans`, `get_loan` (`FOR UPDATE`), actualización de estado al pagar o revertir mensualidades/aportaciones; sin `INSERT` ni `DELETE` |
+| `public.loan_payments` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` | `pay_loan_installment`, `add_loan_extra_payment`, regeneración del calendario pendiente y `undo_change` |
+| `public.credit_card_statements` | `SELECT`, `UPDATE (updated_at)` | `list_credit_card_statements` y lock `FOR KEY SHARE` en `validateTransactionStatement` para `pay_credit_card` / `update_transaction` / `undo_change`; sin permiso para modificar saldos, fechas ni insertar/borrar |
+| `public.rules` | `SELECT` | Guardia de solo lectura al deshacer `create_category` para evitar borrado en cascada de reglas del usuario; sin escritura |
+| `public.valid_annual_yield_tiers(jsonb)` | `EXECUTE` | Evaluada por restricciones `CHECK` en `accounts` y `account_yield_reconciliations` |
+
+Sin acceso (`permission denied`): `public.goose_db_version`. Sin escritura en
+`public.rules`, sin `INSERT`/`DELETE` en `public.loans`, sin `DELETE` en
+`public.agent_change_log`, y sin `INSERT`/`DELETE` ni edición de saldos/fechas
+en `public.credit_card_statements`.
+
+### Pasos de producción
+
+1. Aplicar la migración con `goose up` (o mediante el workflow `Migrate
+   production` al integrar la PR). Si `budg_mcp` aún no existe, la migración
+   `00024` lo crea como `NOLOGIN NOBYPASSRLS` y le otorga los privilegios de
+   tablas y funciones, pero **no** otorga `CONNECT` ni `USAGE ON SCHEMA public`.
+2. Ejecutar `backend/scripts/bootstrap-runtime-role.sql` **después** de
+   `goose up` (o volver a correrlo si ya se ejecutó antes) contra la base de
+   producción (usuario `postgres` por conexión directa/sesión), pasando tanto la
+   contraseña vigente de `budg_api` como la nueva contraseña segura de
+   `budg_mcp`. Este paso promueve `budg_mcp` a `LOGIN NOBYPASSRLS`, fija su
+   contraseña, timeouts y `search_path`, y otorga `CONNECT` y
+   `USAGE ON SCHEMA public`:
+
+   ```bash
+   psql "$MIGRATIONS_DATABASE_URL" \
+     -v budg_api_password="$BUDG_API_PASSWORD" \
+     -v budg_mcp_password="$BUDG_MCP_PASSWORD" \
+     -f backend/scripts/bootstrap-runtime-role.sql
+   ```
+
+3. En Coolify, actualizar `DATABASE_URL` del servicio `budg-mcp` para usar el
+   usuario `budg_mcp.<project-ref>` con la contraseña configurada y
+   `sslmode=verify-full`, y reiniciar el servicio. Si después se rota la
+   contraseña, reiniciar el pooler si mantiene credenciales en caché.
+
 ## Riesgos conocidos
 
-- El proceso usa el DSN de `budg_api` (BYPASSRLS, DML completo). Un compromiso
-  del servidor casero expone la base de datos. Mitigación pendiente: rol
-  dedicado `budg_mcp` con privilegios mínimos (requiere migración y aprobación).
+- Tanto `budg_api` como `budg_mcp` son `NOBYPASSRLS` y todas las tablas aplican
+  `FORCE ROW LEVEL SECURITY` acotada por `app.user_id`. Un compromiso del
+  servidor casero (donde vive el DSN de `budg_mcp`) permitiría operar sobre las
+  tablas otorgadas a `budg_mcp` fijando `app.user_id`, pero sin acceso a
+  `goose_db_version` ni a las credenciales de `budg_api`, sin escritura en
+  `rules`, sin `INSERT`/`DELETE` en `loans`, sin `DELETE` en `agent_change_log`,
+  y sin poder insertar, borrar ni alterar montos/fechas en
+  `credit_card_statements`. El acceso se revoca rotando la contraseña o
+  aplicando `ALTER ROLE budg_mcp NOLOGIN` sin afectar la API.
 - Token estático sin rotación automática ni limitación de intentos. Aceptable
   solo detrás de Tailscale.
 - Sin cache: cada llamada consulta Postgres en Supabase desde el servidor casero

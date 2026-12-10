@@ -239,8 +239,8 @@ func (r *AccountYieldRepository) Reconcile(ctx context.Context, userID, accountI
 	if err != nil || in.YieldCents < 0 || accountID == "" {
 		return YieldReconciliationResult{}, ErrInvalidTransactionShape
 	}
-	// Allow one day of clock skew so users west of UTC can use their local today.
-	if date.After(time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, 1)) {
+	// Users reconcile in Mexico City dates; a date after local today is a typo.
+	if today, _ := currentLocalDate(nil); date.After(today) {
 		return YieldReconciliationResult{}, ErrInvalidTransactionShape
 	}
 	if in.CategoryID != nil && strings.TrimSpace(*in.CategoryID) == "" {
@@ -317,7 +317,7 @@ func (r *AccountYieldRepository) Reconcile(ctx context.Context, userID, accountI
 		case reconciledOn != nil:
 			periodStart = *reconciledOn
 		case trackingStartedAt != nil:
-			periodStart = trackingStartedAt.UTC().Format(time.DateOnly)
+			periodStart = trackingStartedAt.In(userLocation).Format(time.DateOnly)
 		}
 		start, err := time.Parse(time.DateOnly, periodStart)
 		if err != nil {
@@ -406,6 +406,9 @@ func (r *AccountYieldRepository) Reconcile(ctx context.Context, userID, accountI
 		if err := completeIdempotentCreate(ctx, tx, userID, in.IdempotencyKey, "yield_reconciliation", rec.ID); err != nil {
 			return err
 		}
+		if err := recordChangeLog(ctx, tx, userID, ChangeEntityYieldReconciliation, rec.ID, nil, rec); err != nil {
+			return err
+		}
 		result.Reconciliation = rec
 		return scanAccount(tx.QueryRow(ctx, `SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2`, userID, accountID), &result.Account)
 	})
@@ -420,117 +423,127 @@ func (r *AccountYieldRepository) Reconcile(ctx context.Context, userID, accountI
 func (r *AccountYieldRepository) Undo(ctx context.Context, userID, accountID, id string) (Account, error) {
 	var account Account
 	err := RunScoped(ctx, r.pool, userID, func(ctx context.Context, tx pgx.Tx) error {
-		accounts, err := lockTransactionAccounts(ctx, tx, userID, []string{accountID})
-		if err != nil {
-			return err
-		}
-		rec, err := loadYieldReconciliation(ctx, tx, userID, id, true)
-		if err != nil {
-			return err
-		}
-		if rec.AccountID != accountID {
-			return ErrNotFound
-		}
-		var latestID string
-		if err := tx.QueryRow(ctx, `
-			SELECT id FROM public.account_yield_reconciliations
-			WHERE user_id = $1 AND account_id = $2
-			ORDER BY occurred_on DESC, created_at DESC, id DESC
-			LIMIT 1
-		`, userID, accountID).Scan(&latestID); err != nil {
-			return err
-		}
-		if latestID != id {
-			return ErrYieldReconciliationNotLatest
-		}
-
-		goalIDs := make([]string, 0, len(rec.Allocations))
-		var removedAllocations int64
-		for _, allocation := range rec.Allocations {
-			goalIDs = append(goalIDs, allocation.GoalID)
-			removedAllocations += allocation.Amount
-		}
-		if _, err := lockSavingsGoals(ctx, tx, userID, goalIDs); err != nil {
-			return err
-		}
-		// Each goal must still hold its share in this account, and removing the
-		// yield must not leave the account with more allocated than its balance.
-		for _, allocation := range rec.Allocations {
-			var held int64
-			if err := tx.QueryRow(ctx, `
-				SELECT COALESCE(SUM(amount_cents), 0) FROM public.savings_goal_allocations
-				WHERE user_id = $1 AND goal_id = $2 AND account_id = $3
-			`, userID, allocation.GoalID, accountID).Scan(&held); err != nil {
-				return err
-			}
-			if held < allocation.Amount {
-				return ErrInsufficientGoalAllocation
-			}
-		}
-		var totalAllocated int64
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(SUM(amount_cents), 0) FROM public.savings_goal_allocations
-			WHERE user_id = $1 AND account_id = $2
-		`, userID, accountID).Scan(&totalAllocated); err != nil {
-			return err
-		}
-		locked := accounts[accountID]
-		if locked.balanceCents == nil {
-			return ErrInvalidAccountShape
-		}
-		balanceAfterUndo := *locked.balanceCents - rec.YieldCents - rec.AdjustmentCents
-		if totalAllocated-removedAllocations > balanceAfterUndo && balanceAfterUndo < *locked.balanceCents {
-			return ErrInsufficientUnallocatedSavings
-		}
-		for _, allocation := range rec.Allocations {
-			if _, err := applySavingsGoalDelta(ctx, tx, userID, allocation.GoalID, -allocation.Amount, nil); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM public.savings_goal_allocations
-			WHERE user_id = $1 AND operation_id = $2 AND kind = 'yield'
-		`, userID, rec.operationID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			DELETE FROM public.account_yield_reconciliations WHERE user_id = $1 AND id = $2
-		`, userID, id); err != nil {
-			return err
-		}
-
-		if rec.TransactionID != nil {
-			entries, err := loadTransactionBalanceEntries(ctx, tx, userID, *rec.TransactionID)
-			if err != nil {
-				return err
-			}
-			if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `DELETE FROM public.transactions WHERE user_id = $1 AND id = $2`, userID, *rec.TransactionID); err != nil {
-				return err
-			}
-		}
-		if rec.AdjustmentCents != 0 {
-			if err := applyReconciliationAdjustment(ctx, tx, userID, accounts[accountID], -rec.AdjustmentCents); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE public.accounts SET
-				yield_reconciled_on = (
-					SELECT MAX(occurred_on) FROM public.account_yield_reconciliations
-					WHERE user_id = $1 AND account_id = $2
-				),
-				updated_at = now()
-			WHERE user_id = $1 AND id = $2
-		`, userID, accountID); err != nil {
-			return err
-		}
-		return scanAccount(tx.QueryRow(ctx, `SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2`, userID, accountID), &account)
+		var err error
+		account, err = undoYieldReconciliationTx(ctx, tx, userID, accountID, id)
+		return err
 	})
 	if err != nil {
 		return Account{}, fmt.Errorf("undo yield reconciliation: %w", err)
+	}
+	return account, nil
+}
+
+func undoYieldReconciliationTx(ctx context.Context, tx pgx.Tx, userID, accountID, id string) (Account, error) {
+	accounts, err := lockTransactionAccounts(ctx, tx, userID, []string{accountID})
+	if err != nil {
+		return Account{}, err
+	}
+	rec, err := loadYieldReconciliation(ctx, tx, userID, id, true)
+	if err != nil {
+		return Account{}, err
+	}
+	if rec.AccountID != accountID {
+		return Account{}, ErrNotFound
+	}
+	var latestID string
+	if err := tx.QueryRow(ctx, `
+		SELECT id FROM public.account_yield_reconciliations
+		WHERE user_id = $1 AND account_id = $2
+		ORDER BY occurred_on DESC, created_at DESC, id DESC
+		LIMIT 1
+	`, userID, accountID).Scan(&latestID); err != nil {
+		return Account{}, err
+	}
+	if latestID != id {
+		return Account{}, ErrYieldReconciliationNotLatest
+	}
+
+	goalIDs := make([]string, 0, len(rec.Allocations))
+	var removedAllocations int64
+	for _, allocation := range rec.Allocations {
+		goalIDs = append(goalIDs, allocation.GoalID)
+		removedAllocations += allocation.Amount
+	}
+	if _, err := lockSavingsGoals(ctx, tx, userID, goalIDs); err != nil {
+		return Account{}, err
+	}
+	// Each goal must still hold its share in this account, and removing the
+	// yield must not leave the account with more allocated than its balance.
+	for _, allocation := range rec.Allocations {
+		var held int64
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(SUM(amount_cents), 0) FROM public.savings_goal_allocations
+			WHERE user_id = $1 AND goal_id = $2 AND account_id = $3
+		`, userID, allocation.GoalID, accountID).Scan(&held); err != nil {
+			return Account{}, err
+		}
+		if held < allocation.Amount {
+			return Account{}, ErrInsufficientGoalAllocation
+		}
+	}
+	var totalAllocated int64
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(SUM(amount_cents), 0) FROM public.savings_goal_allocations
+		WHERE user_id = $1 AND account_id = $2
+	`, userID, accountID).Scan(&totalAllocated); err != nil {
+		return Account{}, err
+	}
+	locked := accounts[accountID]
+	if locked.balanceCents == nil {
+		return Account{}, ErrInvalidAccountShape
+	}
+	balanceAfterUndo := *locked.balanceCents - rec.YieldCents - rec.AdjustmentCents
+	if totalAllocated-removedAllocations > balanceAfterUndo && balanceAfterUndo < *locked.balanceCents {
+		return Account{}, ErrInsufficientUnallocatedSavings
+	}
+	for _, allocation := range rec.Allocations {
+		if _, err := applySavingsGoalDelta(ctx, tx, userID, allocation.GoalID, -allocation.Amount, nil); err != nil {
+			return Account{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM public.savings_goal_allocations
+		WHERE user_id = $1 AND operation_id = $2 AND kind = 'yield'
+	`, userID, rec.operationID); err != nil {
+		return Account{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM public.account_yield_reconciliations WHERE user_id = $1 AND id = $2
+	`, userID, id); err != nil {
+		return Account{}, err
+	}
+
+	if rec.TransactionID != nil {
+		entries, err := loadTransactionBalanceEntries(ctx, tx, userID, *rec.TransactionID)
+		if err != nil {
+			return Account{}, err
+		}
+		if err := reverseTransactionBalanceEntries(ctx, tx, userID, entries, accounts); err != nil {
+			return Account{}, err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM public.transactions WHERE user_id = $1 AND id = $2`, userID, *rec.TransactionID); err != nil {
+			return Account{}, err
+		}
+	}
+	if rec.AdjustmentCents != 0 {
+		if err := applyReconciliationAdjustment(ctx, tx, userID, accounts[accountID], -rec.AdjustmentCents); err != nil {
+			return Account{}, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE public.accounts SET
+			yield_reconciled_on = (
+				SELECT MAX(occurred_on) FROM public.account_yield_reconciliations
+				WHERE user_id = $1 AND account_id = $2
+			),
+			updated_at = now()
+		WHERE user_id = $1 AND id = $2
+	`, userID, accountID); err != nil {
+		return Account{}, err
+	}
+	var account Account
+	if err := scanAccount(tx.QueryRow(ctx, `SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2`, userID, accountID), &account); err != nil {
+		return Account{}, err
 	}
 	return account, nil
 }

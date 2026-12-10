@@ -33,6 +33,14 @@ type WriteStore interface {
 	UpdateMSIPurchase(ctx context.Context, userID, id string, in store.MSIPurchaseInput) (store.MSIPurchase, error)
 	DeleteMSIPurchase(ctx context.Context, userID, id string) error
 	ReconcileYield(ctx context.Context, userID, accountID string, in store.YieldReconciliationInput) (store.YieldReconciliationResult, error)
+	PayLoanInstallment(ctx context.Context, userID, loanID, paymentID string, in store.PayLoanPaymentInput) (store.LoanPayment, error)
+	AddLoanExtraPayment(ctx context.Context, userID, loanID string, in store.ExtraLoanPaymentInput) (store.LoanPayment, []store.LoanPayment, error)
+	CreateAccount(ctx context.Context, userID string, in store.AccountInput) (store.Account, error)
+	UpdateAccount(ctx context.Context, userID, id string, patch store.AccountPatch) (store.Account, error)
+	ReconcileAccountBalance(ctx context.Context, userID, id string, currentAmount int64) (store.Account, error)
+	CreateCategory(ctx context.Context, userID string, in store.CategoryInput) (store.Category, error)
+	UpdateCategory(ctx context.Context, userID, id string, patch store.CategoryPatch) (store.Category, error)
+	UndoChange(ctx context.Context, userID, id string, maxAge time.Duration) (store.UndoChangeResult, error)
 }
 
 // Store is everything the full (read + mutation) tool set needs.
@@ -79,6 +87,15 @@ func RegisterMutationTools(registry *ToolRegistry, data Store, confirmer *Confir
 		newUpdateMSIPurchaseTool(data, confirmer, userID),
 		newDeleteMSIPurchaseTool(data, confirmer, userID),
 		newReconcileAccountYieldTool(data, confirmer, userID, currentDate),
+		newPayCreditCardTool(data, confirmer, userID, currentDate),
+		newPayLoanInstallmentTool(data, confirmer, userID, currentDate),
+		newAddLoanExtraPaymentTool(data, confirmer, userID, currentDate),
+		newCreateAccountTool(data, confirmer, userID),
+		newUpdateAccountTool(data, confirmer, userID),
+		newReconcileAccountBalanceTool(data, confirmer, userID),
+		newCreateCategoryTool(data, confirmer, userID),
+		newUpdateCategoryTool(data, confirmer, userID),
+		newUndoChangeTool(data, confirmer, userID),
 	}
 	for _, tool := range tools {
 		if err := registry.Register(tool); err != nil {
@@ -132,6 +149,26 @@ func mutationStoreError(err error) ToolResult {
 		return errorResult("Ese movimiento pertenece a una conciliación de rendimientos; deshaz la conciliación.", false)
 	case errors.Is(err, store.ErrMSILegacyBalanceChange):
 		return errorResult("La compra MSI usa datos heredados que requieren conciliación manual.", false)
+	case errors.Is(err, store.ErrChangeAlreadyUndone):
+		return errorResult("Ese cambio ya fue deshecho y no se puede deshacer dos veces.", false)
+	case errors.Is(err, store.ErrChangeExpired):
+		return errorResult("Ese cambio supera el límite de 30 días para deshacer.", false)
+	case errors.Is(err, store.ErrChangeStateChanged):
+		return errorResult("El recurso cambió después de esta operación y no se puede deshacer automáticamente.", false)
+	case errors.Is(err, store.ErrChangeNotReversible):
+		return errorResult("Este cambio no se puede deshacer con seguridad.", false)
+	case errors.Is(err, store.ErrYieldReconciliationNotLatest):
+		return errorResult("Solo se puede deshacer la conciliación de rendimientos más reciente de la cuenta.", false)
+	case errors.Is(err, store.ErrInsufficientGoalAllocation), errors.Is(err, store.ErrInsufficientUnallocatedSavings):
+		return errorResult("No se puede deshacer la conciliación porque los fondos asignados a metas ya cambiaron.", false)
+	case errors.Is(err, store.ErrLoanInvalid):
+		return errorResult("La operación de préstamo no es válida; verifica el orden de pagos, fechas y montos.", false)
+	case errors.Is(err, store.ErrDirectBalancePatchForbidden):
+		return errorResult("El saldo de una cuenta con seguimiento solo se puede ajustar con reconcile_account_balance.", false)
+	case errors.Is(err, store.ErrSavingsAccountCurrencyManaged):
+		return errorResult("No se puede cambiar la moneda de una cuenta que ya tiene metas de ahorro asignadas.", false)
+	case errors.Is(err, store.ErrInvalidCreditCardStatement):
+		return errorResult("El estado de cuenta de tarjeta no es válido para esta operación.", false)
 	default:
 		return storeError()
 	}
@@ -309,7 +346,8 @@ func newCreateTransactionTool(data Store, confirmer *Confirmer, userID string) T
 			if token := ConfirmationTokenFromContext(ctx); token != "" {
 				if verifyErr := confirmer.Verify(token, userID, toolName, raw); verifyErr == nil {
 					idempotencyKey := stableIdempotencyKey(token)
-					created, err := data.CreateTransaction(ctx, userID, store.TransactionInput{
+					auditCtx := store.WithChangeAudit(ctx, toolName, idempotencyKey)
+					created, err := data.CreateTransaction(auditCtx, userID, store.TransactionInput{
 						AccountID:         args.AccountID,
 						Type:              args.Type,
 						Amount:            args.AmountCents,
@@ -469,7 +507,8 @@ func newUpdateTransactionTool(data Store, confirmer *Confirmer, userID string) T
 					if args.Merchant != nil {
 						patch.Merchant = store.Field[string]{Set: true, Value: args.Merchant}
 					}
-					updated, err := data.UpdateTransaction(ctx, userID, args.TransactionID, patch)
+					auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+					updated, err := data.UpdateTransaction(auditCtx, userID, args.TransactionID, patch)
 					if err != nil {
 						if ctxErr := ctx.Err(); ctxErr != nil {
 							return ToolResult{}, ctxErr
@@ -549,7 +588,8 @@ func newDeleteTransactionTool(data Store, confirmer *Confirmer, userID string) T
 
 			if token := ConfirmationTokenFromContext(ctx); token != "" {
 				if verifyErr := confirmer.Verify(token, userID, toolName, raw); verifyErr == nil {
-					err := data.DeleteTransaction(ctx, userID, args.TransactionID)
+					auditCtx := store.WithChangeAudit(ctx, toolName, stableIdempotencyKey(token))
+					err := data.DeleteTransaction(auditCtx, userID, args.TransactionID)
 					if err != nil && !errors.Is(err, store.ErrNotFound) {
 						if ctxErr := ctx.Err(); ctxErr != nil {
 							return ToolResult{}, ctxErr
