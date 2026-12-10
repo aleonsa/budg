@@ -237,6 +237,23 @@ func TestAll16MutationToolsPropagateChangeAudit(t *testing.T) {
 		s.savingsGoals = []store.SavingsGoal{{ID: "goal-1", Name: "Viaje", TargetAmount: 100000}}
 		s.recurring = []store.RecurringTransaction{{ID: "rec-1", AccountID: "acc-bbva", Description: "Renta", Amount: 1000000, Frequency: "monthly", StartDate: "2026-08-01", NextDate: "2026-09-01", IsActive: true}}
 		s.msiPurchases = []store.MSIPurchase{{ID: "msi-1", AccountID: "acc-banamex", Description: "Monitor", TotalAmount: 120000, InstallmentCount: 6, StartDate: "2026-08-01", Status: "active"}}
+		s.creditCardStatements = map[string][]store.CreditCardStatement{
+			"acc-banamex": {{
+				ID: "stmt-1", AccountID: "acc-banamex", CycleStartDate: "2026-07-01", CycleEndDate: "2026-07-31",
+				PaymentDueDate: "2026-08-20", StatementBalanceCents: 150000, PaidAmountCents: 0, Status: "pending",
+			}},
+		}
+		s.loans = []store.Loan{{
+			ID: "loan-1", AccountID: "acc-bbva", Description: "Auto", PrincipalCents: 10000000,
+			RemainingCents: 8000000, AnnualRateBps: 1200, TermMonths: 24, MonthlyPaymentCents: 470000,
+			StartDate: "2026-01-15", DayOfMonth: 15, Status: "active",
+		}}
+		s.loanPayments = map[string][]store.LoanPayment{
+			"loan-1": {{
+				ID: "lp-1", LoanID: "loan-1", Sequence: 1, DueDate: "2026-08-15",
+				PrincipalCents: 390000, InterestCents: 80000, TotalCents: 470000, Status: "pending",
+			}},
+		}
 		return s
 	}
 
@@ -260,6 +277,14 @@ func TestAll16MutationToolsPropagateChangeAudit(t *testing.T) {
 		{"update_msi_purchase", `{"msiPurchaseId":"msi-1","accountId":"acc-banamex","categoryId":null,"description":"Monitor 2","merchant":null,"totalAmountCents":120000,"installmentCount":6,"startDate":"2026-08-01"}`},
 		{"delete_msi_purchase", `{"msiPurchaseId":"msi-1"}`},
 		{"reconcile_account_yield", `{"accountId":"acc-bbva","expectedBudgBalanceCents":250000,"currentBalanceCents":255000,"yieldAmountCents":null,"categoryId":"cat-yield","date":"2026-08-14"}`},
+		{"pay_credit_card", `{"fromAccountId":"acc-bbva","creditCardAccountId":"acc-banamex","creditCardStatementId":null,"amountCents":null,"date":"2026-08-14","description":null}`},
+		{"pay_loan_installment", `{"loanId":"loan-1","paymentId":null,"date":"2026-08-14","paidTotalCents":null,"paidPrincipalCents":null,"paidInterestCents":null,"categoryId":"cat-food"}`},
+		{"add_loan_extra_payment", `{"loanId":"loan-1","amountCents":500000,"date":"2026-08-14","categoryId":"cat-food"}`},
+		{"create_account", `{"name":"Nu Débito","type":"debit","institution":"Nu","last4":"1234","currency":"MXN","balanceCents":100000,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":900}`},
+		{"update_account", `{"accountId":"acc-bbva","name":"BBVA Nómina","institution":null,"last4":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`},
+		{"reconcile_account_balance", `{"accountId":"acc-bbva","currentAmountCents":260000}`},
+		{"create_category", `{"name":"Mascotas","kind":"expense","color":"orange","icon":"PawPrint","parentId":null,"order":5}`},
+		{"update_category", `{"categoryId":"cat-food","name":"Restaurantes","color":null,"icon":null,"parentId":null,"order":null}`},
 	}
 
 	confirmer, err := NewConfirmer([]byte("0123456789abcdef0123456789abcdef"), 5*time.Minute)

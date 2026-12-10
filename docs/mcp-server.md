@@ -74,10 +74,12 @@ Montos en **centavos enteros**; fechas `YYYY-MM-DD`. Cada resultado es el
 | `list_msi_purchases` | Compras a meses sin intereses, cuotas y deuda restante |
 | `get_cash_flow_forecast` | Proyección de liquidez a 30/60/90 días |
 | `list_account_yields` | Cuentas de ahorro con tasa configurada y rendimiento estimado |
+| `list_credit_card_statements` | Estados de cuenta confirmados de una tarjeta de crédito: ciclo, vencimiento, saldo, mínimo, pagado, restante y estado |
+| `list_loans` | Préstamos del usuario: capital inicial, saldo restante, mensualidad, tasa anual y estado |
+| `get_loan` | Detalle de un préstamo con su calendario de pagos y siguiente mensualidad pendiente |
 | `list_recent_changes` | Últimos cambios registrados en la bitácora del agente (`mcp` y `app_agent`), con resumen legible y estado de reversión |
 
-No hay herramientas de préstamos (`/v1/loans`) ni de estados de cuenta PDF: el
-agente actual no las tiene. Agregarlas es trabajo posterior, en `internal/agent`.
+La importación de estados de cuenta PDF sigue fuera del alcance de MCP.
 
 ### Escritura (solo con `MCP_ENABLE_WRITES=true`, `readOnlyHint: false`)
 
@@ -86,8 +88,12 @@ agente actual no las tiene. Agregarlas es trabajo posterior, en `internal/agent`
 `update_savings_goal`, `delete_savings_goal`, `create_recurring_transaction`,
 `update_recurring_transaction`, `delete_recurring_transaction`,
 `create_msi_purchase`, `update_msi_purchase`, `delete_msi_purchase`,
-`reconcile_account_yield`, `undo_change`. Las `delete_*` llevan
-`destructiveHint: true`.
+`reconcile_account_yield`, `pay_credit_card`, `pay_loan_installment`,
+`add_loan_extra_payment`, `create_account`, `update_account`,
+`reconcile_account_balance`, `create_category`, `update_category`,
+`undo_change`. Las `delete_*` llevan `destructiveHint: true`. Cuentas y
+categorías no se borran por herramienta (las cuentas se desactivan con
+`update_account` y `isActive=false`).
 
 Cada escritura ejecutada por el agente o por MCP se registra en
 `public.agent_change_log` dentro de la misma transacción SQL (`source` es `mcp`

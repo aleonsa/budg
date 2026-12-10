@@ -25,6 +25,9 @@ const (
 	ChangeEntityRecurringTransaction = "recurring_transaction"
 	ChangeEntityMSIPurchase          = "msi_purchase"
 	ChangeEntityYieldReconciliation  = "yield_reconciliation"
+	ChangeEntityLoanPayment          = "loan_payment"
+	ChangeEntityAccount              = "account"
+	ChangeEntityCategory             = "category"
 
 	// DefaultChangeUndoWindow is the maximum age of a logged change that can be
 	// reversed via Undo.
@@ -284,6 +287,90 @@ func recordChangeLog(
 	return nil
 }
 
+// lookupAuditIdempotency checks whether an audited operation with key was
+// already recorded in agent_change_log for userID. Callers that do not have a
+// dedicated create_idempotency_receipts resource type (accounts, categories,
+// balance reconciliations, loan installment payments) use this to make
+// confirmed agent retries idempotent without schema changes.
+func lookupAuditIdempotency(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, key, expectedEntityType string,
+) (entityID string, undone bool, found bool, err error) {
+	if strings.TrimSpace(key) == "" {
+		return "", false, false, nil
+	}
+	var entityType string
+	var undoneAt *time.Time
+	err = tx.QueryRow(ctx, `
+		SELECT entity_type, entity_id::text, undone_at
+		FROM public.agent_change_log
+		WHERE user_id = $1 AND idempotency_key = $2
+	`, userID, key).Scan(&entityType, &entityID, &undoneAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	if entityType != expectedEntityType {
+		return "", false, false, ErrIdempotencyConflict
+	}
+	return entityID, undoneAt != nil, true, nil
+}
+
+// recordChangeLogStrict inserts an audit row and fails with
+// ErrIdempotencyConflict if a concurrent transaction already claimed the same
+// idempotency_key, rolling back the duplicate write.
+func recordChangeLogStrict(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, entityType, entityID string,
+	before, after any,
+) error {
+	meta, ok := ChangeAuditFromContext(ctx)
+	if !ok {
+		return nil
+	}
+	beforeJSON, err := marshalNullableSnapshot(before)
+	if err != nil {
+		return err
+	}
+	afterJSON, err := marshalNullableSnapshot(after)
+	if err != nil {
+		return err
+	}
+	key := nullableKey(meta.IdempotencyKey)
+	if key == nil {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO public.agent_change_log (
+				user_id, source, tool, entity_type, entity_id, before, after, idempotency_key
+			)
+			VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, NULL)
+		`, userID, meta.Source, meta.Tool, entityType, entityID, beforeJSON, afterJSON)
+		if err != nil {
+			return fmt.Errorf("record agent change log: %w", err)
+		}
+		return nil
+	}
+	var insertedID string
+	err = tx.QueryRow(ctx, `
+		INSERT INTO public.agent_change_log (
+			user_id, source, tool, entity_type, entity_id, before, after, idempotency_key
+		)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8)
+		ON CONFLICT (user_id, idempotency_key) WHERE idempotency_key IS NOT NULL DO NOTHING
+		RETURNING id
+	`, userID, meta.Source, meta.Tool, entityType, entityID, beforeJSON, afterJSON, key).Scan(&insertedID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrIdempotencyConflict
+	}
+	if err != nil {
+		return fmt.Errorf("record agent change log: %w", err)
+	}
+	return nil
+}
+
 // ChangeLogRepository reads and reverses entries in public.agent_change_log.
 type ChangeLogRepository struct {
 	pool *pgxpool.Pool
@@ -470,6 +557,12 @@ func (r *ChangeLogRepository) Undo(ctx context.Context, userID, id string, maxAg
 			undoBefore, undoAfter, err = undoMSIPurchaseChange(ctx, tx, userID, original, asOf)
 		case ChangeEntityYieldReconciliation:
 			undoBefore, undoAfter, err = undoYieldReconciliationChange(ctx, tx, userID, original)
+		case ChangeEntityLoanPayment:
+			undoBefore, undoAfter, err = undoLoanPaymentChange(ctx, tx, userID, original)
+		case ChangeEntityAccount:
+			undoBefore, undoAfter, err = undoAccountChange(ctx, tx, userID, original)
+		case ChangeEntityCategory:
+			undoBefore, undoAfter, err = undoCategoryChange(ctx, tx, userID, original)
 		default:
 			return ErrChangeNotReversible
 		}
@@ -1413,4 +1506,314 @@ func undoYieldReconciliationChange(ctx context.Context, tx pgx.Tx, userID string
 		return nil, nil, err
 	}
 	return current, nil, nil
+}
+
+// --- Loan payment undo ---
+
+func undoLoanPaymentChange(ctx context.Context, tx pgx.Tx, userID string, entry AgentChangeLog) (any, any, error) {
+	if entry.UndoOf != nil || len(entry.After) == 0 {
+		return nil, nil, fmt.Errorf("%w: loan payment undo cannot be redone automatically", ErrChangeNotReversible)
+	}
+	var current LoanPayment
+	if err := scanLoanPayment(tx.QueryRow(ctx, `
+		SELECT `+loanPaymentColumns+`
+		FROM public.loan_payments
+		WHERE user_id = $1 AND id = $2
+		FOR UPDATE
+	`, userID, entry.EntityID), &current); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrChangeStateChanged
+		}
+		return nil, nil, err
+	}
+	matches, err := snapshotMatchesJSON(current, entry.After)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !matches {
+		return nil, nil, ErrChangeStateChanged
+	}
+	if err := undoLoanPaymentTx(ctx, tx, userID, current.LoanID, current.ID); err != nil {
+		if errors.Is(err, ErrLoanInvalid) {
+			return nil, nil, fmt.Errorf("%w: only the latest loan payment can be undone", ErrChangeNotReversible)
+		}
+		return nil, nil, err
+	}
+	return current, nil, nil
+}
+
+// --- Account undo ---
+
+func accountHasLinkedRecords(ctx context.Context, tx pgx.Tx, userID, accountID string) (bool, error) {
+	var linked bool
+	err := tx.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM public.transactions WHERE user_id = $1 AND (account_id = $2 OR transfer_to_account_id = $2))
+			OR EXISTS (SELECT 1 FROM public.credit_card_statements WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.savings_goals WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.savings_goal_allocations WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.msi_purchases WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.recurring_transactions WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.loans WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.account_yield_reconciliations WHERE user_id = $1 AND account_id = $2)
+			OR EXISTS (SELECT 1 FROM public.account_balance_entries WHERE user_id = $1 AND account_id = $2 AND kind <> 'opening')
+	`, userID, accountID).Scan(&linked)
+	return linked, err
+}
+
+func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry AgentChangeLog) (any, any, error) {
+	switch {
+	case isCreateChange(entry):
+		var current Account
+		if err := scanAccount(tx.QueryRow(ctx, `
+			SELECT `+accountColumns+`
+			FROM public.accounts
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, entry.EntityID), &current); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil, ErrChangeStateChanged
+			}
+			return nil, nil, err
+		}
+		matches, err := snapshotMatchesJSON(current, entry.After)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !matches {
+			return nil, nil, ErrChangeStateChanged
+		}
+		linked, err := accountHasLinkedRecords(ctx, tx, userID, entry.EntityID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if linked {
+			return nil, nil, fmt.Errorf("%w: account has movements or linked records", ErrChangeNotReversible)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM public.accounts WHERE user_id = $1 AND id = $2`, userID, entry.EntityID); err != nil {
+			return nil, nil, err
+		}
+		return current, nil, nil
+
+	case isUpdateChange(entry):
+		var current Account
+		if err := scanAccount(tx.QueryRow(ctx, `
+			SELECT `+accountColumns+`
+			FROM public.accounts
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, entry.EntityID), &current); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil, ErrChangeStateChanged
+			}
+			return nil, nil, err
+		}
+		matches, err := snapshotMatchesJSON(current, entry.After)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !matches {
+			return nil, nil, ErrChangeStateChanged
+		}
+		var target Account
+		if err := json.Unmarshal(entry.Before, &target); err != nil {
+			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
+		}
+
+		if entry.Tool == "reconcile_account_balance" {
+			if !current.BalanceTrackingEnabled {
+				return nil, nil, ErrChangeStateChanged
+			}
+			var delta int64
+			switch current.Type {
+			case "debit":
+				if current.BalanceCents == nil || target.BalanceCents == nil {
+					return nil, nil, ErrChangeNotReversible
+				}
+				delta = *target.BalanceCents - *current.BalanceCents
+				if _, err := tx.Exec(ctx, `
+					UPDATE public.accounts
+					SET balance_cents = $3, updated_at = now()
+					WHERE user_id = $1 AND id = $2
+				`, userID, entry.EntityID, *target.BalanceCents); err != nil {
+					return nil, nil, err
+				}
+			case "credit":
+				if current.AvailableCreditCents == nil || target.AvailableCreditCents == nil {
+					return nil, nil, ErrChangeNotReversible
+				}
+				delta = *target.AvailableCreditCents - *current.AvailableCreditCents
+				if _, err := tx.Exec(ctx, `
+					UPDATE public.accounts
+					SET available_credit_cents = $3, updated_at = now()
+					WHERE user_id = $1 AND id = $2
+				`, userID, entry.EntityID, *target.AvailableCreditCents); err != nil {
+					return nil, nil, err
+				}
+			default:
+				return nil, nil, ErrChangeNotReversible
+			}
+			if delta != 0 {
+				if _, err := tx.Exec(ctx, `
+					INSERT INTO public.account_balance_entries (user_id, account_id, kind, delta_cents)
+					VALUES ($1, $2, 'reconciliation', $3)
+				`, userID, entry.EntityID, delta); err != nil {
+					return nil, nil, err
+				}
+			}
+			var restored Account
+			if err := scanAccount(tx.QueryRow(ctx, `
+				SELECT `+accountColumns+` FROM public.accounts WHERE user_id = $1 AND id = $2
+			`, userID, entry.EntityID), &restored); err != nil {
+				return nil, nil, err
+			}
+			return current, restored, nil
+		}
+
+		if target.Currency != current.Currency {
+			var hasSavingsAllocations bool
+			if err := tx.QueryRow(ctx, `
+				SELECT EXISTS (
+					SELECT 1 FROM public.savings_goal_allocations
+					WHERE user_id = $1 AND account_id = $2
+				)
+			`, userID, entry.EntityID).Scan(&hasSavingsAllocations); err != nil {
+				return nil, nil, err
+			}
+			if hasSavingsAllocations {
+				return nil, nil, ErrSavingsAccountCurrencyManaged
+			}
+		}
+		tiersDBValue, err := yieldTiersDBValue(target.AnnualYieldTiers)
+		if err != nil {
+			return nil, nil, err
+		}
+		var restored Account
+		if err := scanAccount(tx.QueryRow(ctx, `
+			UPDATE public.accounts SET
+				name                   = $3,
+				institution            = $4,
+				last4                  = $5,
+				currency               = $6,
+				is_active              = $7,
+				balance_cents          = $8,
+				credit_limit_cents     = $9,
+				available_credit_cents = $10,
+				statement_cut_day      = $11,
+				payment_due_day        = $12,
+				annual_yield_bps       = $13,
+				annual_yield_tiers     = $14::jsonb,
+				updated_at             = now()
+			WHERE user_id = $1 AND id = $2
+			RETURNING `+accountColumns,
+			userID, entry.EntityID, target.Name, target.Institution, target.Last4,
+			target.Currency, target.IsActive, target.BalanceCents,
+			target.CreditLimitCents, target.AvailableCreditCents,
+			target.StatementCutDay, target.PaymentDueDay,
+			target.AnnualYieldBps, tiersDBValue,
+		), &restored); err != nil {
+			return nil, nil, err
+		}
+		return current, restored, nil
+
+	default:
+		return nil, nil, ErrChangeNotReversible
+	}
+}
+
+// --- Category undo ---
+
+func categoryHasLinkedRecords(ctx context.Context, tx pgx.Tx, userID, categoryID string) (bool, error) {
+	var linked bool
+	err := tx.QueryRow(ctx, `
+		SELECT
+			EXISTS (SELECT 1 FROM public.transactions WHERE user_id = $1 AND category_id = $2)
+			OR EXISTS (SELECT 1 FROM public.budgets WHERE user_id = $1 AND category_id = $2)
+			OR EXISTS (SELECT 1 FROM public.msi_purchases WHERE user_id = $1 AND category_id = $2)
+			OR EXISTS (SELECT 1 FROM public.recurring_transactions WHERE user_id = $1 AND category_id = $2)
+			OR EXISTS (SELECT 1 FROM public.rules WHERE user_id = $1 AND category_id = $2)
+			OR EXISTS (SELECT 1 FROM public.categories WHERE user_id = $1 AND parent_id = $2)
+	`, userID, categoryID).Scan(&linked)
+	return linked, err
+}
+
+func undoCategoryChange(ctx context.Context, tx pgx.Tx, userID string, entry AgentChangeLog) (any, any, error) {
+	switch {
+	case isCreateChange(entry):
+		var current Category
+		if err := scanCategory(tx.QueryRow(ctx, `
+			SELECT `+categoryColumns+`
+			FROM public.categories
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, entry.EntityID), &current); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil, ErrChangeStateChanged
+			}
+			return nil, nil, err
+		}
+		matches, err := snapshotMatchesJSON(current, entry.After)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !matches {
+			return nil, nil, ErrChangeStateChanged
+		}
+		linked, err := categoryHasLinkedRecords(ctx, tx, userID, entry.EntityID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if linked {
+			return nil, nil, fmt.Errorf("%w: category has movements or linked records", ErrChangeNotReversible)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM public.categories WHERE user_id = $1 AND id = $2`, userID, entry.EntityID); err != nil {
+			return nil, nil, err
+		}
+		return current, nil, nil
+
+	case isUpdateChange(entry):
+		var current Category
+		if err := scanCategory(tx.QueryRow(ctx, `
+			SELECT `+categoryColumns+`
+			FROM public.categories
+			WHERE user_id = $1 AND id = $2
+			FOR UPDATE
+		`, userID, entry.EntityID), &current); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil, ErrChangeStateChanged
+			}
+			return nil, nil, err
+		}
+		matches, err := snapshotMatchesJSON(current, entry.After)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !matches {
+			return nil, nil, ErrChangeStateChanged
+		}
+		var target Category
+		if err := json.Unmarshal(entry.Before, &target); err != nil {
+			return nil, nil, fmt.Errorf("%w: invalid before snapshot", ErrChangeNotReversible)
+		}
+		var restored Category
+		if err := scanCategory(tx.QueryRow(ctx, `
+			UPDATE public.categories SET
+				name       = $3,
+				color      = $4,
+				icon       = $5,
+				parent_id  = $6,
+				sort_order = $7,
+				updated_at = now()
+			WHERE user_id = $1 AND id = $2
+			RETURNING `+categoryColumns,
+			userID, entry.EntityID, target.Name, target.Color, target.Icon,
+			target.ParentID, target.SortOrder,
+		), &restored); err != nil {
+			return nil, nil, err
+		}
+		return current, restored, nil
+
+	default:
+		return nil, nil, ErrChangeNotReversible
+	}
 }

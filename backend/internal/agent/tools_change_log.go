@@ -206,6 +206,12 @@ func changeActionLabel(entry store.AgentChangeLog) string {
 	if entry.UndoOf != nil {
 		return "Deshizo cambio en"
 	}
+	if entry.Tool == "reconcile_account_balance" {
+		return "Concilió saldo de"
+	}
+	if entry.Tool == "pay_credit_card" || entry.Tool == "pay_loan_installment" || entry.Tool == "add_loan_extra_payment" {
+		return "Registró"
+	}
 	switch {
 	case len(entry.Before) == 0 && len(entry.After) > 0:
 		if entry.EntityType == store.ChangeEntityYieldReconciliation {
@@ -235,6 +241,12 @@ func changeEntityLabel(entityType string) string {
 		return "compra MSI"
 	case store.ChangeEntityYieldReconciliation:
 		return "conciliación de rendimientos"
+	case store.ChangeEntityLoanPayment:
+		return "pago de préstamo"
+	case store.ChangeEntityAccount:
+		return "cuenta"
+	case store.ChangeEntityCategory:
+		return "categoría"
 	default:
 		return entityType
 	}
@@ -278,6 +290,32 @@ func changeSnapshotDetail(entry store.AgentChangeLog) string {
 		var y store.YieldReconciliation
 		if json.Unmarshal(raw, &y) == nil {
 			return fmt.Sprintf("rendimiento %s (%s)", formatPesos(y.YieldCents), y.Date)
+		}
+	case store.ChangeEntityLoanPayment:
+		var lp store.LoanPayment
+		if json.Unmarshal(raw, &lp) == nil {
+			amount := lp.TotalCents
+			if lp.PaidTotalCents != nil {
+				amount = *lp.PaidTotalCents
+			}
+			date := lp.DueDate
+			if lp.PaidAt != nil {
+				date = *lp.PaidAt
+			}
+			if lp.Sequence == 0 {
+				return fmt.Sprintf("aportación a capital (%s, %s)", formatPesos(amount), date)
+			}
+			return fmt.Sprintf("mensualidad %d (%s, %s)", lp.Sequence, formatPesos(amount), date)
+		}
+	case store.ChangeEntityAccount:
+		var a store.Account
+		if json.Unmarshal(raw, &a) == nil {
+			return fmt.Sprintf("%s (%s, ••••%s)", a.Name, a.Type, a.Last4)
+		}
+	case store.ChangeEntityCategory:
+		var c store.Category
+		if json.Unmarshal(raw, &c) == nil {
+			return fmt.Sprintf("%s (%s)", c.Name, c.Kind)
 		}
 	}
 	return ""
