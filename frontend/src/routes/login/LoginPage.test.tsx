@@ -1,16 +1,22 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { __setSupabaseForTests } from '@/lib/supabase/client'
 import { __resetAuthSubscriptionBindingForTests, useAuth } from '@/stores/auth'
 import LoginPage from './LoginPage'
 
-function renderLogin() {
+function ConsentDestination() {
+  const location = useLocation()
+  return <p>Consent destination {`${location.pathname}${location.search}`}</p>
+}
+
+function renderLogin(state?: { from?: unknown }) {
   return render(
-    <MemoryRouter initialEntries={['/login']}>
+    <MemoryRouter initialEntries={[{ pathname: '/login', state }]}>
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/oauth/consent" element={<ConsentDestination />} />
         <Route path="/" element={<p>Dashboard destination</p>} />
       </Routes>
     </MemoryRouter>,
@@ -144,5 +150,66 @@ describe('LoginPage', () => {
       'Supabase no está configurado. Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY.',
     )
     expect(useAuth.getState().user).toBeNull()
+  })
+
+  it('redirects back to a safe internal route with query string after sign-in', async () => {
+    const supa = fakeSupabase({})
+    supa.auth.getSession.mockResolvedValue({
+      data: {
+        session: {
+          user: {
+            id: 'user-1',
+            email: 'ana@example.com',
+            user_metadata: { name: 'Ana' },
+          },
+        },
+      },
+      error: null,
+    })
+    __setSupabaseForTests(supa as never)
+
+    const user = userEvent.setup()
+    renderLogin({ from: '/oauth/consent?authorization_id=auth-42' })
+
+    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByLabelText('Contraseña'), 'secret')
+    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+
+    expect(
+      await screen.findByText('Consent destination /oauth/consent?authorization_id=auth-42'),
+    ).toBeInTheDocument()
+  })
+
+  it.each([
+    'https://evil.example/oauth/consent',
+    'http://evil.example/',
+    '//evil.example/oauth/consent',
+    '/\\evil.example/oauth/consent',
+    'javascript:alert(1)',
+    '/login',
+  ])('rejects unsafe redirect target %s and falls back to dashboard', async (unsafeTarget) => {
+    const supa = fakeSupabase({})
+    supa.auth.getSession.mockResolvedValue({
+      data: {
+        session: {
+          user: {
+            id: 'user-1',
+            email: 'ana@example.com',
+            user_metadata: { name: 'Ana' },
+          },
+        },
+      },
+      error: null,
+    })
+    __setSupabaseForTests(supa as never)
+
+    const user = userEvent.setup()
+    renderLogin({ from: unsafeTarget })
+
+    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByLabelText('Contraseña'), 'secret')
+    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+
+    expect(await screen.findByText('Dashboard destination')).toBeInTheDocument()
   })
 })

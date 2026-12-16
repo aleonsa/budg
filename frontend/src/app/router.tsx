@@ -11,6 +11,7 @@ import {
   GoalsPage,
   LoansPage,
   LoginPage,
+  OAuthConsentPage,
   RouteSuspense,
   RecurringTransactionsPage,
   RulesPage,
@@ -27,6 +28,10 @@ export const router = createBrowserRouter([
   {
     path: '/login',
     element: withSuspense(<LoginPage />),
+  },
+  {
+    path: '/oauth/consent',
+    element: <RequireAuth>{withSuspense(<OAuthConsentPage />)}</RequireAuth>,
   },
   {
     path: '/',

@@ -1,13 +1,39 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { Button, Card, Input, Label } from '@/components/ui'
 import { useAuth } from '@/stores/auth'
 
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function getSafeRedirectPath(candidate: unknown): string {
+  if (typeof candidate !== 'string') return '/'
+  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.includes('\\')) {
+    return '/'
+  }
+  if (hasControlChars(candidate)) return '/'
+  try {
+    const parsed = new URL(candidate, 'https://budg.local')
+    if (parsed.origin !== 'https://budg.local' || parsed.pathname === '/login') return '/'
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return '/'
+  }
+}
+
 export default function LoginPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const signIn = useAuth((s) => s.signIn)
   const storeError = useAuth((s) => s.error)
   const clearError = useAuth((s) => s.clearError)
+
+  const redirectTo = getSafeRedirectPath((location.state as { from?: unknown } | null)?.from)
 
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -30,7 +56,7 @@ export default function LoginPage() {
       setError(result.error ?? 'No se pudo iniciar sesión.')
       return
     }
-    navigate('/', { replace: true })
+    navigate(redirectTo, { replace: true })
   }
 
   const handleSubmit = (e: React.FormEvent) => {
