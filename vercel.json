@@ -9,7 +9,12 @@
       "root": "frontend",
       "framework": "vite",
       "installCommand": "sh scripts/vercel-install.sh",
-      "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }]
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
     }
   },
   "rewrites": [
@@ -25,6 +30,26 @@
       "source": "/readyz",
       "destination": "https://budg-api-6rdofbnp4q-uw.a.run.app/readyz"
     },
-    { "source": "/(.*)", "destination": { "service": "frontend" } }
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ],
+  "headers": [
+    {
+      "source": "/oauth/(.*)",
+      "headers": [
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "frame-ancestors 'none'"
+        }
+      ]
+    }
   ]
 }

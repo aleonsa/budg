@@ -10,15 +10,23 @@ function LoginDestination() {
   return <p>Login requested from {from}</p>
 }
 
-function renderProtectedRoute() {
+function renderProtectedRoute(initialEntry = '/accounts') {
   return render(
-    <MemoryRouter initialEntries={['/accounts']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route
           path="/accounts"
           element={
             <RequireAuth>
               <p>Private accounts</p>
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/oauth/consent"
+          element={
+            <RequireAuth>
+              <p>OAuth consent</p>
             </RequireAuth>
           }
         />
@@ -47,6 +55,16 @@ describe('RequireAuth', () => {
 
     expect(screen.getByText('Login requested from /accounts')).toBeInTheDocument()
     expect(screen.queryByText('Private accounts')).not.toBeInTheDocument()
+  })
+
+  it('preserves query parameters when redirecting unauthenticated users to login', () => {
+    useAuth.setState({ status: 'unauthenticated', user: null })
+
+    renderProtectedRoute('/oauth/consent?authorization_id=auth-123')
+
+    expect(
+      screen.getByText('Login requested from /oauth/consent?authorization_id=auth-123'),
+    ).toBeInTheDocument()
   })
 
   it('shows protected content to authenticated users', () => {
