@@ -2,12 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/lestrrat-go/jwx/v3/jwt"
+
+	"github.com/aleonsa/budg/backend/internal/mcpserver"
 )
 
 func freeAddr(t *testing.T) string {
@@ -104,4 +109,61 @@ func TestServeAllCleansUpWhenSecondBindFails(t *testing.T) {
 		t.Fatalf("first listener was not closed on bind failure: %v", err)
 	}
 	_ = ln.Close()
+}
+
+func TestLoadVerifierRetriesUntilJWKSAvailable(t *testing.T) {
+	prevMin, prevMax, prevLoad := jwksRetryMin, jwksRetryMax, newKeyOption
+	t.Cleanup(func() { jwksRetryMin, jwksRetryMax, newKeyOption = prevMin, prevMax, prevLoad })
+	jwksRetryMin, jwksRetryMax = time.Millisecond, 5*time.Millisecond
+
+	attempts := 0
+	newKeyOption = func(context.Context, string) (jwt.ParseOption, error) {
+		attempts++
+		if attempts < 3 {
+			return nil, errors.New("jwks unavailable")
+		}
+		return jwt.WithValidate(true), nil
+	}
+
+	dst := &mcpserver.DeferredVerifier{}
+	done := make(chan struct{})
+	go func() {
+		loadVerifier(t.Context(), mcpserver.Config{OAuthJWKSURL: "https://example.test/jwks.json"}, dst, slog.New(slog.DiscardHandler))
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loadVerifier did not finish")
+	}
+	if !dst.Ready() || attempts != 3 {
+		t.Fatalf("ready = %v after %d attempts, want ready after 3", dst.Ready(), attempts)
+	}
+}
+
+func TestLoadVerifierStopsWhenContextCancelled(t *testing.T) {
+	prevMin, prevLoad := jwksRetryMin, newKeyOption
+	t.Cleanup(func() { jwksRetryMin, newKeyOption = prevMin, prevLoad })
+	jwksRetryMin = time.Hour
+	newKeyOption = func(context.Context, string) (jwt.ParseOption, error) {
+		return nil, errors.New("jwks unavailable")
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	dst := &mcpserver.DeferredVerifier{}
+	done := make(chan struct{})
+	go func() {
+		loadVerifier(ctx, mcpserver.Config{}, dst, slog.New(slog.DiscardHandler))
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("loadVerifier ignored cancellation")
+	}
+	if dst.Ready() {
+		t.Fatal("verifier ready without a JWKS")
+	}
 }

@@ -1,6 +1,7 @@
 package auth_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -282,5 +283,24 @@ func TestVerifyClaimsAcceptsWithinSkewAndRejectsPastSkew(t *testing.T) {
 	})
 	if _, err := verifier.VerifyClaims(t.Context(), pastSkew); err == nil {
 		t.Fatal("token past 30s skew should be rejected")
+	}
+}
+
+func TestNewCachedKeyOptionFailsFastWhenJWKSUnavailable(t *testing.T) {
+	restore := auth.SetInitialFetchTimeoutForTest(500 * time.Millisecond)
+	defer restore()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "down", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	start := time.Now()
+	if _, err := auth.NewCachedKeyOption(ctx, srv.URL); err == nil {
+		t.Fatal("NewCachedKeyOption succeeded against a failing JWKS endpoint")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("NewCachedKeyOption took %v, want it bounded by the initial fetch timeout", elapsed)
 	}
 }
