@@ -22,6 +22,14 @@ type User struct {
 	Email string
 }
 
+// Claims holds the verified user identity and OAuth token metadata extracted
+// from a Supabase access token.
+type Claims struct {
+	User       User
+	ClientID   string
+	Expiration time.Time
+}
+
 type contextKey struct{}
 
 var userContextKey = contextKey{}
@@ -71,8 +79,9 @@ func NewCachedKeyOption(ctx context.Context, jwksURL string) (jwt.ParseOption, e
 	return jwt.WithKeySet(set), nil
 }
 
-// Verify parses and validates a raw token string, returning the user identity.
-func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
+// VerifyClaims parses and validates a raw token string, returning the verified
+// user identity along with OAuth client_id and expiration claims.
+func (v *Verifier) VerifyClaims(_ context.Context, raw string) (Claims, error) {
 	token, err := jwt.Parse([]byte(raw),
 		v.keyOption,
 		jwt.WithValidate(true),
@@ -81,20 +90,38 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
 		jwt.WithAcceptableSkew(30*time.Second),
 	)
 	if err != nil {
-		return User{}, fmt.Errorf("verify token: %w", err)
+		return Claims{}, fmt.Errorf("verify token: %w", err)
 	}
 
 	sub, ok := token.Subject()
 	if !ok || sub == "" {
-		return User{}, errors.New("token has no subject")
+		return Claims{}, errors.New("token has no subject")
 	}
 
-	user := User{ID: sub}
+	claims := Claims{
+		User: User{ID: sub},
+	}
 	var email string
 	if err := token.Get("email", &email); err == nil {
-		user.Email = email
+		claims.User.Email = email
 	}
-	return user, nil
+	var clientID string
+	if err := token.Get("client_id", &clientID); err == nil {
+		claims.ClientID = clientID
+	}
+	if exp, ok := token.Expiration(); ok {
+		claims.Expiration = exp
+	}
+	return claims, nil
+}
+
+// Verify parses and validates a raw token string, returning the user identity.
+func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
+	claims, err := v.VerifyClaims(ctx, raw)
+	if err != nil {
+		return User{}, err
+	}
+	return claims.User, nil
 }
 
 // Middleware returns HTTP middleware that rejects requests without a valid

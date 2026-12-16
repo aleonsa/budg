@@ -215,3 +215,72 @@ func TestFromContextWithoutUser(t *testing.T) {
 		t.Fatal("expected error when context has no user")
 	}
 }
+
+func TestVerifyClaimsExtractsUserClientIDAndExpiration(t *testing.T) {
+	keys := newSigningKeys(t)
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	token := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
+		return b.
+			Expiration(exp).
+			Claim("email", "user@example.com").
+			Claim("client_id", "claude-client-1")
+	})
+
+	claims, err := newVerifier(keys).VerifyClaims(t.Context(), token)
+	if err != nil {
+		t.Fatalf("VerifyClaims error: %v", err)
+	}
+	if claims.User.ID != testUserID || claims.User.Email != "user@example.com" {
+		t.Fatalf("user = %+v, want id=%q email=user@example.com", claims.User, testUserID)
+	}
+	if claims.ClientID != "claude-client-1" {
+		t.Fatalf("client_id = %q, want claude-client-1", claims.ClientID)
+	}
+	if !claims.Expiration.Equal(exp) {
+		t.Fatalf("expiration = %v, want %v", claims.Expiration, exp)
+	}
+}
+
+func TestVerifyClaimsEmptyClientIDWhenAbsentOrNonString(t *testing.T) {
+	keys := newSigningKeys(t)
+	verifier := newVerifier(keys)
+
+	withoutClientID := keys.sign(t, func(b *jwt.Builder) *jwt.Builder { return b })
+	claims, err := verifier.VerifyClaims(t.Context(), withoutClientID)
+	if err != nil {
+		t.Fatalf("VerifyClaims without client_id: %v", err)
+	}
+	if claims.ClientID != "" {
+		t.Fatalf("client_id = %q, want empty", claims.ClientID)
+	}
+
+	nonStringClientID := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
+		return b.Claim("client_id", 12345)
+	})
+	claims, err = verifier.VerifyClaims(t.Context(), nonStringClientID)
+	if err != nil {
+		t.Fatalf("VerifyClaims with numeric client_id: %v", err)
+	}
+	if claims.ClientID != "" {
+		t.Fatalf("client_id = %q, want empty for non-string claim", claims.ClientID)
+	}
+}
+
+func TestVerifyClaimsAcceptsWithinSkewAndRejectsPastSkew(t *testing.T) {
+	keys := newSigningKeys(t)
+	verifier := newVerifier(keys)
+
+	withinSkew := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
+		return b.IssuedAt(time.Now().Add(-time.Hour)).Expiration(time.Now().Add(-15 * time.Second))
+	})
+	if _, err := verifier.VerifyClaims(t.Context(), withinSkew); err != nil {
+		t.Fatalf("token within 30s skew should be accepted: %v", err)
+	}
+
+	pastSkew := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
+		return b.IssuedAt(time.Now().Add(-time.Hour)).Expiration(time.Now().Add(-45 * time.Second))
+	})
+	if _, err := verifier.VerifyClaims(t.Context(), pastSkew); err == nil {
+		t.Fatal("token past 30s skew should be rejected")
+	}
+}

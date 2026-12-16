@@ -31,8 +31,31 @@ del agente usan `additionalProperties: false`). Toda consulta lleva el
   `401` con `WWW-Authenticate: Bearer`.
 - `GET /healthz` (liveness) y `GET /readyz` (ping a la base de datos) no
   requieren token ni devuelven datos ni detalles de error.
-- El servicio **no debe publicarse a internet**. Acceso solo por Tailscale; ver
-  `docs/runbook.md` en `home-server` para la ruta concreta.
+- El listener privado (`PORT`, token fijo) **no debe publicarse a internet**.
+  Acceso solo por Tailscale; ver `docs/runbook.md` en `home-server` para la ruta
+  concreta. Para conectores remotos como la app de Claude existe el listener
+  público OAuth separado.
+
+### Listener público OAuth
+
+Cuando `MCP_PUBLIC_ADDR` tiene valor (por ejemplo `:8082`), el proceso levanta
+un segundo listener HTTP pensado para exponerse detrás de un túnel HTTPS. El
+listener privado (`PORT`, token estático) no cambia.
+
+- Rutas expuestas: `/mcp` (solo OAuth; nunca acepta `MCP_AUTH_TOKEN`),
+  `GET /.well-known/oauth-protected-resource` y
+  `GET /.well-known/oauth-protected-resource/mcp` (metadatos RFC 9728 con
+  `resource`, `authorization_servers` y `bearer_methods_supported: ["header"]`).
+  Cualquier otra ruta (incluidos `/healthz` y `/readyz`) responde `404`.
+- Validación del token: firma verificada contra el JWKS de `MCP_OAUTH_JWKS_URL`
+  (solo claves asimétricas; `HS*` se rechaza), `iss == MCP_OAUTH_ISSUER`,
+  `aud == "authenticated"`, expiración obligatoria con 30 s de tolerancia,
+  `client_id` presente y dentro de `MCP_OAUTH_CLIENT_IDS`, y
+  `sub == MCP_USER_ID`.
+- Respuestas de rechazo: sin token o token inválido devuelve `401` con
+  `WWW-Authenticate: Bearer` apuntando a `resource_metadata`; `client_id`
+  ausente/no permitido o `sub` distinto devuelve `403`. Los logs solo registran
+  el motivo genérico (`invalid` o `forbidden`), nunca tokens ni claims.
 
 ## Variables de entorno
 
@@ -47,7 +70,12 @@ del agente usan `additionalProperties: false`). Toda consulta lleva el
 | `MCP_CONFIRMATION_TTL_SECONDS` | no | Vigencia del token de confirmación, 30–1800, por defecto 300 |
 | `MCP_TOOL_TIMEOUT_SECONDS` | no | Tope por llamada, 1–120, por defecto 30 |
 | `MCP_TIMEZONE` | no | Zona IANA para "hoy". Por defecto `America/Mexico_City` |
-| `PORT` | no | Por defecto `8081` |
+| `PORT` | no | Puerto del listener privado. Por defecto `8081` |
+| `MCP_PUBLIC_ADDR` | no | Dirección `host:port` del listener público OAuth (ej. `:8082`, puerto distinto a `PORT`). Vacío = apagado y se ignoran las 4 variables OAuth siguientes |
+| `MCP_PUBLIC_RESOURCE_URL` | si hay listener público | URL pública canónica `https` con ruta exacta `/mcp` (ej. `https://mcp-budg.ejemplo.com/mcp`) |
+| `MCP_OAUTH_ISSUER` | si hay listener público | Emisor OAuth `https` de Supabase (ej. `https://<ref>.supabase.co/auth/v1`) |
+| `MCP_OAUTH_JWKS_URL` | si hay listener público | URL `https` del JWKS de Supabase (ej. `https://<ref>.supabase.co/auth/v1/.well-known/jwks.json`) |
+| `MCP_OAUTH_CLIENT_IDS` | si hay listener público | Lista no vacía, separada por comas, de `client_id` permitidos |
 | `APP_ENV` | no | `development` (defecto), `test` o `production` |
 | `LOG_LEVEL` | no | `debug`, `info` (defecto), `warn`, `error` |
 

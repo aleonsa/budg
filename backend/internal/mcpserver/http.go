@@ -2,12 +2,26 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
+	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
+
+	"github.com/aleonsa/budg/backend/internal/auth"
 )
+
+func newStreamableHandler(server *mcp.Server, logger *slog.Logger) http.Handler {
+	return mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{Stateless: true, Logger: logger},
+	)
+}
 
 // NewHandler serves the MCP endpoint at /mcp behind the bearer token, plus two
 // unauthenticated probes that reveal nothing about the data: /healthz (process
@@ -17,10 +31,7 @@ import (
 // example the planned reboot of the home server) never strands a client with a
 // stale session id.
 func NewHandler(server *mcp.Server, authToken string, ping func(context.Context) error, logger *slog.Logger) http.Handler {
-	streamable := mcp.NewStreamableHTTPHandler(
-		func(*http.Request) *mcp.Server { return server },
-		&mcp.StreamableHTTPOptions{Stateless: true, Logger: logger},
-	)
+	streamable := newStreamableHandler(server, logger)
 
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", requireBearer(authToken, streamable))
@@ -41,4 +52,68 @@ func NewHandler(server *mcp.Server, authToken string, ping func(context.Context)
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
 	return mux
+}
+
+// PublicHandlerOptions configures the public OAuth-protected MCP HTTP handler.
+type PublicHandlerOptions struct {
+	Server           *mcp.Server
+	Verifier         *auth.Verifier
+	ResourceURL      string
+	Issuer           string
+	UserID           string
+	AllowedClientIDs []string
+	Logger           *slog.Logger
+}
+
+// NewPublicHandler serves only the OAuth-protected /mcp endpoint and the two
+// RFC 9728 Protected Resource Metadata paths. Every other route (including
+// /healthz and /readyz) returns 404. It never accepts the static bearer token.
+func NewPublicHandler(opts PublicHandlerOptions) (http.Handler, error) {
+	if opts.Server == nil {
+		return nil, errors.New("server is required")
+	}
+	if opts.Verifier == nil {
+		return nil, errors.New("verifier is required")
+	}
+	resourceURL, err := parsePublicResourceURL(opts.ResourceURL)
+	if err != nil {
+		return nil, errors.New("valid https resource URL with path /mcp is required")
+	}
+	if !isValidHTTPSURL(opts.Issuer, false) {
+		return nil, errors.New("valid https issuer URL is required")
+	}
+	if opts.UserID == "" {
+		return nil, errors.New("user id is required")
+	}
+	allowedClients := make(map[string]struct{}, len(opts.AllowedClientIDs))
+	for _, id := range opts.AllowedClientIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			return nil, errors.New("allowed client IDs must not contain empty values")
+		}
+		allowedClients[trimmed] = struct{}{}
+	}
+	if len(allowedClients) == 0 {
+		return nil, errors.New("at least one allowed client ID is required")
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
+	prmURL := fmt.Sprintf("%s://%s/.well-known/oauth-protected-resource%s", resourceURL.Scheme, resourceURL.Host, resourceURL.Path)
+	prmHandler := mcpauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+		Resource:               opts.ResourceURL,
+		AuthorizationServers:   []string{opts.Issuer},
+		BearerMethodsSupported: []string{"header"},
+	})
+
+	streamable := newStreamableHandler(opts.Server, logger)
+	oauthMiddleware := requireOAuth(opts.Verifier, prmURL, opts.UserID, allowedClients, logger)
+
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", oauthMiddleware(streamable))
+	mux.Handle("/.well-known/oauth-protected-resource", prmHandler)
+	mux.Handle("/.well-known/oauth-protected-resource/mcp", prmHandler)
+	return mux, nil
 }

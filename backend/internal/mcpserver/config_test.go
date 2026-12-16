@@ -107,3 +107,111 @@ func TestLoadConfigEnablesWritesWithSecret(t *testing.T) {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 }
+
+func basePublicEnv() map[string]string {
+	env := baseEnv()
+	env["MCP_PUBLIC_ADDR"] = ":8082"
+	env["MCP_PUBLIC_RESOURCE_URL"] = "https://mcp-budg.example.com/mcp"
+	env["MCP_OAUTH_ISSUER"] = "https://project.supabase.co/auth/v1"
+	env["MCP_OAUTH_JWKS_URL"] = "https://project.supabase.co/auth/v1/.well-known/jwks.json"
+	env["MCP_OAUTH_CLIENT_IDS"] = "claude-client-id"
+	return env
+}
+
+func TestLoadConfigPublicDisabledIgnoresOAuthVars(t *testing.T) {
+	env := baseEnv()
+	env["MCP_PUBLIC_ADDR"] = "   "
+	env["MCP_PUBLIC_RESOURCE_URL"] = "not-a-url"
+	env["MCP_OAUTH_ISSUER"] = "http://insecure"
+	env["MCP_OAUTH_JWKS_URL"] = "ftp://invalid"
+	env["MCP_OAUTH_CLIENT_IDS"] = ",,"
+
+	cfg, err := load(env)
+	if err != nil {
+		t.Fatalf("unexpected error when MCP_PUBLIC_ADDR is empty: %v", err)
+	}
+	if cfg.PublicAddr != "" || cfg.PublicResourceURL != "" || cfg.OAuthIssuer != "" || cfg.OAuthJWKSURL != "" || len(cfg.OAuthClientIDs) != 0 {
+		t.Fatalf("expected empty public config when disabled, got %+v", cfg)
+	}
+}
+
+func TestLoadConfigPublicEnabled(t *testing.T) {
+	env := basePublicEnv()
+	env["MCP_PUBLIC_ADDR"] = " 127.0.0.1:8082 "
+	env["MCP_OAUTH_CLIENT_IDS"] = " client-a , client-b , client-a "
+
+	cfg, err := load(env)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.PublicAddr != "127.0.0.1:8082" {
+		t.Fatalf("PublicAddr = %q, want 127.0.0.1:8082", cfg.PublicAddr)
+	}
+	if cfg.PublicResourceURL != "https://mcp-budg.example.com/mcp" {
+		t.Fatalf("PublicResourceURL = %q", cfg.PublicResourceURL)
+	}
+	if cfg.OAuthIssuer != "https://project.supabase.co/auth/v1" {
+		t.Fatalf("OAuthIssuer = %q", cfg.OAuthIssuer)
+	}
+	if cfg.OAuthJWKSURL != "https://project.supabase.co/auth/v1/.well-known/jwks.json" {
+		t.Fatalf("OAuthJWKSURL = %q", cfg.OAuthJWKSURL)
+	}
+	if !slices.Equal(cfg.OAuthClientIDs, []string{"client-a", "client-b"}) {
+		t.Fatalf("OAuthClientIDs = %v, want [client-a client-b]", cfg.OAuthClientIDs)
+	}
+}
+
+func TestLoadConfigPublicRejectsInvalidValues(t *testing.T) {
+	tests := map[string]struct {
+		key     string
+		val     string
+		wantVar string
+	}{
+		"addr missing port":         {"MCP_PUBLIC_ADDR", "8082", "MCP_PUBLIC_ADDR"},
+		"addr port zero":            {"MCP_PUBLIC_ADDR", ":0", "MCP_PUBLIC_ADDR"},
+		"addr port out of range":    {"MCP_PUBLIC_ADDR", ":70000", "MCP_PUBLIC_ADDR"},
+		"addr non-numeric port":     {"MCP_PUBLIC_ADDR", ":http", "MCP_PUBLIC_ADDR"},
+		"addr collides with PORT":   {"MCP_PUBLIC_ADDR", ":8081", "MCP_PUBLIC_ADDR"},
+		"resource missing":          {"MCP_PUBLIC_RESOURCE_URL", "", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource http":             {"MCP_PUBLIC_RESOURCE_URL", "http://mcp-secret.example.com/mcp", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource wrong path":       {"MCP_PUBLIC_RESOURCE_URL", "https://mcp-secret.example.com/other", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource trailing slash":   {"MCP_PUBLIC_RESOURCE_URL", "https://mcp-secret.example.com/mcp/", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource root path":        {"MCP_PUBLIC_RESOURCE_URL", "https://mcp-secret.example.com", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource with query":       {"MCP_PUBLIC_RESOURCE_URL", "https://mcp-secret.example.com/mcp?foo=bar", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource with fragment":    {"MCP_PUBLIC_RESOURCE_URL", "https://mcp-secret.example.com/mcp#frag", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource with userinfo":    {"MCP_PUBLIC_RESOURCE_URL", "https://user:pass@mcp-secret.example.com/mcp", "MCP_PUBLIC_RESOURCE_URL"},
+		"resource missing hostname": {"MCP_PUBLIC_RESOURCE_URL", "https://:443/mcp", "MCP_PUBLIC_RESOURCE_URL"},
+		"issuer missing":            {"MCP_OAUTH_ISSUER", "", "MCP_OAUTH_ISSUER"},
+		"issuer http":               {"MCP_OAUTH_ISSUER", "http://secret-proj.supabase.co/auth/v1", "MCP_OAUTH_ISSUER"},
+		"issuer no host":            {"MCP_OAUTH_ISSUER", "https:///auth/v1", "MCP_OAUTH_ISSUER"},
+		"issuer with query":         {"MCP_OAUTH_ISSUER", "https://secret-proj.supabase.co/auth/v1?x=1", "MCP_OAUTH_ISSUER"},
+		"issuer with fragment":      {"MCP_OAUTH_ISSUER", "https://secret-proj.supabase.co/auth/v1#f", "MCP_OAUTH_ISSUER"},
+		"issuer with userinfo":      {"MCP_OAUTH_ISSUER", "https://u:p@secret-proj.supabase.co/auth/v1", "MCP_OAUTH_ISSUER"},
+		"jwks missing":              {"MCP_OAUTH_JWKS_URL", "", "MCP_OAUTH_JWKS_URL"},
+		"jwks http":                 {"MCP_OAUTH_JWKS_URL", "http://secret-proj.supabase.co/jwks.json", "MCP_OAUTH_JWKS_URL"},
+		"jwks no host":              {"MCP_OAUTH_JWKS_URL", "https:///jwks.json", "MCP_OAUTH_JWKS_URL"},
+		"jwks with fragment":        {"MCP_OAUTH_JWKS_URL", "https://secret-proj.supabase.co/jwks.json#f", "MCP_OAUTH_JWKS_URL"},
+		"jwks with userinfo":        {"MCP_OAUTH_JWKS_URL", "https://u:p@secret-proj.supabase.co/jwks.json", "MCP_OAUTH_JWKS_URL"},
+		"client ids missing":        {"MCP_OAUTH_CLIENT_IDS", "", "MCP_OAUTH_CLIENT_IDS"},
+		"client ids whitespace":     {"MCP_OAUTH_CLIENT_IDS", "   ", "MCP_OAUTH_CLIENT_IDS"},
+		"client ids trailing comma": {"MCP_OAUTH_CLIENT_IDS", "secret-client,", "MCP_OAUTH_CLIENT_IDS"},
+		"client ids empty entry":    {"MCP_OAUTH_CLIENT_IDS", "secret-client,,other", "MCP_OAUTH_CLIENT_IDS"},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			env := basePublicEnv()
+			env[tc.key] = tc.val
+			_, err := load(env)
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if !strings.Contains(err.Error(), tc.wantVar) {
+				t.Fatalf("error %q does not name variable %q", err.Error(), tc.wantVar)
+			}
+			if tc.val != "" && strings.TrimSpace(tc.val) != "" && strings.Contains(err.Error(), strings.TrimSpace(tc.val)) {
+				t.Fatalf("error %q leaks variable value %q", err.Error(), tc.val)
+			}
+		})
+	}
+}
