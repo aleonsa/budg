@@ -184,6 +184,7 @@ func TestLoadConfigPublicRejectsInvalidValues(t *testing.T) {
 		"issuer missing":            {"MCP_OAUTH_ISSUER", "", "MCP_OAUTH_ISSUER"},
 		"issuer http":               {"MCP_OAUTH_ISSUER", "http://secret-proj.supabase.co/auth/v1", "MCP_OAUTH_ISSUER"},
 		"issuer no host":            {"MCP_OAUTH_ISSUER", "https:///auth/v1", "MCP_OAUTH_ISSUER"},
+		"issuer trailing slash":     {"MCP_OAUTH_ISSUER", "https://project.supabase.co/auth/v1/", "MCP_OAUTH_ISSUER"},
 		"issuer with query":         {"MCP_OAUTH_ISSUER", "https://secret-proj.supabase.co/auth/v1?x=1", "MCP_OAUTH_ISSUER"},
 		"issuer with fragment":      {"MCP_OAUTH_ISSUER", "https://secret-proj.supabase.co/auth/v1#f", "MCP_OAUTH_ISSUER"},
 		"issuer with userinfo":      {"MCP_OAUTH_ISSUER", "https://u:p@secret-proj.supabase.co/auth/v1", "MCP_OAUTH_ISSUER"},

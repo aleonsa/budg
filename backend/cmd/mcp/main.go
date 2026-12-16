@@ -106,14 +106,11 @@ func run(cfg mcpserver.Config, logger *slog.Logger) error {
 		jwksCtx, cancelJWKS := context.WithCancel(context.Background())
 		defer cancelJWKS()
 
-		keyOption, err := auth.NewCachedKeyOption(jwksCtx, cfg.OAuthJWKSURL)
-		if err != nil {
-			return err
-		}
-		verifier := auth.NewVerifier(keyOption, auth.Config{
-			Issuer:   cfg.OAuthIssuer,
-			Audience: "authenticated",
-		})
+		// Load the JWKS in the background: a Supabase outage at boot must not
+		// stop the private Tailscale listener. /mcp answers 503 until ready.
+		verifier := &mcpserver.DeferredVerifier{}
+		go loadVerifier(jwksCtx, cfg, verifier, logger)
+
 		publicHandler, err := mcpserver.NewPublicHandler(mcpserver.PublicHandlerOptions{
 			Server:           server,
 			Verifier:         verifier,
@@ -147,6 +144,39 @@ func run(cfg mcpserver.Config, logger *slog.Logger) error {
 	defer stop()
 
 	return serveAll(ctx, servers, 20*time.Second, logger)
+}
+
+const (
+	jwksRetryMin = 2 * time.Second
+	jwksRetryMax = time.Minute
+)
+
+// loadVerifier fetches the JWKS, retrying with exponential backoff until it
+// succeeds or ctx is cancelled, then installs the verifier.
+func loadVerifier(ctx context.Context, cfg mcpserver.Config, dst *mcpserver.DeferredVerifier, logger *slog.Logger) {
+	wait := jwksRetryMin
+	for {
+		attemptCtx, cancelAttempt := context.WithCancel(ctx)
+		keyOption, err := auth.NewCachedKeyOption(attemptCtx, cfg.OAuthJWKSURL)
+		if err == nil {
+			// attemptCtx owns the JWKS refresh loop and lives until ctx ends.
+			context.AfterFunc(ctx, cancelAttempt)
+			dst.Set(auth.NewVerifier(keyOption, auth.Config{
+				Issuer:   cfg.OAuthIssuer,
+				Audience: "authenticated",
+			}))
+			logger.Info("mcp public oauth verifier ready")
+			return
+		}
+		cancelAttempt()
+		logger.Warn("mcp public oauth jwks unavailable, retrying", "retry_in", wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(wait*2, jwksRetryMax)
+	}
 }
 
 type namedServer struct {

@@ -10,8 +10,6 @@ import (
 	"time"
 
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
-
-	"github.com/aleonsa/budg/backend/internal/auth"
 )
 
 const (
@@ -50,7 +48,7 @@ func unauthorized(w http.ResponseWriter) {
 // pointing to the PRM document; valid tokens with a disallowed client_id or
 // sub return 403.
 func requireOAuth(
-	verifier *auth.Verifier,
+	verifier ClaimsVerifier,
 	resourceMetadataURL string,
 	expectedUserID string,
 	allowedClients map[string]struct{},
@@ -58,7 +56,7 @@ func requireOAuth(
 ) func(http.Handler) http.Handler {
 	tokenVerifier := func(ctx context.Context, raw string, _ *http.Request) (*mcpauth.TokenInfo, error) {
 		claims, err := verifier.VerifyClaims(ctx, raw)
-		if err != nil || claims.Expiration.IsZero() {
+		if err != nil {
 			logger.Warn("oauth request rejected", "reason", "invalid")
 			// Return ErrInvalidToken directly so RequireBearerToken never echoes
 			// internal JWT parser errors in the HTTP response body.
@@ -81,11 +79,6 @@ func requireOAuth(
 	return func(next http.Handler) http.Handler {
 		authorize := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			info := mcpauth.TokenInfoFromContext(r.Context())
-			if info == nil {
-				logger.Warn("oauth request rejected", "reason", "invalid")
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
 			clientID, _ := info.Extra["client_id"].(string)
 			if _, ok := allowedClients[clientID]; !ok || clientID == "" {
 				logger.Warn("oauth request rejected", "reason", "forbidden")

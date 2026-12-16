@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,7 @@ type oauthTestFixture struct {
 	privateKey jwk.Key
 	handler    http.Handler
 	server     *mcp.Server
+	verifier   *auth.Verifier
 	logs       *bytes.Buffer
 }
 
@@ -115,6 +117,7 @@ func newOAuthTestFixture(t *testing.T) oauthTestFixture {
 		privateKey: priv,
 		handler:    handler,
 		server:     server,
+		verifier:   verifier,
 		logs:       &logBuf,
 	}
 }
@@ -475,5 +478,61 @@ func TestNewPublicHandlerValidatesOptions(t *testing.T) {
 				t.Fatal("expected an error")
 			}
 		})
+	}
+}
+
+func TestPublicMCPEndpointAcceptsLoopbackTunnelWithPublicHost(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	token := f.signToken(t, nil)
+
+	// A tunnel such as cloudflared may connect over loopback while forwarding
+	// the public Host header; DNS-rebinding protection must not reject it.
+	const body = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
+	req.Host = "mcp-budg.example.com"
+	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey,
+		&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8082}))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPublicMCPEndpointReturns503UntilVerifierReady(t *testing.T) {
+	f := newOAuthTestFixture(t)
+	deferred := &DeferredVerifier{}
+	handler, err := NewPublicHandler(PublicHandlerOptions{
+		Server:           f.server,
+		Verifier:         deferred,
+		ResourceURL:      testPublicResourceURL,
+		Issuer:           testOAuthIssuer,
+		UserID:           testUserID,
+		AllowedClientIDs: []string{testAllowedClientID},
+	})
+	if err != nil {
+		t.Fatalf("NewPublicHandler: %v", err)
+	}
+	token := f.signToken(t, nil)
+
+	rec := postToolsList(handler, "Bearer "+token)
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("before ready: status = %d retry-after = %q, want 503 with Retry-After", rec.Code, rec.Header().Get("Retry-After"))
+	}
+
+	// Metadata does not depend on the JWKS and stays available.
+	prm := httptest.NewRecorder()
+	handler.ServeHTTP(prm, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource/mcp", nil))
+	if prm.Code != http.StatusOK {
+		t.Fatalf("PRM before ready: status = %d, want 200", prm.Code)
+	}
+
+	deferred.Set(f.verifier)
+	if rec := postToolsList(handler, "Bearer "+token); rec.Code != http.StatusOK {
+		t.Fatalf("after ready: status = %d, want 200; body = %s", rec.Code, rec.Body.String())
 	}
 }
