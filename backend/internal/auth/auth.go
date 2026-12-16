@@ -27,8 +27,9 @@ type User struct {
 type Claims struct {
 	User     User
 	ClientID string
-	// IsOAuthClient is true when the token carries a client_id claim of any
-	// type, i.e. it was issued to a third-party OAuth client.
+	// IsOAuthClient is true when the token carries a non-empty client_id claim
+	// of any type, i.e. it was issued to a third-party OAuth client. null or ""
+	// is treated as a normal session so a GoTrue quirk can't lock out the app.
 	IsOAuthClient bool
 	Expiration    time.Time
 }
@@ -115,7 +116,10 @@ func (v *Verifier) VerifyClaims(_ context.Context, raw string) (Claims, error) {
 	if err := token.Get("email", &email); err == nil {
 		claims.User.Email = email
 	}
-	claims.IsOAuthClient = token.Has("client_id")
+	var rawClientID any
+	if err := token.Get("client_id", &rawClientID); err == nil {
+		claims.IsOAuthClient = rawClientID != nil && rawClientID != ""
+	}
 	var clientID string
 	if err := token.Get("client_id", &clientID); err == nil {
 		claims.ClientID = clientID

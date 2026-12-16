@@ -293,7 +293,6 @@ func TestMiddlewareRejectsOAuthClientTokens(t *testing.T) {
 	for name, value := range map[string]any{
 		"string client_id":     "claude-client-1",
 		"non-string client_id": 42,
-		"empty client_id":      "",
 	} {
 		token := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
 			return b.Claim("client_id", value)
@@ -321,5 +320,16 @@ func TestNewCachedKeyOptionFailsFastWhenJWKSUnavailable(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("NewCachedKeyOption took %v, want it bounded by the initial fetch timeout", elapsed)
+	}
+}
+
+func TestMiddlewareAcceptsSessionTokenWithEmptyClientID(t *testing.T) {
+	keys := newSigningKeys(t)
+	handler := newVerifier(keys).Middleware(protectedHandler(t))
+	token := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
+		return b.Claim("client_id", "")
+	})
+	if rec := doRequest(handler, "Bearer "+token); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for an empty client_id", rec.Code)
 	}
 }
