@@ -12,6 +12,8 @@ import (
 	mcpauth "github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
+
+	"github.com/aleonsa/budg/backend/internal/auth"
 )
 
 func newStreamableHandler(server *mcp.Server, logger *slog.Logger, disableLocalhostProtection bool) http.Handler {
@@ -76,7 +78,7 @@ func NewPublicHandler(opts PublicHandlerOptions) (http.Handler, error) {
 	if opts.Server == nil {
 		return nil, errors.New("server is required")
 	}
-	if opts.Verifier == nil {
+	if v, ok := opts.Verifier.(*auth.Verifier); opts.Verifier == nil || (ok && v == nil) {
 		return nil, errors.New("verifier is required")
 	}
 	resourceURL, err := parsePublicResourceURL(opts.ResourceURL)

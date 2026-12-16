@@ -61,6 +61,9 @@ func NewVerifier(keyOption jwt.ParseOption, cfg Config) *Verifier {
 	return &Verifier{keyOption: keyOption, issuer: cfg.Issuer, audience: cfg.Audience}
 }
 
+// initialFetchTimeout bounds the first JWKS download.
+var initialFetchTimeout = 10 * time.Second
+
 // NewCachedKeyOption builds a jwk.Cache-backed key option that refreshes the
 // JWKS on its own schedule so the process never blocks a request on network I/O
 // after the initial fetch.
@@ -69,10 +72,14 @@ func NewCachedKeyOption(ctx context.Context, jwksURL string) (jwt.ParseOption, e
 	if err != nil {
 		return nil, fmt.Errorf("create jwks cache: %w", err)
 	}
-	if err := cache.Register(ctx, jwksURL); err != nil {
+	// Register waits for the first successful fetch and does not return on a
+	// failed one, so bound the initial fetch; ctx still owns the cache.
+	fetchCtx, cancel := context.WithTimeout(ctx, initialFetchTimeout)
+	defer cancel()
+	if err := cache.Register(fetchCtx, jwksURL); err != nil {
 		return nil, fmt.Errorf("register jwks url: %w", err)
 	}
-	if _, err := cache.Refresh(ctx, jwksURL); err != nil {
+	if _, err := cache.Refresh(fetchCtx, jwksURL); err != nil {
 		return nil, fmt.Errorf("initial jwks refresh: %w", err)
 	}
 	set, err := cache.CachedSet(jwksURL)

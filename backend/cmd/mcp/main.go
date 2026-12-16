@@ -146,9 +146,11 @@ func run(cfg mcpserver.Config, logger *slog.Logger) error {
 	return serveAll(ctx, servers, 20*time.Second, logger)
 }
 
-const (
+// Overridable in tests.
+var (
 	jwksRetryMin = 2 * time.Second
 	jwksRetryMax = time.Minute
+	newKeyOption = auth.NewCachedKeyOption
 )
 
 // loadVerifier fetches the JWKS, retrying with exponential backoff until it
@@ -157,7 +159,7 @@ func loadVerifier(ctx context.Context, cfg mcpserver.Config, dst *mcpserver.Defe
 	wait := jwksRetryMin
 	for {
 		attemptCtx, cancelAttempt := context.WithCancel(ctx)
-		keyOption, err := auth.NewCachedKeyOption(attemptCtx, cfg.OAuthJWKSURL)
+		keyOption, err := newKeyOption(attemptCtx, cfg.OAuthJWKSURL)
 		if err == nil {
 			// attemptCtx owns the JWKS refresh loop and lives until ctx ends.
 			context.AfterFunc(ctx, cancelAttempt)
