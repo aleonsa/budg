@@ -57,6 +57,13 @@ listener privado (`PORT`, token estático) no cambia.
   ausente/no permitido o `sub` distinto devuelve `403`. Los logs solo registran
   el motivo genérico (`invalid` o `forbidden`), nunca tokens ni claims.
 
+El JWKS se carga en segundo plano con reintentos (2 s a 1 min): si Supabase no
+responde al arrancar, el listener privado funciona igual y `/mcp` público
+responde `503` con `Retry-After` hasta que el JWKS esté listo. El público
+desactiva la protección DNS-rebinding del SDK porque el túnel puede conectarse
+por loopback con el `Host` público; cada petición a `/mcp` ya exige OAuth.
+`MCP_OAUTH_ISSUER` no lleva `/` final (la comparación del `iss` es exacta).
+
 ## Variables de entorno
 
 | Variable | Requerida | Descripción |

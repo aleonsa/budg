@@ -148,8 +148,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		cfg.PublicResourceURL = resourceURL
 
 		issuer := strings.TrimSpace(getenv("MCP_OAUTH_ISSUER"))
-		if !isValidHTTPSURL(issuer, false) {
-			return Config{}, errors.New("MCP_OAUTH_ISSUER must be a valid https URL")
+		// jwt.WithIssuer compares exactly; a trailing slash would make every
+		// Supabase token fail with 401 and send Claude into a login loop.
+		if !isValidHTTPSURL(issuer, false) || strings.HasSuffix(issuer, "/") {
+			return Config{}, errors.New("MCP_OAUTH_ISSUER must be a valid https URL without a trailing slash")
 		}
 		cfg.OAuthIssuer = issuer
 
