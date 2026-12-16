@@ -284,3 +284,22 @@ func TestVerifyClaimsAcceptsWithinSkewAndRejectsPastSkew(t *testing.T) {
 		t.Fatal("token past 30s skew should be rejected")
 	}
 }
+
+func TestMiddlewareRejectsOAuthClientTokens(t *testing.T) {
+	keys := newSigningKeys(t)
+	handler := newVerifier(keys).Middleware(protectedHandler(t))
+
+	for name, value := range map[string]any{
+		"string client_id":     "claude-client-1",
+		"non-string client_id": 42,
+		"empty client_id":      "",
+	} {
+		token := keys.sign(t, func(b *jwt.Builder) *jwt.Builder {
+			return b.Claim("client_id", value)
+		})
+		rec := doRequest(handler, "Bearer "+token)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s: status = %d, want 401", name, rec.Code)
+		}
+	}
+}
