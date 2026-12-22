@@ -10,16 +10,20 @@ Este archivo da el orden y el contexto; el estado de cada tarea vive en su issue
 - Rol de base de datos propio, bitácora de cambios con deshacer y herramientas
   de cuentas, tarjetas y préstamos (#105–#108).
 
-## Conector para las apps de Claude
+## Conector para las apps de Claude (activo desde 2026-12-22)
 
 Especificación: [mcp-oauth-spec.md](mcp-oauth-spec.md). Activación:
 [mcp-claude-connector-rollout.md](mcp-claude-connector-rollout.md).
 
-1. Código en `main` y desplegado (#116).
-2. OAuth Server y cliente "Claude" en Supabase (#117).
-3. `budg-mcp` con el listener público (#118).
-4. Ruta del túnel y reglas WAF (#119).
-5. Conector en Claude y prueba de humo (#120).
+Publicado en `https://mcp-budg.eigencore.ai/mcp`, con escrituras habilitadas.
+Verificado con el conector: lectura, escritura con confirmación y deshacer
+(#116–#120).
+
+Pendiente de verificar:
+
+- El conector desde la app del celular.
+- En producción, que un token de la app web reciba 403 en el MCP y que un token
+  del conector reciba 401 en la API (hoy solo lo cubren pruebas unitarias).
 
 ## Después (sin fecha)
 
