@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -39,6 +40,11 @@ type Config struct {
 	Location           *time.Location
 	ToolTimeout        time.Duration
 	Toolsets           []string
+	PublicAddr         string
+	PublicResourceURL  string
+	OAuthIssuer        string
+	OAuthJWKSURL       string
+	OAuthClientIDs     []string
 }
 
 // LoadConfig reads configuration through getenv so tests do not touch the
@@ -121,7 +127,88 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	cfg.Toolsets = toolsets
 
+	if publicAddr := strings.TrimSpace(getenv("MCP_PUBLIC_ADDR")); publicAddr != "" {
+		_, pubPortStr, err := net.SplitHostPort(publicAddr)
+		if err != nil {
+			return Config{}, errors.New("MCP_PUBLIC_ADDR must be a valid host:port address")
+		}
+		pubPort, err := strconv.Atoi(pubPortStr)
+		if err != nil || pubPort < 1 || pubPort > 65535 {
+			return Config{}, errors.New("MCP_PUBLIC_ADDR port must be an integer between 1 and 65535")
+		}
+		if pubPort == port {
+			return Config{}, errors.New("MCP_PUBLIC_ADDR must use a different port than PORT")
+		}
+		cfg.PublicAddr = publicAddr
+
+		resourceURL := strings.TrimSpace(getenv("MCP_PUBLIC_RESOURCE_URL"))
+		if _, err := parsePublicResourceURL(resourceURL); err != nil {
+			return Config{}, errors.New("MCP_PUBLIC_RESOURCE_URL must be an https URL with path /mcp")
+		}
+		cfg.PublicResourceURL = resourceURL
+
+		issuer := strings.TrimSpace(getenv("MCP_OAUTH_ISSUER"))
+		// jwt.WithIssuer compares exactly; a trailing slash would make every
+		// Supabase token fail with 401 and send Claude into a login loop.
+		if !isValidHTTPSURL(issuer, false) || strings.HasSuffix(issuer, "/") {
+			return Config{}, errors.New("MCP_OAUTH_ISSUER must be a valid https URL without a trailing slash")
+		}
+		cfg.OAuthIssuer = issuer
+
+		jwksURL := strings.TrimSpace(getenv("MCP_OAUTH_JWKS_URL"))
+		if !isValidHTTPSURL(jwksURL, true) {
+			return Config{}, errors.New("MCP_OAUTH_JWKS_URL must be a valid https URL")
+		}
+		cfg.OAuthJWKSURL = jwksURL
+
+		clientIDs, err := parseClientIDs(getenv("MCP_OAUTH_CLIENT_IDS"))
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.OAuthClientIDs = clientIDs
+	}
+
 	return cfg, nil
+}
+
+func parsePublicResourceURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "/mcp" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("invalid public resource URL")
+	}
+	return u, nil
+}
+
+func isValidHTTPSURL(raw string, allowQuery bool) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false
+	}
+	if !allowQuery && (u.RawQuery != "" || u.ForceQuery) {
+		return false
+	}
+	return true
+}
+
+func parseClientIDs(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, errors.New("MCP_OAUTH_CLIENT_IDS must be a non-empty comma-separated list")
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	ids := make([]string, 0, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if id == "" {
+			return nil, errors.New("MCP_OAUTH_CLIENT_IDS must be a non-empty comma-separated list")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 func orDefault(value, fallback string) string {

@@ -22,6 +22,18 @@ type User struct {
 	Email string
 }
 
+// Claims holds the verified user identity and OAuth token metadata extracted
+// from a Supabase access token.
+type Claims struct {
+	User     User
+	ClientID string
+	// IsOAuthClient is true when the token carries a non-empty client_id claim
+	// of any type, i.e. it was issued to a third-party OAuth client. null or ""
+	// is treated as a normal session so a GoTrue quirk can't lock out the app.
+	IsOAuthClient bool
+	Expiration    time.Time
+}
+
 type contextKey struct{}
 
 var userContextKey = contextKey{}
@@ -50,6 +62,9 @@ func NewVerifier(keyOption jwt.ParseOption, cfg Config) *Verifier {
 	return &Verifier{keyOption: keyOption, issuer: cfg.Issuer, audience: cfg.Audience}
 }
 
+// initialFetchTimeout bounds the first JWKS download.
+var initialFetchTimeout = 10 * time.Second
+
 // NewCachedKeyOption builds a jwk.Cache-backed key option that refreshes the
 // JWKS on its own schedule so the process never blocks a request on network I/O
 // after the initial fetch.
@@ -58,10 +73,14 @@ func NewCachedKeyOption(ctx context.Context, jwksURL string) (jwt.ParseOption, e
 	if err != nil {
 		return nil, fmt.Errorf("create jwks cache: %w", err)
 	}
-	if err := cache.Register(ctx, jwksURL); err != nil {
+	// Register waits for the first successful fetch and does not return on a
+	// failed one, so bound the initial fetch; ctx still owns the cache.
+	fetchCtx, cancel := context.WithTimeout(ctx, initialFetchTimeout)
+	defer cancel()
+	if err := cache.Register(fetchCtx, jwksURL); err != nil {
 		return nil, fmt.Errorf("register jwks url: %w", err)
 	}
-	if _, err := cache.Refresh(ctx, jwksURL); err != nil {
+	if _, err := cache.Refresh(fetchCtx, jwksURL); err != nil {
 		return nil, fmt.Errorf("initial jwks refresh: %w", err)
 	}
 	set, err := cache.CachedSet(jwksURL)
@@ -71,8 +90,9 @@ func NewCachedKeyOption(ctx context.Context, jwksURL string) (jwt.ParseOption, e
 	return jwt.WithKeySet(set), nil
 }
 
-// Verify parses and validates a raw token string, returning the user identity.
-func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
+// VerifyClaims parses and validates a raw token string, returning the verified
+// user identity along with OAuth client_id and expiration claims.
+func (v *Verifier) VerifyClaims(_ context.Context, raw string) (Claims, error) {
 	token, err := jwt.Parse([]byte(raw),
 		v.keyOption,
 		jwt.WithValidate(true),
@@ -81,20 +101,42 @@ func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
 		jwt.WithAcceptableSkew(30*time.Second),
 	)
 	if err != nil {
-		return User{}, fmt.Errorf("verify token: %w", err)
+		return Claims{}, fmt.Errorf("verify token: %w", err)
 	}
 
 	sub, ok := token.Subject()
 	if !ok || sub == "" {
-		return User{}, errors.New("token has no subject")
+		return Claims{}, errors.New("token has no subject")
 	}
 
-	user := User{ID: sub}
+	claims := Claims{
+		User: User{ID: sub},
+	}
 	var email string
 	if err := token.Get("email", &email); err == nil {
-		user.Email = email
+		claims.User.Email = email
 	}
-	return user, nil
+	var rawClientID any
+	if err := token.Get("client_id", &rawClientID); err == nil {
+		claims.IsOAuthClient = rawClientID != nil && rawClientID != ""
+	}
+	var clientID string
+	if err := token.Get("client_id", &clientID); err == nil {
+		claims.ClientID = clientID
+	}
+	if exp, ok := token.Expiration(); ok {
+		claims.Expiration = exp
+	}
+	return claims, nil
+}
+
+// Verify parses and validates a raw token string, returning the user identity.
+func (v *Verifier) Verify(ctx context.Context, raw string) (User, error) {
+	claims, err := v.VerifyClaims(ctx, raw)
+	if err != nil {
+		return User{}, err
+	}
+	return claims.User, nil
 }
 
 // Middleware returns HTTP middleware that rejects requests without a valid
@@ -107,11 +149,14 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		user, err := v.Verify(r.Context(), raw)
-		if err != nil {
+		claims, err := v.VerifyClaims(r.Context(), raw)
+		// Tokens issued to third-party OAuth clients (e.g. the Claude MCP
+		// connector) are only valid for budg-mcp, never for the REST API.
+		if err != nil || claims.IsOAuthClient {
 			writeUnauthorized(w)
 			return
 		}
+		user := claims.User
 
 		next.ServeHTTP(w, r.WithContext(ContextWithUser(r.Context(), user)))
 	})
