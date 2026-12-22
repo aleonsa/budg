@@ -15,6 +15,7 @@ export const RecurringTransactionsPage = lazy(
   () => import('@/routes/recurring-transactions/RecurringTransactionsPage'),
 )
 export const LoginPage = lazy(() => import('@/routes/login/LoginPage'))
+export const OAuthConsentPage = lazy(() => import('@/routes/oauth/OAuthConsentPage'))
 
 export function RouteSuspense({ children }: { children: ReactNode }) {
   return (
