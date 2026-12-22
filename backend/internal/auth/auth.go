@@ -25,9 +25,13 @@ type User struct {
 // Claims holds the verified user identity and OAuth token metadata extracted
 // from a Supabase access token.
 type Claims struct {
-	User       User
-	ClientID   string
-	Expiration time.Time
+	User     User
+	ClientID string
+	// IsOAuthClient is true when the token carries a non-empty client_id claim
+	// of any type, i.e. it was issued to a third-party OAuth client. null or ""
+	// is treated as a normal session so a GoTrue quirk can't lock out the app.
+	IsOAuthClient bool
+	Expiration    time.Time
 }
 
 type contextKey struct{}
@@ -112,6 +116,10 @@ func (v *Verifier) VerifyClaims(_ context.Context, raw string) (Claims, error) {
 	if err := token.Get("email", &email); err == nil {
 		claims.User.Email = email
 	}
+	var rawClientID any
+	if err := token.Get("client_id", &rawClientID); err == nil {
+		claims.IsOAuthClient = rawClientID != nil && rawClientID != ""
+	}
 	var clientID string
 	if err := token.Get("client_id", &clientID); err == nil {
 		claims.ClientID = clientID
@@ -141,11 +149,14 @@ func (v *Verifier) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		user, err := v.Verify(r.Context(), raw)
-		if err != nil {
+		claims, err := v.VerifyClaims(r.Context(), raw)
+		// Tokens issued to third-party OAuth clients (e.g. the Claude MCP
+		// connector) are only valid for budg-mcp, never for the REST API.
+		if err != nil || claims.IsOAuthClient {
 			writeUnauthorized(w)
 			return
 		}
+		user := claims.User
 
 		next.ServeHTTP(w, r.WithContext(ContextWithUser(r.Context(), user)))
 	})
