@@ -1504,9 +1504,11 @@ const SEARCH_STOPWORDS = new Set([
   'cuantas',
   'gaste',
   'gasto',
-  'gastos',
   'pague',
   'compre',
+  'peso',
+  'pesos',
+  'mxn',
   'este',
   'esta',
   'estos',
@@ -1651,8 +1653,9 @@ export function parseSearchQuery(query: string, context: SearchParserContext): P
   // 1. Amount bounds (integer cents)
   const minMatch =
     consume(
-      /\b(?:mas\s+de|mayor(?:es)?\s+(?:a|que)|arriba\s+de)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?\b/,
-    ) ?? consume(/(?:^|\s)(>=?)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?\b/)
+      /\b(?:mas\s+de|mayor(?:es)?\s+(?:a|que)|arriba\s+de)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/,
+    ) ??
+    consume(/(?:^|\s)(>=?)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/)
   if (minMatch) {
     const isSymbol = minMatch[1] === '>' || minMatch[1] === '>='
     const inclusive = minMatch[1] === '>='
@@ -1671,8 +1674,9 @@ export function parseSearchQuery(query: string, context: SearchParserContext): P
 
   const maxMatch =
     consume(
-      /\b(?:menos\s+de|menor(?:es)?\s+(?:a|que)|abajo\s+de|debajo\s+de)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?\b/,
-    ) ?? consume(/(?:^|\s)(<=?)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?\b/)
+      /\b(?:menos\s+de|menor(?:es)?\s+(?:a|que)|abajo\s+de|debajo\s+de)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/,
+    ) ??
+    consume(/(?:^|\s)(<=?)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/)
   if (maxMatch) {
     const isSymbol = maxMatch[1] === '<' || maxMatch[1] === '<='
     const inclusive = maxMatch[1] === '<='
@@ -1750,19 +1754,9 @@ export function parseSearchQuery(query: string, context: SearchParserContext): P
     }
   }
 
-  // 3. Account type or explicitly prefixed account ("con crédito", "con débito", "con BBVA")
-  if (consume(/\b(?:(?:con|en|de)\s+)?(?:la\s+)?(?:tarjeta\s+de\s+)?(?:credito|tarjeta)\b/)) {
-    pushChip({
-      key: 'acc',
-      kind: 'accountType',
-      label: 'Crédito',
-      predicate: (tx, ctx) =>
-        ctx.accountsById.get(tx.accountId)?.type === 'credit' ||
-        (tx.type === 'transfer' &&
-          tx.transferToAccountId != null &&
-          ctx.accountsById.get(tx.transferToAccountId)?.type === 'credit'),
-    })
-  } else if (consume(/\b(?:(?:con|en|de)\s+)?(?:la\s+)?(?:tarjeta\s+de\s+)?debito\b/)) {
+  // 3. Account type or explicitly prefixed account ("con débito", "con crédito", "con BBVA")
+  // Check débito BEFORE crédito/tarjeta so "tarjeta de débito" never resolves as credit.
+  if (consume(/\b(?:(?:con|en|de)\s+)?(?:la\s+)?(?:tarjeta\s+de\s+)?debito\b/)) {
     pushChip({
       key: 'acc',
       kind: 'accountType',
@@ -1773,18 +1767,52 @@ export function parseSearchQuery(query: string, context: SearchParserContext): P
           tx.transferToAccountId != null &&
           ctx.accountsById.get(tx.transferToAccountId)?.type === 'debit'),
     })
+  } else if (
+    consume(
+      /\b(?:(?:con|en|de)\s+)?(?:la\s+)?(?:tarjeta\s+de\s+)?(?:credito|tarjeta)\b(?!\s+(?:hipotecari[oa]|infonavit|automotriz|de\s+auto|personal|educativ[oa]|de\s+regalo|metro|movilidad))/,
+    )
+  ) {
+    pushChip({
+      key: 'acc',
+      kind: 'accountType',
+      label: 'Crédito',
+      predicate: (tx, ctx) =>
+        ctx.accountsById.get(tx.accountId)?.type === 'credit' ||
+        (tx.type === 'transfer' &&
+          tx.transferToAccountId != null &&
+          ctx.accountsById.get(tx.transferToAccountId)?.type === 'credit'),
+    })
   } else {
-    // Try matching specific account preceded by "con" or "en" (e.g. "con bbva", "con 8830")
-    const sortedAccounts = [...context.accounts].sort((a, b) => b.name.length - a.name.length)
-    for (const acc of sortedAccounts) {
-      const candidates = [
-        normalizeText(acc.name),
-        normalizeText(acc.institution),
-        acc.last4 ? acc.last4.trim() : '',
-      ].filter((v) => v.length >= 2)
-      let matched = false
-      for (const cand of candidates) {
-        const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(cand)}\\b`)
+    // Match specific account preceded by "con" or "en":
+    // 1) exact account name (longest first so "BBVA Platino" beats "BBVA", while "BBVA" picks exact "BBVA"),
+    // 2) exact last4 digits,
+    // 3) institution name matching ALL accounts of that institution.
+    const sortedByName = [...context.accounts].sort((a, b) => b.name.length - a.name.length)
+    let accountMatched = false
+
+    for (const acc of sortedByName) {
+      const normName = normalizeText(acc.name)
+      if (normName.length < 2) continue
+      const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(normName)}\\b`)
+      if (consume(re)) {
+        pushChip({
+          key: `acc:${acc.id}`,
+          kind: 'account',
+          label: acc.name,
+          predicate: (tx) =>
+            tx.accountId === acc.id ||
+            (tx.type === 'transfer' && tx.transferToAccountId === acc.id),
+        })
+        accountMatched = true
+        break
+      }
+    }
+
+    if (!accountMatched) {
+      for (const acc of sortedByName) {
+        const digits = acc.last4.trim()
+        if (digits.length !== 4) continue
+        const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(digits)}\\b`)
         if (consume(re)) {
           pushChip({
             key: `acc:${acc.id}`,
@@ -1794,11 +1822,43 @@ export function parseSearchQuery(query: string, context: SearchParserContext): P
               tx.accountId === acc.id ||
               (tx.type === 'transfer' && tx.transferToAccountId === acc.id),
           })
-          matched = true
+          accountMatched = true
           break
         }
       }
-      if (matched) break
+    }
+
+    if (!accountMatched) {
+      const byInstitution = new Map<string, { label: string; ids: Set<ID> }>()
+      for (const acc of context.accounts) {
+        const normInst = normalizeText(acc.institution)
+        if (normInst.length < 2) continue
+        const existing = byInstitution.get(normInst)
+        if (existing) {
+          existing.ids.add(acc.id)
+        } else {
+          byInstitution.set(normInst, { label: acc.institution.trim(), ids: new Set([acc.id]) })
+        }
+      }
+      const sortedInsts = Array.from(byInstitution.entries()).sort(
+        (a, b) => b[0].length - a[0].length,
+      )
+      for (const [normInst, group] of sortedInsts) {
+        const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(normInst)}\\b`)
+        if (consume(re)) {
+          pushChip({
+            key: `inst:${normInst}`,
+            kind: 'account',
+            label: group.label,
+            predicate: (tx) =>
+              group.ids.has(tx.accountId) ||
+              (tx.type === 'transfer' &&
+                tx.transferToAccountId != null &&
+                group.ids.has(tx.transferToAccountId)),
+          })
+          break
+        }
+      }
     }
   }
 
@@ -1816,6 +1876,13 @@ export function parseSearchQuery(query: string, context: SearchParserContext): P
       kind: 'txType',
       label: 'Transferencias',
       predicate: (tx) => tx.type === 'transfer',
+    })
+  } else if (consume(/\b(?:gastos|egresos?)\b/)) {
+    pushChip({
+      key: 'type:expense',
+      kind: 'txType',
+      label: 'Gastos',
+      predicate: (tx) => tx.type === 'expense',
     })
   }
 

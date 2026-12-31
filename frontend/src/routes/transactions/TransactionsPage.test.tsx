@@ -326,8 +326,8 @@ describe('TransactionsPage', () => {
   it('renders grouped populated results with redesigned formatting', () => {
     renderPage()
 
-    expect(screen.getAllByText('$123.45')).toHaveLength(2)
-    expect(screen.getAllByText('+$2,500.00')).toHaveLength(2)
+    expect(screen.getAllByText('$123.45')).toHaveLength(3)
+    expect(screen.getAllByText('+$2,500.00')).toHaveLength(3)
     expect(screen.getByText('Supermercado')).toBeInTheDocument()
     expect(screen.getByText('Nómina mensual')).toBeInTheDocument()
     expect(screen.getByText('Alimentos, Cuenta Nómina, Mercado Central')).toBeInTheDocument()
@@ -343,7 +343,7 @@ describe('TransactionsPage', () => {
     const summary = screen.getByRole('region', { name: 'Resumen de búsqueda' })
     expect(within(summary).getByText('Recibiste')).toBeInTheDocument()
     expect(within(summary).getByText('$2,500.00')).toBeInTheDocument()
-    expect(within(summary).getByText(/en 1 movimiento/i)).toBeInTheDocument()
+    expect(within(summary).getByText(/en 1 ingreso/i)).toBeInTheDocument()
     expect(screen.queryByText('Supermercado')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Quitar filtro Más de $500' }))
@@ -683,9 +683,67 @@ describe('TransactionsPage', () => {
     const summary = screen.getByRole('region', { name: 'Resumen de búsqueda' })
     expect(within(summary).getByText('Moviste')).toBeInTheDocument()
     expect(within(summary).getByText('$400.00')).toBeInTheDocument()
-    expect(within(summary).getByText(/en 1 movimiento/i)).toBeInTheDocument()
+    expect(within(summary).getByText(/en 1 transferencia/i)).toBeInTheDocument()
     expect(screen.getByText('Ahorro mensual')).toBeInTheDocument()
     expect(screen.getByText('Entre cuentas, Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
     expect(screen.getByText('+$400.00')).toBeInTheDocument()
+  })
+
+  it('A1-1: excludes future MSI installments from Gastaste hero and matches count to expense denominator', async () => {
+    loadedQueries([
+      {
+        id: 'exp-past',
+        accountId: 'credit',
+        type: 'expense',
+        amount: 20_000,
+        categoryId: 'food',
+        date: '2026-07-10',
+        description: 'Laptop - mensualidad 1/12',
+        msiPurchaseId: 'msi-1',
+        isReconciled: true,
+        createdAt: '2026-07-10',
+      },
+      {
+        id: 'exp-future',
+        accountId: 'credit',
+        type: 'expense',
+        amount: 20_000,
+        categoryId: 'food',
+        date: '2099-08-10',
+        description: 'Laptop - mensualidad 2/12',
+        msiPurchaseId: 'msi-1',
+        isReconciled: false,
+        createdAt: '2026-07-10',
+      },
+      {
+        id: 'inc-match',
+        accountId: 'checking',
+        type: 'income',
+        amount: 50_000,
+        categoryId: 'salary',
+        date: '2026-07-10',
+        description: 'Reembolso Laptop',
+        isReconciled: true,
+        createdAt: '2026-07-10',
+      },
+    ])
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.type(screen.getByRole('textbox', { name: 'Buscar o preguntar' }), 'Laptop')
+    const summary = screen.getByRole('region', { name: 'Resumen de búsqueda' })
+    expect(within(summary).getByText('Gastaste')).toBeInTheDocument()
+    expect(within(summary).getByText('$200.00')).toBeInTheDocument()
+    expect(within(summary).getByText(/en 1 gasto\b/i)).toBeInTheDocument()
+    expect(within(summary).getByText(/\$200\.00 programados/i)).toBeInTheDocument()
+  })
+
+  it('A1-4: shows the monthly summary bar even when no search or filter is active', () => {
+    renderPage()
+
+    const monthSummary = screen.getByRole('region', { name: 'Resumen del mes' })
+    expect(monthSummary).toHaveTextContent('2 movimientos')
+    expect(monthSummary).toHaveTextContent('$123.45')
+    expect(monthSummary).toHaveTextContent('+$2,500.00')
   })
 })

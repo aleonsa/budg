@@ -10,7 +10,7 @@ import { DayGroupHeader, TransactionRow } from '@/features/transactions/Transact
 import { TransactionForm, type TransactionFormValue } from '@/features/transactions/TransactionForm'
 import { useFilteredTransactions } from '@/features/transactions/useFilteredTransactions'
 import { api } from '@/lib/api'
-import { formatDate, groupByDate } from '@/lib/date'
+import { formatDate, groupByDate, today } from '@/lib/date'
 import { formatMoney, formatMoneyWhole } from '@/lib/format'
 import { queryKeys } from '@/lib/query-keys'
 import { useAccounts, useCategories, useTransactions } from '@/hooks/useQueries'
@@ -567,20 +567,69 @@ function TransactionsContent({
   const hasAnyFilter =
     hasSearch || filters.type !== 'all' || Boolean(filters.accountId) || Boolean(filters.categoryId)
 
+  const refToday = today()
   const expenses = filtered.filter((t) => t.type === 'expense')
+  const realizedExpenses = expenses.filter((t) => t.date <= refToday)
+  const scheduledExpenses = expenses.filter((t) => t.date > refToday)
   const incomes = filtered.filter((t) => t.type === 'income')
   const transfers = filtered.filter((t) => t.type === 'transfer')
-  const totalSpent = expenses.reduce((sum, t) => sum + t.amount, 0)
+  const totalRealizedSpent = realizedExpenses.reduce((sum, t) => sum + t.amount, 0)
+  const totalScheduledSpent = scheduledExpenses.reduce((sum, t) => sum + t.amount, 0)
   const totalIncome = incomes.reduce((sum, t) => sum + t.amount, 0)
   const totalTransfer = transfers.reduce((sum, t) => sum + t.amount, 0)
 
-  const onlyIncome = totalSpent === 0 && totalIncome > 0
-  const onlyTransfers = totalSpent === 0 && totalIncome === 0 && totalTransfer > 0
-  const heroLabel = onlyIncome ? 'Recibiste' : onlyTransfers ? 'Moviste' : 'Gastaste'
-  const heroAmount = onlyIncome ? totalIncome : onlyTransfers ? totalTransfer : totalSpent
+  const onlyIncome =
+    realizedExpenses.length === 0 && scheduledExpenses.length === 0 && incomes.length > 0
+  const onlyTransfers =
+    realizedExpenses.length === 0 &&
+    scheduledExpenses.length === 0 &&
+    incomes.length === 0 &&
+    transfers.length > 0
+  const onlyScheduled =
+    realizedExpenses.length === 0 &&
+    scheduledExpenses.length > 0 &&
+    incomes.length === 0 &&
+    transfers.length === 0
+
+  const heroLabel = onlyIncome
+    ? 'Recibiste'
+    : onlyTransfers
+      ? 'Moviste'
+      : onlyScheduled
+        ? 'Programado'
+        : 'Gastaste'
+  const heroAmount = onlyIncome
+    ? totalIncome
+    : onlyTransfers
+      ? totalTransfer
+      : onlyScheduled
+        ? totalScheduledSpent
+        : totalRealizedSpent
+  const heroCount = onlyIncome
+    ? incomes.length
+    : onlyTransfers
+      ? transfers.length
+      : onlyScheduled
+        ? scheduledExpenses.length
+        : realizedExpenses.length
+  const heroUnit = onlyIncome
+    ? heroCount === 1
+      ? 'ingreso'
+      : 'ingresos'
+    : onlyTransfers
+      ? heroCount === 1
+        ? 'transferencia'
+        : 'transferencias'
+      : onlyScheduled
+        ? heroCount === 1
+          ? 'cargo futuro'
+          : 'cargos futuros'
+        : heroCount === 1
+          ? 'gasto'
+          : 'gastos'
   const avgExpense =
-    expenses.length > 1 && !onlyIncome && !onlyTransfers
-      ? Math.round(totalSpent / expenses.length)
+    !onlyIncome && !onlyTransfers && !onlyScheduled && realizedExpenses.length > 1
+      ? Math.round(totalRealizedSpent / realizedExpenses.length)
       : null
 
   const groups = groupByDate(filtered, (t) => t.date)
@@ -604,10 +653,36 @@ function TransactionsContent({
             {formatMoney(heroAmount)}
           </p>
           <p className="mt-0.5 text-[14px] text-[var(--mut)]">
-            en {filtered.length} {filtered.length === 1 ? 'movimiento' : 'movimientos'}
+            en {heroCount} {heroUnit}
             {avgExpense !== null ? `, ${formatMoneyWhole(avgExpense)} en promedio` : ''}
+            {!onlyScheduled && totalScheduledSpent > 0
+              ? ` · ${formatMoney(totalScheduledSpent)} programados`
+              : ''}
             {!onlyIncome && totalIncome > 0 ? ` · +${formatMoney(totalIncome)} ingresos` : ''}
+            {!onlyTransfers && transfers.length > 0
+              ? ` · ${transfers.length} ${transfers.length === 1 ? 'transferencia' : 'transferencias'}`
+              : ''}
           </p>
+        </section>
+      )}
+
+      {!hasAnyFilter && filtered.length > 0 && (
+        <section
+          aria-label="Resumen del mes"
+          className="flex flex-wrap items-center justify-between gap-2 px-1 pt-0.5 text-[12px] text-[var(--mut)]"
+        >
+          <span>
+            {filtered.length} {filtered.length === 1 ? 'movimiento' : 'movimientos'}
+          </span>
+          <span className="flex items-center gap-2.5 tabular-nums">
+            <span className="font-semibold text-[var(--fg)]">
+              {formatMoney(totalRealizedSpent)}
+            </span>
+            {totalScheduledSpent > 0 && <span>{formatMoney(totalScheduledSpent)} programados</span>}
+            {totalIncome > 0 && (
+              <span className="font-semibold text-[var(--pos)]">+{formatMoney(totalIncome)}</span>
+            )}
+          </span>
         </section>
       )}
 
