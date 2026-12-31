@@ -1,14 +1,16 @@
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Header } from '@/components/layout/Header'
+import { ChevronLeft, Plus } from 'lucide-react'
+import { EmptyState } from '@/components/common/EmptyState'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
-import { Badge, Button, Card, Input, Label } from '@/components/ui'
+import { Button, Input, Label } from '@/components/ui'
 import { useAccounts, useCategories } from '@/hooks/useQueries'
 import { loanApi, type Loan, type LoanInput, type LoanPayment } from '@/lib/api/loans'
-import { centsToInput, formatMoney, toCents } from '@/lib/format'
+import { centsToInput, formatMoney, formatMoneyWhole, toCents } from '@/lib/format'
 import { formatDate, today } from '@/lib/date'
 import { queryKeys } from '@/lib/query-keys'
+import type { Cents } from '@/types'
 
 type Action = 'create' | 'edit' | 'pay' | 'extra' | 'reconcile' | 'undo' | 'delete'
 type Fields = {
@@ -25,6 +27,7 @@ type Fields = {
   interest: string
   category: string
 }
+
 const emptyFields = (): Fields => ({
   account: '',
   description: '',
@@ -39,6 +42,7 @@ const emptyFields = (): Fields => ({
   interest: '',
   category: '',
 })
+
 const titles: Record<Action, string> = {
   create: 'Nuevo préstamo',
   edit: 'Editar préstamo',
@@ -47,6 +51,101 @@ const titles: Record<Action, string> = {
   reconcile: 'Conciliar saldo',
   undo: 'Deshacer registro',
   delete: 'Eliminar préstamo',
+}
+
+const shortDayMonthFmt = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short' })
+const longDayMonthFmt = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'long' })
+const shortMonthYearFmt = new Intl.DateTimeFormat('es-MX', { month: 'short', year: 'numeric' })
+const longMonthOnlyFmt = new Intl.DateTimeFormat('es-MX', { month: 'long' })
+
+function parseLocalDate(isoDate: string): Date {
+  const [year, month, day] = isoDate.split('-').map(Number)
+  return new Date(year, month - 1, day)
+}
+
+function formatLoanAmount(cents: Cents): string {
+  return Math.abs(cents) % 100 === 0 ? formatMoneyWhole(cents) : formatMoney(cents)
+}
+
+function formatShortDayMonth(isoDate: string): string {
+  return shortDayMonthFmt.format(parseLocalDate(isoDate)).replace(/\.$/, '')
+}
+
+function formatLongDayMonth(isoDate: string): string {
+  return longDayMonthFmt.format(parseLocalDate(isoDate))
+}
+
+function formatShortMonthYear(isoDate: string): string {
+  return shortMonthYearFmt.format(parseLocalDate(isoDate)).replace('.', '')
+}
+
+function formatLongMonthOnly(isoDate: string): string {
+  return longMonthOnlyFmt.format(parseLocalDate(isoDate))
+}
+
+function addMonthsIso(isoDate: string, monthsToAdd: number): string {
+  const [year, month, day] = isoDate.split('-').map(Number)
+  const d = new Date(year, month - 1 + monthsToAdd, Math.min(day, 28))
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+interface CurvePreview {
+  baseBalances: Cents[]
+  fastBalances: Cents[]
+  interestSavedCents: Cents
+  monthsSaved: number
+  basePayoffIso: string
+  fastPayoffIso: string
+}
+
+function simulateBalanceCurve(loan: Loan, pending: LoanPayment[], extraCents: Cents): CurvePreview {
+  const monthlyRate = loan.annualRateBps / 10_000 / 12
+  const quota = loan.monthlyPaymentCents
+  const maxSteps = Math.max(pending.length, loan.termMonths, 1)
+
+  const run = (startBalance: Cents) => {
+    const balances: Cents[] = [startBalance]
+    let balance = startBalance
+    let totalInterest = 0
+    while (balance > 0 && balances.length <= maxSteps + 12) {
+      const interest = Math.round(balance * monthlyRate)
+      const payment = Math.min(balance + interest, quota > interest ? quota : balance + interest)
+      const principalPaid = Math.max(1, payment - interest)
+      totalInterest += interest
+      balance = Math.max(0, balance - principalPaid)
+      balances.push(balance)
+    }
+    return { balances, totalInterest, months: balances.length - 1 }
+  }
+
+  const base = run(loan.remainingCents)
+  const fast = run(Math.max(0, loan.remainingCents - Math.max(0, extraCents)))
+  const startIso = pending[0]?.dueDate ?? today()
+  const basePayoffIso =
+    pending[pending.length - 1]?.dueDate ?? addMonthsIso(startIso, Math.max(0, base.months - 1))
+  const fastPayoffIso =
+    fast.months <= 0 ? today() : addMonthsIso(startIso, Math.max(0, fast.months - 1))
+
+  return {
+    baseBalances: base.balances,
+    fastBalances: fast.balances,
+    interestSavedCents: Math.max(0, base.totalInterest - fast.totalInterest),
+    monthsSaved: Math.max(0, base.months - fast.months),
+    basePayoffIso,
+    fastPayoffIso,
+  }
+}
+
+function buildSvgPath(balances: Cents[], totalMonths: number, maxBalance: Cents): string {
+  if (balances.length === 0 || maxBalance <= 0) return 'M4 146 L308 146'
+  const denomMonths = Math.max(1, totalMonths)
+  return balances
+    .map((bal, idx) => {
+      const x = 4 + (idx / denomMonths) * 304
+      const y = 146 - (Math.max(0, bal) / maxBalance) * 138
+      return `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`
+    })
+    .join(' ')
 }
 
 function Field({
@@ -76,6 +175,45 @@ function Field({
   )
 }
 
+function LoansTopBar({
+  title,
+  backTo,
+  mobileOnlyBack,
+  onCreate,
+}: {
+  title: string
+  backTo: string
+  mobileOnlyBack: boolean
+  onCreate?: () => void
+}) {
+  return (
+    <header className="flex min-h-[44px] items-center gap-1 pt-2">
+      <Link
+        to={backTo}
+        aria-label="Volver"
+        className={`-ml-2.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--fg)] transition-transform active:scale-95 motion-reduce:transition-none ${
+          mobileOnlyBack ? 'sm:hidden' : ''
+        }`}
+      >
+        <ChevronLeft className="h-6 w-6" aria-hidden="true" />
+      </Link>
+      <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold tracking-[-0.02em] text-[var(--fg)]">
+        {title}
+      </h1>
+      {onCreate && (
+        <button
+          type="button"
+          onClick={onCreate}
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60 active:scale-[0.98] motion-reduce:transition-none"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Nuevo préstamo</span>
+        </button>
+      )}
+    </header>
+  )
+}
+
 export default function LoansPage() {
   const { loanId } = useParams()
   const navigate = useNavigate()
@@ -93,9 +231,10 @@ export default function LoansPage() {
   const [selectedPayment, setSelectedPayment] = useState<LoanPayment | null>(null)
   const [error, setError] = useState('')
   const operationKey = useRef('')
+
   const loan = detailQ.data?.loan
-  const payments = detailQ.data?.payments ?? []
-  const pending = payments.filter((p) => p.status === 'pending')
+  const payments = useMemo(() => detailQ.data?.payments ?? [], [detailQ.data?.payments])
+  const pending = useMemo(() => payments.filter((p) => p.status === 'pending'), [payments])
   const accounts = (accountsQ.data ?? []).filter(
     (a) => a.isActive && a.type === 'debit' && a.currency === 'MXN' && a.balanceTrackingEnabled,
   )
@@ -108,6 +247,7 @@ export default function LoansPage() {
       ),
     )
   }
+
   const mutation = useMutation({
     mutationFn: async ({ mode, input }: { mode: Action; input: Fields }) => {
       const principal = toCents(input.principal)
@@ -164,7 +304,7 @@ export default function LoansPage() {
     },
   })
 
-  function open(mode: Action, payment?: LoanPayment) {
+  function open(mode: Action, payment?: LoanPayment, prefillExtraCents?: Cents) {
     mutation.reset()
     setError('')
     operationKey.current = crypto.randomUUID()
@@ -176,7 +316,10 @@ export default function LoansPage() {
       values.lender = loan.lender ?? ''
       values.principal = centsToInput(loan.remainingCents)
     }
-    if (mode === 'extra') values.principal = ''
+    if (mode === 'extra') {
+      values.principal =
+        prefillExtraCents && prefillExtraCents > 0 ? centsToInput(prefillExtraCents) : ''
+    }
     if (payment) {
       values.principal = centsToInput(payment.principalCents)
       values.total = centsToInput(payment.totalCents)
@@ -185,10 +328,12 @@ export default function LoansPage() {
     setFields(values)
     setAction(mode)
   }
+
   function change(key: keyof Fields, value: string) {
     setFields((f) => ({ ...f, [key]: value }))
     setError('')
   }
+
   function submit() {
     if (!action) return
     const money = (v: string, zero = false) =>
@@ -239,6 +384,7 @@ export default function LoansPage() {
     }
     mutation.mutate({ mode: action, input: fields })
   }
+
   const field = (key: keyof Fields, label: string, type = 'text') => (
     <Field
       key={key}
@@ -249,140 +395,313 @@ export default function LoansPage() {
       onChange={(v) => change(key, v)}
     />
   )
-  const selectClass = 'h-9 w-full rounded-md border border-input bg-background px-3 text-sm'
+
+  const selectClass =
+    'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]'
+
   const latestHistory = [...payments]
     .filter((p) => p.status !== 'pending')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
 
+  const recentPaymentsForCard = useMemo(() => {
+    const paidRecent = [...payments]
+      .filter((p) => p.status !== 'pending')
+      .sort((a, b) => (b.paidAt ?? b.dueDate).localeCompare(a.paidAt ?? a.dueDate))
+      .slice(0, 3)
+    return pending[0] ? [pending[0], ...paidRecent] : paidRecent
+  }, [payments, pending])
+
   return (
-    <>
-      <Header
+    <div className="space-y-4 pb-6">
+      <LoansTopBar
         title={loan?.description ?? 'Préstamos'}
-        subtitle="Capital, intereses y aportaciones"
-        action={
-          <Button size="sm" onClick={() => open('create')}>
-            Nuevo préstamo
-          </Button>
-        }
+        backTo={loanId ? '/loans' : '/more'}
+        mobileOnlyBack={!loanId}
+        onCreate={!loanId ? () => open('create') : undefined}
       />
-      <main className="mx-auto max-w-5xl space-y-4 p-3">
-        <p className="text-xs text-muted-foreground">
-          Seguimiento de capital e intereses. Proyecciones mensuales estimadas; confirma aplicación
-          de abonos y saldo con tu financiera. Seguros anuales se registran aparte.
-        </p>
-        {(listQ.isLoading || (loanId && detailQ.isLoading)) && <p>Cargando…</p>}
-        {(listQ.isError || detailQ.isError || accountsQ.isError) && (
-          <p role="alert">No se pudieron cargar los préstamos o cuentas.</p>
-        )}
-        {!loanId && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            {(listQ.data ?? []).map((item) => (
-              <Card key={item.id} className="space-y-2 p-4">
-                <Link to={`/loans/${item.id}`} className="font-medium underline">
-                  {item.description}
-                </Link>
-                <p className="text-xs text-muted-foreground">
-                  {item.lender} · {(item.annualRateBps / 100).toFixed(2)}% anual
-                </p>
-                <p className="text-xl font-semibold">{formatMoney(item.remainingCents)}</p>
-                <p className="text-xs">
-                  Capital pendiente · Pago P&amp;I {formatMoney(item.monthlyPaymentCents)}
-                </p>
-                <Badge accent={item.status === 'paid_off' ? 'green' : 'blue'}>
-                  {item.status === 'paid_off' ? 'Liquidado' : 'Activo'}
-                </Badge>
-              </Card>
-            ))}
-            {listQ.data?.length === 0 && (
-              <p>Agrega tu financiamiento para generar tabla de amortización.</p>
-            )}
-          </div>
-        )}
-        {loan && (
-          <>
-            <Link to="/loans" className="text-sm underline">
-              ← Todos los préstamos
-            </Link>
-            <Card className="space-y-3 p-4">
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Metric label="Capital pendiente" value={formatMoney(loan.remainingCents)} />
-                <Metric
-                  label="Capital amortizado"
-                  value={formatMoney(loan.principalCents - loan.remainingCents)}
-                />
-                <Metric
-                  label="Interés pagado"
-                  value={formatMoney(
-                    payments.reduce((sum, p) => sum + (p.paidInterestCents ?? 0), 0),
-                  )}
-                />
-              </div>
-              <p className="text-xs text-muted-foreground">
-                {loan.lender} · {(loan.annualRateBps / 100).toFixed(2)}% anual · Capital inicial{' '}
-                {formatMoney(loan.principalCents)} · Cuenta:{' '}
-                {accountsQ.data?.find((a) => a.id === loan.accountId)?.name}
-              </p>
-              <progress
-                className="w-full"
-                value={Math.max(0, loan.principalCents - loan.remainingCents)}
-                max={loan.principalCents}
-                aria-label="Capital amortizado"
-              />
-              <p className="text-sm">
-                {pending[0]
-                  ? `Próximo pago P&I: ${formatMoney(pending[0].totalCents)} · ${formatDate(pending[0].dueDate)}`
-                  : 'Préstamo liquidado'}
-                {pending.length > 0 && ` · ${pending.length} mensualidades pendientes`}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {pending[0] && (
-                  <Button onClick={() => open('pay', pending[0])}>Registrar mensualidad</Button>
-                )}
-                {loan.remainingCents > 0 && (
-                  <Button variant="outline" onClick={() => open('extra')}>
-                    Aportar a capital
-                  </Button>
-                )}
-                <Button variant="outline" onClick={() => open('reconcile')}>
-                  Conciliar saldo
+
+      {(listQ.isLoading || (loanId && detailQ.isLoading)) && (
+        <div className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)]" />
+          <div className="h-44 animate-pulse rounded-[20px] bg-[var(--surf)]" />
+        </div>
+      )}
+
+      {(listQ.isError || detailQ.isError || accountsQ.isError) && (
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
+          No se pudieron cargar los préstamos o cuentas.
+        </div>
+      )}
+
+      {!loanId && !listQ.isLoading && !listQ.isError && (
+        <div className="space-y-3">
+          {listQ.data?.length === 0 ? (
+            <EmptyState
+              title="Sin préstamos registrados"
+              description="Agrega tu financiamiento para generar tabla de amortización."
+              action={
+                <Button size="lg" className="rounded-full" onClick={() => open('create')}>
+                  Nuevo préstamo
                 </Button>
-                <Button variant="ghost" onClick={() => open('edit')}>
-                  Editar cuenta / nombre
-                </Button>
-                {latestHistory && (
-                  <Button variant="ghost" onClick={() => open('undo', latestHistory)}>
-                    Deshacer último registro
-                  </Button>
-                )}
-                {payments.every((p) => p.status === 'pending') && (
-                  <Button variant="ghost" onClick={() => open('delete')}>
-                    Eliminar
-                  </Button>
-                )}
+              }
+            />
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2">
+              {(listQ.data ?? []).map((item) => {
+                const paidPct =
+                  item.principalCents > 0
+                    ? Math.min(
+                        100,
+                        Math.max(
+                          0,
+                          ((item.principalCents - item.remainingCents) / item.principalCents) * 100,
+                        ),
+                      )
+                    : 100
+                return (
+                  <Link
+                    key={item.id}
+                    to={`/loans/${item.id}`}
+                    className="block rounded-[20px] bg-[var(--surf)] p-4 transition-transform active:scale-[0.99] motion-reduce:transition-none"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-[16px] font-semibold text-[var(--fg)]">
+                          {item.description}
+                        </p>
+                        <p className="mt-0.5 text-xs text-[var(--mut)]">
+                          {item.lender ? `${item.lender} · ` : ''}
+                          {(item.annualRateBps / 100).toFixed(2)}% anual
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          item.status === 'paid_off'
+                            ? 'bg-[var(--sal)] text-[var(--pos)]'
+                            : 'bg-[var(--pet)] text-[var(--peti)]'
+                        }`}
+                      >
+                        {item.status === 'paid_off' ? 'Liquidado' : 'Activo'}
+                      </span>
+                    </div>
+                    <p className="mt-3 text-[28px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--fg)]">
+                      {formatLoanAmount(item.remainingCents)}
+                    </p>
+                    <p className="mt-0.5 text-xs text-[var(--mut)] tabular-nums">
+                      Capital pendiente · Pago P&amp;I {formatMoney(item.monthlyPaymentCents)}
+                    </p>
+                    <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[var(--track)]">
+                      <div
+                        className="h-full rounded-full bg-[var(--petv)]"
+                        style={{ width: `${paidPct}%` }}
+                      />
+                    </div>
+                  </Link>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {loan && (
+        <div className="space-y-5">
+          {/* Hero */}
+          <section className="pt-1">
+            <p className="text-[15px] text-[var(--mut)]">Te falta pagar</p>
+            <p className="mt-0.5 text-[44px] font-semibold leading-[1.08] tracking-[-0.04em] tabular-nums text-[var(--fg)] sm:text-[52px]">
+              {formatLoanAmount(loan.remainingCents)}
+            </p>
+            <p className="mt-0.5 text-[14px] text-[var(--mut)] tabular-nums">
+              {pending.length > 0
+                ? `${pending.length} ${pending.length === 1 ? 'pago' : 'pagos'} de ${formatLoanAmount(pending[0].totalCents)}, el siguiente es el ${formatShortDayMonth(pending[0].dueDate)}`
+                : 'Préstamo liquidado'}
+            </p>
+          </section>
+
+          {/* Interactive Prepayment Simulator Card */}
+          {pending.length > 0 && loan.remainingCents > 0 && (
+            <LoanCalculator
+              key={`${loan.id}-${loan.remainingCents}-${pending.length}`}
+              loan={loan}
+              pending={pending}
+              onApplyExtra={(amountCents) => open('extra', undefined, amountCents)}
+            />
+          )}
+
+          {/* Tus pagos */}
+          {recentPaymentsForCard.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                Tus pagos
+              </h2>
+              <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
+                {recentPaymentsForCard.map((p) => {
+                  const principalPart = p.paidPrincipalCents ?? p.principalCents
+                  const interestPart = p.paidInterestCents ?? p.interestCents
+                  const denom = Math.max(1, principalPart + interestPart)
+                  const principalPct = Math.min(100, Math.max(0, (principalPart / denom) * 100))
+                  const isNext = p.status === 'pending'
+                  const statusLabel =
+                    p.status === 'pending' ? 'Siguiente' : p.status === 'paid' ? 'Pagado' : 'Ajuste'
+                  const statusColor =
+                    p.status === 'paid'
+                      ? 'text-[var(--pos)]'
+                      : p.status === 'adjustment'
+                        ? 'text-[var(--warn)]'
+                        : 'text-[var(--mut)]'
+
+                  return (
+                    <div key={p.id} className="py-3">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="font-medium text-[var(--fg)]">
+                          {p.sequence > 0
+                            ? formatLongDayMonth(p.paidAt ?? p.dueDate)
+                            : p.status === 'adjustment'
+                              ? `Conciliación · ${formatLongDayMonth(p.paidAt ?? p.dueDate)}`
+                              : `Abono a capital · ${formatLongDayMonth(p.paidAt ?? p.dueDate)}`}
+                        </span>
+                        <span className={`text-[13px] font-semibold ${statusColor}`}>
+                          {statusLabel}
+                        </span>
+                      </div>
+                      <div aria-hidden="true" className="my-2 flex h-2 gap-[2px]">
+                        <span
+                          className="rounded-[4px] bg-[var(--petv)]"
+                          style={{ width: `${principalPct}%` }}
+                        />
+                        {interestPart > 0 && (
+                          <span className="flex-1 rounded-[4px] bg-[var(--terrv)]" />
+                        )}
+                      </div>
+                      <p className="text-[13px] tabular-nums text-[var(--mut)]">
+                        {formatLoanAmount(principalPart)} a capital
+                        {interestPart > 0 ? `, ${formatLoanAmount(interestPart)} de interés` : ''}
+                        {isNext && p.totalCents > principalPart + interestPart
+                          ? ` · Total ${formatMoney(p.totalCents)}`
+                          : ''}
+                      </p>
+                    </div>
+                  )
+                })}
               </div>
-            </Card>
-            {pending.length > 0 && (
-              <LoanCalculator
-                key={`${loan.id}-${loan.remainingCents}-${pending.length}`}
-                loan={loan}
+
+              {pending[0] && (
+                <button
+                  type="button"
+                  onClick={() => open('pay', pending[0])}
+                  className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
+                >
+                  Registrar el pago de {formatLongMonthOnly(pending[0].dueDate)}
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* Preserved Summary & Management Controls */}
+          <section className="space-y-3 rounded-[20px] bg-[var(--surf)] p-4">
+            <div className="grid grid-cols-3 gap-2">
+              <Metric
+                label="Capital amortizado"
+                value={formatMoney(loan.principalCents - loan.remainingCents)}
               />
-            )}
-            <Card className="overflow-x-auto p-3">
-              <h2 className="mb-2 font-medium">Amortización e historial</h2>
-              <table className="w-full whitespace-nowrap text-right text-xs">
+              <Metric
+                label="Interés pagado"
+                value={formatMoney(
+                  payments.reduce((sum, p) => sum + (p.paidInterestCents ?? 0), 0),
+                )}
+              />
+              <Metric label="Capital inicial" value={formatMoney(loan.principalCents)} />
+            </div>
+            <p className="text-xs text-[var(--mut)]">
+              {loan.lender ? `${loan.lender} · ` : ''}
+              {(loan.annualRateBps / 100).toFixed(2)}% anual · Cuenta:{' '}
+              {accountsQ.data?.find((a) => a.id === loan.accountId)?.name ?? 'Sin cuenta'}
+            </p>
+            <progress
+              className="h-2 w-full overflow-hidden rounded-full accent-[var(--petv)]"
+              value={Math.max(0, loan.principalCents - loan.remainingCents)}
+              max={loan.principalCents}
+              aria-label="Capital amortizado"
+            />
+            <div className="flex flex-wrap gap-2 pt-1">
+              {pending[0] && (
+                <button
+                  type="button"
+                  onClick={() => open('pay', pending[0])}
+                  className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+                >
+                  Registrar mensualidad
+                </button>
+              )}
+              {loan.remainingCents > 0 && (
+                <button
+                  type="button"
+                  onClick={() => open('extra')}
+                  className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+                >
+                  Aportar a capital
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => open('reconcile')}
+                className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+              >
+                Conciliar saldo
+              </button>
+              <button
+                type="button"
+                onClick={() => open('edit')}
+                className="min-h-[44px] rounded-full px-3.5 text-xs font-medium text-[var(--fg)] hover:bg-[var(--ctrl)]"
+              >
+                Editar cuenta / nombre
+              </button>
+              {latestHistory && (
+                <button
+                  type="button"
+                  onClick={() => open('undo', latestHistory)}
+                  className="min-h-[44px] rounded-full px-3.5 text-xs font-medium text-[var(--neg)] hover:bg-[var(--ros)]"
+                >
+                  Deshacer último registro
+                </button>
+              )}
+              {payments.every((p) => p.status === 'pending') && (
+                <button
+                  type="button"
+                  onClick={() => open('delete')}
+                  className="min-h-[44px] rounded-full px-3.5 text-xs font-medium text-[var(--neg)] hover:bg-[var(--ros)]"
+                >
+                  Eliminar
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Full Amortization Schedule */}
+          <details className="rounded-[20px] bg-[var(--surf)] p-4">
+            <summary className="flex min-h-[44px] cursor-pointer items-center justify-between text-sm font-semibold text-[var(--fg)]">
+              <span>Amortización e historial ({payments.length})</span>
+            </summary>
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full whitespace-nowrap text-right text-xs tabular-nums">
                 <thead>
-                  <tr>
+                  <tr className="text-[var(--mut)]">
                     <th className="p-2 text-left">Pago</th>
-                    <th>Fecha</th>
-                    <th>Capital</th>
-                    <th>Interés</th>
-                    <th>Total P&amp;I / real</th>
-                    <th>Estado</th>
+                    <th className="p-2">Fecha</th>
+                    <th className="p-2">Capital</th>
+                    <th className="p-2">Interés</th>
+                    <th className="p-2">Total P&amp;I / real</th>
+                    <th className="p-2">Estado</th>
                   </tr>
                 </thead>
                 <tbody>
                   {payments.map((p) => (
-                    <tr key={p.id} className="border-t border-border">
+                    <tr key={p.id} className="border-t border-[var(--line)]/50">
                       <td className="p-2 text-left">
                         {p.sequence > 0
                           ? p.sequence
@@ -390,11 +709,13 @@ export default function LoansPage() {
                             ? 'Conciliación'
                             : 'Abono a capital'}
                       </td>
-                      <td>{formatDate(p.paidAt ?? p.dueDate)}</td>
-                      <td>{formatMoney(p.paidPrincipalCents ?? p.principalCents)}</td>
-                      <td>{formatMoney(p.paidInterestCents ?? p.interestCents)}</td>
-                      <td>{formatMoney(p.paidTotalCents ?? p.totalCents)}</td>
-                      <td>
+                      <td className="p-2">{formatDate(p.paidAt ?? p.dueDate)}</td>
+                      <td className="p-2">
+                        {formatMoney(p.paidPrincipalCents ?? p.principalCents)}
+                      </td>
+                      <td className="p-2">{formatMoney(p.paidInterestCents ?? p.interestCents)}</td>
+                      <td className="p-2">{formatMoney(p.paidTotalCents ?? p.totalCents)}</td>
+                      <td className="p-2">
                         {p.status === 'pending'
                           ? 'Pendiente'
                           : p.status === 'paid'
@@ -405,10 +726,16 @@ export default function LoansPage() {
                   ))}
                 </tbody>
               </table>
-            </Card>
-          </>
-        )}
-      </main>
+            </div>
+          </details>
+
+          <p className="text-xs text-[var(--mut)]">
+            Seguimiento de capital e intereses. Proyecciones mensuales estimadas; confirma
+            aplicación de abonos y saldo con tu financiera. Seguros anuales se registran aparte.
+          </p>
+        </div>
+      )}
+
       <MockActionPanel
         open={action !== null}
         title={action ? titles[action] : ''}
@@ -455,21 +782,27 @@ export default function LoansPage() {
             <>
               {field('description', 'Nombre')}
               {field('lender', 'Financiera')}
-              <Label htmlFor="loan-account">Cuenta de pago (débito MXN)</Label>
-              <select
-                id="loan-account"
-                className={selectClass}
-                value={fields.account}
-                onChange={(e) => change('account', e.target.value)}
-              >
-                <option value="">Elegir cuenta</option>
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-              {!accounts.length && <p>Activa seguimiento de saldo en una cuenta débito MXN.</p>}
+              <div className="space-y-1">
+                <Label htmlFor="loan-account">Cuenta de pago (débito MXN)</Label>
+                <select
+                  id="loan-account"
+                  className={selectClass}
+                  value={fields.account}
+                  onChange={(e) => change('account', e.target.value)}
+                >
+                  <option value="">Elegir cuenta</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {!accounts.length && (
+                <p className="text-xs text-[var(--mut)]">
+                  Activa seguimiento de saldo en una cuenta débito MXN.
+                </p>
+              )}
             </>
           )}
           {action === 'create' && (
@@ -483,7 +816,7 @@ export default function LoansPage() {
               {field('months', 'Plazo (meses)', 'number')}
               {field('monthly', 'Pago mensual de capital + interés (MXN)', 'number')}
               {field('day', 'Día de vencimiento', 'number')}
-              <p className="text-xs text-muted-foreground">
+              <p className="text-xs text-[var(--mut)]">
                 Cotización K4: $6,404.28 P&amp;I; el cobro del primer año incluye además $336.90 de
                 seguro de vida. Confirma mensualidad con financiera al pagar seguro auto al contado.
               </p>
@@ -510,7 +843,7 @@ export default function LoansPage() {
               'number',
             )}
           {(action === 'pay' || action === 'extra') && (
-            <>
+            <div className="space-y-1">
               <Label htmlFor="loan-category">Categoría del movimiento</Label>
               <select
                 id="loan-category"
@@ -525,118 +858,267 @@ export default function LoansPage() {
                   </option>
                 ))}
               </select>
-            </>
+            </div>
           )}
           {action === 'reconcile' && loan && (
-            <p className="text-sm">
+            <p className="text-sm tabular-nums text-[var(--fg)]">
               Diferencia: {formatMoney(toCents(fields.principal || '0') - loan.remainingCents)}{' '}
               (saldo banco − Budg).
             </p>
           )}
           {(error || mutation.isError) && (
-            <p role="alert" className="text-sm text-destructive">
+            <p role="alert" className="text-sm text-[var(--neg)]">
               {error || mutation.error?.message}
             </p>
           )}
         </div>
       </MockActionPanel>
-    </>
+    </div>
   )
 }
 
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div>
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className="text-lg font-semibold tabular-nums">{value}</p>
+      <p className="text-xs text-[var(--mut)]">{label}</p>
+      <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--fg)] sm:text-base">
+        {value}
+      </p>
     </div>
   )
 }
 
-function LoanCalculator({ loan }: { loan: Loan }) {
+function LoanCalculator({
+  loan,
+  pending,
+  onApplyExtra,
+}: {
+  loan: Loan
+  pending: LoanPayment[]
+  onApplyExtra: (amountCents: Cents) => void
+}) {
+  const maxSliderPesos = Math.max(
+    1_000,
+    Math.min(
+      Math.round(loan.remainingCents / 100),
+      Math.max(80_000, Math.round(loan.remainingCents / 100)),
+    ),
+  )
+  const stepPesos = maxSliderPesos >= 10_000 ? 1_000 : 100
+  const [sliderPesos, setSliderPesos] = useState(0)
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(today)
+
   const simulation = useMutation({
     mutationFn: () => loanApi.calculate(loan.id, { amountCents: toCents(amount), date }),
   })
+
+  const typedCents = Number.isFinite(Number(amount)) && Number(amount) > 0 ? toCents(amount) : 0
+  const activeExtraCents = typedCents > 0 ? typedCents : sliderPesos * 100
+
+  const preview = useMemo(
+    () => simulateBalanceCurve(loan, pending, activeExtraCents),
+    [loan, pending, activeExtraCents],
+  )
+
+  const backendData = simulation.data
+  const effectiveMonthsSaved = backendData ? backendData.monthsSaved : preview.monthsSaved
+  const effectiveInterestSaved = backendData
+    ? backendData.interestSavedCents
+    : preview.interestSavedCents
+  const effectivePayoffIso = backendData ? backendData.newPayoffDate : preview.fastPayoffIso
+
+  const fastCurveBalances =
+    backendData && backendData.schedule.length > 0
+      ? [
+          Math.max(0, loan.remainingCents - activeExtraCents),
+          ...backendData.schedule.map((row) => row.remainingCents),
+        ]
+      : preview.fastBalances
+
+  const totalBaseMonths = Math.max(1, preview.baseBalances.length - 1)
+  const basePath = buildSvgPath(preview.baseBalances, totalBaseMonths, loan.remainingCents)
+  const fastPath = buildSvgPath(fastCurveBalances, totalBaseMonths, loan.remainingCents)
+  const fastEndX = 4 + (Math.max(0, fastCurveBalances.length - 1) / totalBaseMonths) * 304
+  const areaPath = `${fastPath} L${fastEndX.toFixed(1)} 146 L4 146 Z`
+
   const valid = Number.isFinite(Number(amount)) && Number(amount) > 0 && !!date
+
   return (
-    <Card className="space-y-3 p-4">
-      <h2 className="font-medium">Simular aportación a capital</h2>
-      <p className="text-xs text-muted-foreground">
-        Mantiene pago P&amp;I y reduce plazo. Aportaciones futuras suponen mensualidades previas
-        pagadas; cálculo mensual aproximado, sin interés diario, comisiones ni seguros.
-      </p>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field
-          name="simulate-amount"
-          label="Monto (MXN)"
-          type="number"
-          value={amount}
-          onChange={(v) => {
-            setAmount(v)
-            simulation.reset()
-          }}
-        />
-        <Field
-          name="simulate-date"
-          label="Fecha de aportación"
-          type="date"
-          value={date}
-          onChange={(v) => {
-            setDate(v)
-            simulation.reset()
-          }}
-        />
-        <Button
-          className="self-end"
-          disabled={!valid || simulation.isPending}
-          onClick={() => simulation.mutate()}
-        >
-          Simular
-        </Button>
+    <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
+      <div className="flex items-baseline justify-between gap-2">
+        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+          Si abonas a capital
+        </h2>
+        <span className="text-[20px] font-semibold tabular-nums text-[var(--fg)]">
+          {formatLoanAmount(activeExtraCents)}
+        </span>
       </div>
-      {simulation.isError && <p role="alert">{simulation.error.message}</p>}
-      {simulation.data && (
-        <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Metric
-              label="Interés estimado ahorrado"
-              value={formatMoney(simulation.data.interestSavedCents)}
-            />
-            <Metric label="Meses menos" value={String(simulation.data.monthsSaved)} />
-            <Metric
-              label="Liquidación estimada"
-              value={formatDate(simulation.data.newPayoffDate)}
-            />
-          </div>
-          <details>
-            <summary className="cursor-pointer text-sm">Ver tabla simulada</summary>
-            <div className="max-h-72 overflow-auto">
-              <table className="w-full text-right text-xs">
-                <thead>
-                  <tr>
-                    <th>Fecha</th>
-                    <th>Capital</th>
-                    <th>Interés</th>
-                    <th>Saldo</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {simulation.data.schedule.map((r) => (
-                    <tr key={r.sequence}>
-                      <td>{formatDate(r.dueDate)}</td>
-                      <td>{formatMoney(r.principalCents)}</td>
-                      <td>{formatMoney(r.interestCents)}</td>
-                      <td>{formatMoney(r.remainingCents)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+
+      <svg
+        role="img"
+        aria-label="Curva de saldo con y sin abono"
+        viewBox="0 0 314 150"
+        className="mt-3 block w-full"
+      >
+        <path d={areaPath} fill="var(--petv)" fillOpacity={0.22} />
+        <path
+          d={basePath}
+          fill="none"
+          stroke="var(--mut)"
+          strokeWidth={2}
+          strokeDasharray="3 5"
+          strokeLinecap="round"
+        />
+        <path
+          d={fastPath}
+          fill="none"
+          stroke="var(--peti)"
+          strokeWidth={3}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx={fastEndX} cy={146} r={4} fill="var(--peti)" />
+      </svg>
+
+      <div className="mt-1 flex justify-between text-xs text-[var(--mut)]">
+        <span>Hoy</span>
+        <span>{formatShortMonthYear(preview.basePayoffIso)}</span>
+      </div>
+
+      <input
+        type="range"
+        min={0}
+        max={maxSliderPesos}
+        step={stepPesos}
+        value={Math.min(maxSliderPesos, Math.round(activeExtraCents / 100))}
+        aria-label="Abono a capital"
+        onChange={(e) => {
+          const pesos = Number(e.target.value)
+          setSliderPesos(pesos)
+          setAmount(pesos > 0 ? String(pesos) : '')
+          simulation.reset()
+        }}
+        className="block h-11 w-full cursor-pointer touch-pan-y accent-[var(--fg)]"
+      />
+
+      <div className="grid grid-cols-3 gap-1.5">
+        <div className="rounded-[14px] bg-[var(--pet)] px-3 py-2.5 text-[var(--peti)]">
+          <span className="block text-xs">Terminas</span>
+          <span className="block text-[15px] font-semibold tabular-nums">
+            {formatShortMonthYear(effectivePayoffIso)}
+          </span>
+        </div>
+        <div className="rounded-[14px] bg-[var(--pet)] px-3 py-2.5 text-[var(--peti)]">
+          <span className="block text-xs">Antes</span>
+          <span className="block text-[15px] font-semibold tabular-nums">
+            {effectiveMonthsSaved} {effectiveMonthsSaved === 1 ? 'mes' : 'meses'}
+          </span>
+        </div>
+        <div className="rounded-[14px] bg-[var(--pet)] px-3 py-2.5 text-[var(--peti)]">
+          <span className="block text-xs">Te ahorras</span>
+          <span className="block text-[15px] font-semibold tabular-nums">
+            {formatLoanAmount(effectiveInterestSaved)}
+          </span>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        disabled={activeExtraCents <= 0}
+        onClick={() => onApplyExtra(activeExtraCents)}
+        className="mt-3.5 flex h-[52px] w-full items-center justify-center rounded-full bg-[var(--fg)] text-[15px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-45 motion-reduce:transition-none"
+      >
+        {activeExtraCents > 0
+          ? `Abonar ${formatLoanAmount(activeExtraCents)}`
+          : 'Desliza para simular'}
+      </button>
+
+      {/* Exact Backend Calculation */}
+      <div className="mt-4 space-y-3 border-t border-[var(--line)]/50 pt-3">
+        <p className="text-xs text-[var(--mut)]">
+          Mantiene pago P&amp;I y reduce plazo. Aportaciones futuras suponen mensualidades previas
+          pagadas; cálculo mensual aproximado, sin interés diario, comisiones ni seguros.
+        </p>
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          <Field
+            name="simulate-amount"
+            label="Monto (MXN)"
+            type="number"
+            value={amount}
+            onChange={(v) => {
+              setAmount(v)
+              const parsed = Number(v)
+              setSliderPesos(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0)
+              simulation.reset()
+            }}
+          />
+          <Field
+            name="simulate-date"
+            label="Fecha de aportación"
+            type="date"
+            value={date}
+            onChange={(v) => {
+              setDate(v)
+              simulation.reset()
+            }}
+          />
+          <button
+            type="button"
+            disabled={!valid || simulation.isPending}
+            onClick={() => simulation.mutate()}
+            className="min-h-[44px] self-end rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60 disabled:opacity-45"
+          >
+            {simulation.isPending ? 'Calculando…' : 'Simular'}
+          </button>
+        </div>
+
+        {simulation.isError && (
+          <p role="alert" className="text-xs text-[var(--neg)]">
+            {simulation.error.message}
+          </p>
+        )}
+
+        {backendData && (
+          <div className="space-y-3 pt-1">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Metric
+                label="Interés estimado ahorrado"
+                value={formatMoney(backendData.interestSavedCents)}
+              />
+              <Metric label="Meses menos" value={String(backendData.monthsSaved)} />
+              <Metric label="Liquidación estimada" value={formatDate(backendData.newPayoffDate)} />
             </div>
-          </details>
-        </>
-      )}
-    </Card>
+            <details>
+              <summary className="cursor-pointer text-xs font-medium text-[var(--fg)]">
+                Ver tabla simulada
+              </summary>
+              <div className="mt-2 max-h-72 overflow-auto">
+                <table className="w-full text-right text-xs tabular-nums">
+                  <thead>
+                    <tr className="text-[var(--mut)]">
+                      <th className="p-1.5 text-left">Fecha</th>
+                      <th className="p-1.5">Capital</th>
+                      <th className="p-1.5">Interés</th>
+                      <th className="p-1.5">Saldo</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {backendData.schedule.map((r) => (
+                      <tr key={r.sequence} className="border-t border-[var(--line)]/40">
+                        <td className="p-1.5 text-left">{formatDate(r.dueDate)}</td>
+                        <td className="p-1.5">{formatMoney(r.principalCents)}</td>
+                        <td className="p-1.5">{formatMoney(r.interestCents)}</td>
+                        <td className="p-1.5">{formatMoney(r.remainingCents)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+        )}
+      </div>
+    </section>
   )
 }

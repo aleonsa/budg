@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,14 +9,6 @@ import LoansPage from './LoansPage'
 import type { Category } from '@/types'
 
 vi.mock('@/hooks/useQueries', () => ({ useAccounts: vi.fn(), useCategories: vi.fn() }))
-vi.mock('@/components/layout/Header', () => ({
-  Header: ({ title, action }: { title: string; action: React.ReactNode }) => (
-    <header>
-      {title}
-      {action}
-    </header>
-  ),
-}))
 vi.mock('@/lib/api/loans', () => ({
   loanApi: {
     list: vi.fn(),
@@ -73,6 +65,7 @@ function renderPage(path = '/loans') {
     </QueryClientProvider>,
   )
 }
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(useAccounts).mockReturnValue({
@@ -96,6 +89,8 @@ beforeEach(() => {
   vi.mocked(loanApi.get).mockResolvedValue({ loan, payments: [payment] })
   vi.mocked(loanApi.create).mockResolvedValue(loan)
   vi.mocked(loanApi.pay).mockResolvedValue({ ...payment, status: 'paid' })
+  vi.mocked(loanApi.extra).mockResolvedValue(undefined)
+  vi.mocked(loanApi.reconcile).mockResolvedValue({ ...payment, status: 'adjustment' })
   vi.mocked(loanApi.calculate).mockResolvedValue({
     interestSavedCents: 10000,
     monthsSaved: 2,
@@ -129,10 +124,11 @@ describe('LoansPage', () => {
     expect(loanApi.pay).not.toHaveBeenCalled()
     expect(loanApi.extra).not.toHaveBeenCalled()
   })
+
   it('keeps insurance and total charge separate from capital applied', async () => {
     const user = userEvent.setup()
     renderPage('/loans/loan-1')
-    await user.click(await screen.findByRole('button', { name: 'Registrar mensualidad' }))
+    await user.click(await screen.findByRole('button', { name: 'Registrar el pago de diciembre' }))
     const panel = screen.getByRole('dialog')
     const total = within(panel).getByLabelText(
       'Total real cobrado (incluye seguros / otros cargos)',
@@ -152,6 +148,7 @@ describe('LoansPage', () => {
       ),
     )
   })
+
   it('simulates without recording an expense or prepayment', async () => {
     const user = userEvent.setup()
     renderPage('/loans/loan-1')
@@ -167,5 +164,38 @@ describe('LoansPage', () => {
     expect(loanApi.pay).not.toHaveBeenCalled()
     await user.clear(amount)
     expect(screen.queryByText('Interés estimado ahorrado')).not.toBeInTheDocument()
+  })
+
+  it('renders the interactive SVG balance curve, previews slider prepayment, and confirms via dialog', async () => {
+    const user = userEvent.setup()
+    renderPage('/loans/loan-1')
+
+    expect(await screen.findByText('Te falta pagar')).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'Curva de saldo con y sin abono' })).toBeInTheDocument()
+    expect(screen.getByText('Tus pagos')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Desliza para simular' })).toBeDisabled()
+
+    const slider = screen.getByRole('slider', { name: 'Abono a capital' })
+    fireEvent.change(slider, { target: { value: '25000' } })
+    expect(loanApi.extra).not.toHaveBeenCalled()
+
+    const applyButton = screen.getByRole('button', { name: 'Abonar $25,000' })
+    expect(applyButton).toBeEnabled()
+    await user.click(applyButton)
+
+    const dialog = screen.getByRole('dialog', { name: 'Aportación a capital' })
+    expect(within(dialog).getByLabelText('Monto aplicado íntegramente a capital')).toHaveValue(
+      25000,
+    )
+    expect(loanApi.extra).not.toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar' }))
+    await waitFor(() =>
+      expect(loanApi.extra).toHaveBeenCalledWith(
+        loan.id,
+        expect.objectContaining({ amountCents: 2_500_000 }),
+        expect.any(String),
+      ),
+    )
   })
 })

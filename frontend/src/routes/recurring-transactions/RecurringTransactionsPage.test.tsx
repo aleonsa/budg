@@ -3,15 +3,21 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAccounts, useCategories, useRecurringTransactions } from '@/hooks/useQueries'
+import {
+  useAccounts,
+  useCategories,
+  useRecurringTransactions,
+  useTransactions,
+} from '@/hooks/useQueries'
 import { api } from '@/lib/api'
-import type { Account, Category, RecurringTransaction } from '@/types'
+import type { Account, Category, RecurringTransaction, Transaction } from '@/types'
 import RecurringTransactionsPage from './RecurringTransactionsPage'
 
 vi.mock('@/hooks/useQueries', () => ({
   useAccounts: vi.fn(),
   useCategories: vi.fn(),
   useRecurringTransactions: vi.fn(),
+  useTransactions: vi.fn(),
 }))
 
 vi.mock('@/lib/api', () => ({
@@ -61,10 +67,12 @@ function setQueries({
   accountData = [account],
   categoryData = [category],
   recurringData = [recurring],
+  transactionData = [],
 }: {
   accountData?: Account[]
   categoryData?: Category[]
   recurringData?: RecurringTransaction[]
+  transactionData?: Transaction[]
 } = {}) {
   vi.mocked(useAccounts).mockReturnValue({ data: accountData, isLoading: false } as ReturnType<
     typeof useAccounts
@@ -76,6 +84,10 @@ function setQueries({
     data: recurringData,
     isLoading: false,
   } as ReturnType<typeof useRecurringTransactions>)
+  vi.mocked(useTransactions).mockReturnValue({
+    data: transactionData,
+    isLoading: false,
+  } as ReturnType<typeof useTransactions>)
 }
 
 function renderPage() {
@@ -95,31 +107,104 @@ function renderPage() {
 describe('RecurringTransactionsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.localStorage.clear()
     setQueries()
     vi.mocked(api.createRecurringTransaction).mockResolvedValue(recurring)
     vi.mocked(api.updateRecurringTransaction).mockResolvedValue(recurring)
     vi.mocked(api.deleteRecurringTransaction).mockResolvedValue()
   })
 
-  it('renders active recurring payments with resolved account, category, amount, and next date', () => {
+  it('renders annualized hero, active recurring payments with resolved account, category, amount, and charge date', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Suscripciones' })).toBeInTheDocument()
+    expect(screen.getByText('Pagas al año')).toBeInTheDocument()
+    expect(screen.getByText('$10,788')).toBeInTheDocument()
+    expect(screen.getByText('$899 al mes en 1 suscripción')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Próximos 30 días' })).toBeInTheDocument()
     expect(screen.getByText('Membresía del gym')).toBeInTheDocument()
-    expect(screen.getByText('Gym')).toBeInTheDocument()
-    expect(screen.getByText('Nómina BBVA')).toBeInTheDocument()
-    expect(screen.getByText('Salud')).toBeInTheDocument()
-    expect(screen.getByText('$899.00')).toBeInTheDocument()
-    expect(screen.getByText(/Mensual · Próximo 01 ago 2026/)).toBeInTheDocument()
-    expect(screen.getByText('Activa')).toBeInTheDocument()
+    expect(screen.getByText(/Gym · Nómina BBVA · Salud/)).toBeInTheDocument()
+    expect(screen.getByText('$899')).toBeInTheDocument()
+    expect(screen.getByText(/Cobra el 1 ago/)).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Membresía del gym' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
   })
 
   it('does not present a stale next charge date for paused subscriptions', () => {
     setQueries({ recurringData: [{ ...recurring, isActive: false }] })
     renderPage()
 
-    expect(screen.getByText('Mensual · En pausa')).toBeInTheDocument()
-    expect(screen.queryByText(/Próximo/)).not.toBeInTheDocument()
+    expect(screen.getByText('En pausa')).toBeInTheDocument()
+    expect(screen.queryByText(/Cobra el/)).not.toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Membresía del gym' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    )
+  })
+
+  it('toggles active state in one tap via the switch control', async () => {
+    const user = userEvent.setup()
+    const queryClient = renderPage()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    await user.click(screen.getByRole('switch', { name: 'Membresía del gym' }))
+
+    await waitFor(() => expect(api.updateRecurringTransaction).toHaveBeenCalledOnce())
+    expect(api.updateRecurringTransaction).toHaveBeenCalledWith('recurring-1', {
+      accountId: 'acct-1',
+      categoryId: 'cat-1',
+      description: 'Membresía del gym',
+      merchant: 'Gym',
+      amount: 89900,
+      frequency: 'monthly',
+      startDate: '2026-07-01',
+      isActive: false,
+    })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
+  })
+
+  it('detects repeated monthly charges and allows adding or dismissing the suggestion', async () => {
+    const user = userEvent.setup()
+    const now = new Date()
+    const makeDate = (monthsAgo: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 3)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+    const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
+      id: `tx-${i}`,
+      accountId: 'acct-1',
+      type: 'expense',
+      amount: 59_900,
+      categoryId: 'cat-1',
+      date: makeDate(monthsAgo),
+      description: 'Gimnasio Mensual',
+      merchant: 'Gimnasio',
+      isReconciled: false,
+      createdAt: makeDate(monthsAgo),
+    }))
+    setQueries({ transactionData: repeatedCharges })
+    renderPage()
+
+    expect(screen.getByText('Gimnasio se repite cada mes')).toBeInTheDocument()
+    expect(screen.getByText('Tres cargos de $599 alrededor del día 3.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+    await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.createRecurringTransaction).mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        accountId: 'acct-1',
+        categoryId: 'cat-1',
+        description: 'Gimnasio',
+        merchant: 'Gimnasio',
+        amount: 59_900,
+        frequency: 'monthly',
+      }),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Ignorar' }))
+    expect(screen.queryByText('Gimnasio se repite cada mes')).not.toBeInTheDocument()
   })
 
   it('creates a monthly subscription and refreshes recurring transaction data', async () => {
@@ -150,11 +235,12 @@ describe('RecurringTransactionsPage', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
   })
 
-  it('edits every user-controlled field and refreshes recurring transaction data', async () => {
+  it('edits every user-controlled field after expanding a subscription row', async () => {
     const user = userEvent.setup()
     const queryClient = renderPage()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
 
+    await user.click(screen.getByRole('button', { name: /Membresía del gym/i }))
     await user.click(screen.getByRole('button', { name: 'Editar Membresía del gym' }))
     const dialog = screen.getByRole('dialog', { name: 'Editar suscripción' })
     const description = within(dialog).getByRole('textbox', { name: 'Descripción' })
@@ -192,6 +278,7 @@ describe('RecurringTransactionsPage', () => {
     const queryClient = renderPage()
     const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
 
+    await user.click(screen.getByRole('button', { name: /Membresía del gym/i }))
     await user.click(screen.getByRole('button', { name: 'Eliminar Membresía del gym' }))
     expect(api.deleteRecurringTransaction).not.toHaveBeenCalled()
     const dialog = screen.getByRole('dialog', { name: 'Eliminar suscripción' })
