@@ -310,7 +310,10 @@ func changeSnapshotDetail(entry store.AgentChangeLog) string {
 	case store.ChangeEntityAccount:
 		var a store.Account
 		if json.Unmarshal(raw, &a) == nil {
-			return fmt.Sprintf("%s (%s, ••••%s)", a.Name, a.Type, a.Last4)
+			if a.Last4 != "" {
+				return fmt.Sprintf("%s (%s, ••••%s)", a.Name, a.Type, a.Last4)
+			}
+			return fmt.Sprintf("%s (%s)", a.Name, a.Type)
 		}
 	case store.ChangeEntityCategory:
 		var c store.Category

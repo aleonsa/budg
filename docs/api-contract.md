@@ -106,6 +106,7 @@ scope and marked `isSystem`; they are not global rows shared by users.
   "type": "credit",
   "institution": "Santander",
   "last4": "1093",
+  "color": "navy",
   "currency": "MXN",
   "creditLimit": 8000000,
   "availableCredit": 5340000,
@@ -115,7 +116,15 @@ scope and marked `isSystem`; they are not global rows shared by users.
 }
 ```
 
-- `type`: `debit | credit`
+- `type`: `debit | credit`. Savings ("Ahorro") accounts remain `debit` with an
+  optional yield (`annualYieldBps` or `annualYieldTiers`).
+- `color`: nullable card palette token (`black | navy | forest | plum | wine | null`).
+  Returned as `null` when unset. On `PATCH /v1/accounts/{id}`, omitting `color`
+  preserves the stored value; sending `"color": null` clears it.
+- `institution` and `last4`: optional on create and `PATCH` (omitting, sending
+  `""`, or sending `null` stores `""`). Responses always serialize them as
+  strings (`""` when unset) for backwards compatibility with existing clients.
+  When `last4` is non-empty, it must be exactly 4 ASCII digits (`^[0-9]{4}$`).
 - `currency`: `MXN` in v1. The frontend type remains forward-compatible with
   `USD`, but multi-currency writes and cross-currency transfers are rejected
   until an explicit exchange-rate model exists.
@@ -451,7 +460,10 @@ income or transfer into the card for credits) within three days of the
 operation/posting dates. Installment lines (`002 de 006`) only match scheduled
 MSI installments within twenty days and are never proposed as new expenses.
 `warnings` can contain `charges_total_mismatch`, `credits_total_mismatch`,
-`missing_totals`, or `card_last4_mismatch`.
+`missing_totals`, or `card_last4_mismatch`. `card_last4_mismatch` is emitted
+both when the PDF's card ending differs from `account.last4` and when the
+account has no `last4` on record (`""`), so reconciliation never skips card
+verification silently.
 
 Errors: `400 invalid_request` (not multipart, missing file, non-credit
 account), `400 invalid_file`, `404 not_found`, `413 payload_too_large`,
@@ -579,7 +591,7 @@ other server-derived fields are rejected.
 | Resource | Create fields | Mutable PATCH fields |
 | --- | --- | --- |
 | Transaction | `accountId`, `type`, `amount`, `categoryId`, `date`, `description`, optional `merchant`, `msiPurchaseId`, `transferToAccountId` | Same domain fields plus `isReconciled` |
-| Account | `name`, `type`, `institution`, `last4`, `currency` (`MXN`), type-specific balance/credit fields | `name`, `institution`, `last4`, type-specific balance/credit fields, `statementCutDay`, `paymentDueDay`, `isActive`; `type` is immutable |
+| Account | `name`, `type`, `currency` (`MXN`), optional `institution`, `last4`, `color` (`black \| navy \| forest \| plum \| wine`), type-specific balance/credit/yield fields | `name`, `institution`, `last4`, `color` (omit to keep, `null` to clear), type-specific balance/credit/yield fields, `statementCutDay`, `paymentDueDay`, `isActive`; `type` is immutable |
 | Budget | `categoryId`, `amount`, `period`, `startDate` | Same fields |
 | Savings goal | `name`, `targetAmount`, optional `currentAmount`, `targetDate`, `accountId` | `name`, `targetAmount`, `targetDate`, `accountId`, `order`; completion is derived |
 | Category | `name`, `kind`, `color`, `icon`, `parentId` | `name`, `color`, `icon`, `parentId`, `order`; `kind` is immutable |

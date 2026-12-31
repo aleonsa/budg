@@ -115,6 +115,48 @@ func TestStatementReconciliationWarnsOnCardMismatch(t *testing.T) {
 	}
 }
 
+func TestStatementReconciliationWarnsWhenAccountHasNoLast4(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		cardLast4 string
+	}{
+		{"pdf has last4", "4321"},
+		{"pdf lacks last4", ""},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parse := func(context.Context, []byte) (statements.Statement, error) {
+				st := syntheticStatement()
+				st.CardLast4 = tc.cardLast4
+				return st, nil
+			}
+			rec := httptest.NewRecorder()
+			newStatementRouter(creditAccounts(""), &stubTransactionStore{}, parse).
+				ServeHTTP(rec, statementUploadRequest(t, "file", []byte("%PDF-fake")))
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d (body=%s)", rec.Code, rec.Body.String())
+			}
+			var body statements.Reconciliation
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			count := 0
+			for _, w := range body.Statement.Warnings {
+				if w == statements.WarningCardLast4Mismatch {
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("warnings = %v, want exactly one %s", body.Statement.Warnings, statements.WarningCardLast4Mismatch)
+			}
+		})
+	}
+}
+
 func TestStatementReconciliationRejectsInvalidRequests(t *testing.T) {
 	t.Parallel()
 	okParse := func(context.Context, []byte) (statements.Statement, error) { return syntheticStatement(), nil }

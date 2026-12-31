@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 
 	"github.com/aleonsa/budg/backend/internal/store"
@@ -16,8 +15,6 @@ const (
 	defaultCategoryIcon   = "tag"
 )
 
-var accountLast4Pattern = regexp.MustCompile(`^[0-9]{4}$`)
-
 var validCategoryColors = map[string]struct{}{
 	"blue": {}, "green": {}, "red": {}, "purple": {}, "yellow": {},
 	"orange": {}, "cyan": {}, "pink": {}, "gray": {},
@@ -26,17 +23,18 @@ var validCategoryColors = map[string]struct{}{
 // --- create_account ---
 
 type createAccountArgs struct {
-	Name                 string `json:"name"`
-	Type                 string `json:"type"`
-	Institution          string `json:"institution"`
-	Last4                string `json:"last4"`
-	Currency             string `json:"currency"`
-	BalanceCents         *int64 `json:"balanceCents"`
-	CreditLimitCents     *int64 `json:"creditLimitCents"`
-	AvailableCreditCents *int64 `json:"availableCreditCents"`
-	StatementCutDay      *int   `json:"statementCutDay"`
-	PaymentDueDay        *int   `json:"paymentDueDay"`
-	AnnualYieldBps       *int   `json:"annualYieldBps"`
+	Name                 string  `json:"name"`
+	Type                 string  `json:"type"`
+	Institution          *string `json:"institution"`
+	Last4                *string `json:"last4"`
+	Color                *string `json:"color"`
+	Currency             string  `json:"currency"`
+	BalanceCents         *int64  `json:"balanceCents"`
+	CreditLimitCents     *int64  `json:"creditLimitCents"`
+	AvailableCreditCents *int64  `json:"availableCreditCents"`
+	StatementCutDay      *int    `json:"statementCutDay"`
+	PaymentDueDay        *int    `json:"paymentDueDay"`
+	AnnualYieldBps       *int    `json:"annualYieldBps"`
 }
 
 func validateCreateAccountArgs(args createAccountArgs) string {
@@ -46,11 +44,16 @@ func validateCreateAccountArgs(args createAccountArgs) string {
 	if args.Type != "debit" && args.Type != "credit" {
 		return "type debe ser debit o credit."
 	}
-	if msg := validateRequiredText("institution", args.Institution, maxResourceNameLength); msg != "" {
-		return msg
+	if args.Institution != nil && *args.Institution != "" {
+		if msg := validateOptionalText("institution", args.Institution, maxResourceNameLength); msg != "" {
+			return msg
+		}
 	}
-	if !accountLast4Pattern.MatchString(args.Last4) {
-		return "last4 debe tener exactamente 4 dígitos."
+	if args.Last4 != nil && !store.ValidAccountLast4(*args.Last4) {
+		return "last4 debe tener exactamente 4 dígitos o quedar vacío."
+	}
+	if args.Color != nil && !store.ValidAccountColor(*args.Color) {
+		return "color debe ser uno de: black, navy, forest, plum o wine."
 	}
 	if args.Currency != "MXN" && args.Currency != "USD" {
 		return "currency debe ser MXN o USD."
@@ -93,16 +96,17 @@ func newCreateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 			Name: toolName,
 			Description: "Crea una cuenta de débito o tarjeta de crédito con seguimiento automático de saldo habilitado. " +
 				"Para débito usa balanceCents (y opcional annualYieldBps); para crédito usa creditLimitCents y availableCreditCents (y opcionales statementCutDay y paymentDueDay). " +
-				"Requiere confirmación explícita.",
+				"institution, last4 y color son opcionales (usa null si no se indican). Requiere confirmación explícita.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"additionalProperties": false,
-				"required": ["name", "type", "institution", "last4", "currency", "balanceCents", "creditLimitCents", "availableCreditCents", "statementCutDay", "paymentDueDay", "annualYieldBps"],
+				"required": ["name", "type", "institution", "last4", "color", "currency", "balanceCents", "creditLimitCents", "availableCreditCents", "statementCutDay", "paymentDueDay", "annualYieldBps"],
 				"properties": {
 					"name": {"type": "string", "minLength": 1, "maxLength": 120},
 					"type": {"type": "string", "enum": ["debit", "credit"]},
-					"institution": {"type": "string", "minLength": 1, "maxLength": 120},
-					"last4": {"type": "string", "description": "Últimos 4 dígitos de la cuenta o tarjeta (exactamente 4 dígitos)"},
+					"institution": {"type": ["string", "null"], "maxLength": 120, "description": "Banco o institución (opcional; null si no se indica)"},
+					"last4": {"type": ["string", "null"], "description": "Últimos 4 dígitos de la cuenta o tarjeta (exactamente 4 dígitos, o null si no se indican)"},
+					"color": {"type": ["string", "null"], "enum": ["black", "navy", "forest", "plum", "wine", null], "description": "Color de la tarjeta (opcional; null si no se indica)"},
 					"currency": {"type": "string", "enum": ["MXN", "USD"]},
 					"balanceCents": {"type": ["integer", "null"], "description": "Saldo inicial en centavos (requerido para debit; null para credit)"},
 					"creditLimitCents": {"type": ["integer", "null"], "minimum": 0, "description": "Límite de crédito en centavos (requerido para credit; null para debit)"},
@@ -121,12 +125,26 @@ func newCreateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 			if msg := validateCreateAccountArgs(args); msg != "" {
 				return errorResult(msg, false), nil
 			}
+			var institution, last4 string
+			if args.Institution != nil {
+				institution = strings.TrimSpace(*args.Institution)
+			}
+			if args.Last4 != nil {
+				last4 = *args.Last4
+			}
 			proposal := map[string]any{
-				"name":        strings.TrimSpace(args.Name),
-				"type":        args.Type,
-				"institution": strings.TrimSpace(args.Institution),
-				"last4":       args.Last4,
-				"currency":    args.Currency,
+				"name":     strings.TrimSpace(args.Name),
+				"type":     args.Type,
+				"currency": args.Currency,
+			}
+			if institution != "" {
+				proposal["institution"] = institution
+			}
+			if last4 != "" {
+				proposal["last4"] = last4
+			}
+			if args.Color != nil {
+				proposal["color"] = *args.Color
 			}
 			if args.Type == "debit" {
 				proposal["balanceCents"] = *args.BalanceCents
@@ -149,8 +167,9 @@ func newCreateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 					created, err := data.CreateAccount(auditCtx, userID, store.AccountInput{
 						Name:                 strings.TrimSpace(args.Name),
 						Type:                 args.Type,
-						Institution:          strings.TrimSpace(args.Institution),
-						Last4:                args.Last4,
+						Institution:          institution,
+						Last4:                last4,
+						Color:                args.Color,
 						Currency:             args.Currency,
 						BalanceCents:         args.BalanceCents,
 						CreditLimitCents:     args.CreditLimitCents,
@@ -182,6 +201,7 @@ type updateAccountArgs struct {
 	Name             *string `json:"name"`
 	Institution      *string `json:"institution"`
 	Last4            *string `json:"last4"`
+	Color            *string `json:"color"`
 	Currency         *string `json:"currency"`
 	IsActive         *bool   `json:"isActive"`
 	CreditLimitCents *int64  `json:"creditLimitCents"`
@@ -195,18 +215,19 @@ func newUpdateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 	return Tool{
 		Definition: ToolDefinition{
 			Name: toolName,
-			Description: "Actualiza campos de una cuenta existente (nombre, institución, últimos 4 dígitos, moneda, estado activo/inactivo, " +
+			Description: "Actualiza campos de una cuenta existente (nombre, institución, últimos 4 dígitos, color, moneda, estado activo/inactivo, " +
 				"límite o días de corte/pago en crédito, o tasa anual en débito). Un campo en null significa 'no cambiar'. " +
 				"Para desactivar una cuenta usa isActive=false; para ajustar el saldo usa reconcile_account_balance. Requiere confirmación explícita.",
 			InputSchema: json.RawMessage(`{
 				"type": "object",
 				"additionalProperties": false,
-				"required": ["accountId", "name", "institution", "last4", "currency", "isActive", "creditLimitCents", "statementCutDay", "paymentDueDay", "annualYieldBps"],
+				"required": ["accountId", "name", "institution", "last4", "color", "currency", "isActive", "creditLimitCents", "statementCutDay", "paymentDueDay", "annualYieldBps"],
 				"properties": {
 					"accountId": {"type": "string", "description": "ID de la cuenta, resuelto con list_accounts"},
 					"name": {"type": ["string", "null"], "minLength": 1, "maxLength": 120, "description": "Nuevo nombre. null para no cambiarlo"},
-					"institution": {"type": ["string", "null"], "minLength": 1, "maxLength": 120, "description": "Nueva institución. null para no cambiarla"},
-					"last4": {"type": ["string", "null"], "description": "Nuevos últimos 4 dígitos. null para no cambiarlos"},
+					"institution": {"type": ["string", "null"], "maxLength": 120, "description": "Nueva institución (o cadena vacía para quitarla). null para no cambiarla"},
+					"last4": {"type": ["string", "null"], "description": "Nuevos últimos 4 dígitos (o cadena vacía para quitarlos). null para no cambiarlos"},
+					"color": {"type": ["string", "null"], "enum": ["black", "navy", "forest", "plum", "wine", null], "description": "Nuevo color de tarjeta. null para no cambiarlo"},
 					"currency": {"type": ["string", "null"], "enum": ["MXN", "USD", null], "description": "Nueva moneda. null para no cambiarla"},
 					"isActive": {"type": ["boolean", "null"], "description": "false para desactivar, true para reactivar. null para no cambiarlo"},
 					"creditLimitCents": {"type": ["integer", "null"], "minimum": 0, "description": "Nuevo límite de crédito en centavos (solo credit). null para no cambiarlo"},
@@ -224,7 +245,7 @@ func newUpdateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 			if strings.TrimSpace(args.AccountID) == "" {
 				return errorResult("accountId es requerido.", false), nil
 			}
-			if args.Name == nil && args.Institution == nil && args.Last4 == nil &&
+			if args.Name == nil && args.Institution == nil && args.Last4 == nil && args.Color == nil &&
 				args.Currency == nil && args.IsActive == nil && args.CreditLimitCents == nil &&
 				args.StatementCutDay == nil && args.PaymentDueDay == nil && args.AnnualYieldBps == nil {
 				return errorResult("No hay cambios que aplicar; especifica al menos un campo distinto de null.", false), nil
@@ -232,11 +253,16 @@ func newUpdateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 			if msg := validateOptionalText("name", args.Name, maxResourceNameLength); msg != "" {
 				return errorResult(msg, false), nil
 			}
-			if msg := validateOptionalText("institution", args.Institution, maxResourceNameLength); msg != "" {
-				return errorResult(msg, false), nil
+			if args.Institution != nil && *args.Institution != "" {
+				if msg := validateOptionalText("institution", args.Institution, maxResourceNameLength); msg != "" {
+					return errorResult(msg, false), nil
+				}
 			}
-			if args.Last4 != nil && !accountLast4Pattern.MatchString(*args.Last4) {
-				return errorResult("last4 debe tener exactamente 4 dígitos.", false), nil
+			if args.Last4 != nil && !store.ValidAccountLast4(*args.Last4) {
+				return errorResult("last4 debe tener exactamente 4 dígitos o quedar vacío.", false), nil
+			}
+			if args.Color != nil && !store.ValidAccountColor(*args.Color) {
+				return errorResult("color debe ser uno de: black, navy, forest, plum o wine.", false), nil
 			}
 			if args.Currency != nil && *args.Currency != "MXN" && *args.Currency != "USD" {
 				return errorResult("currency debe ser MXN o USD.", false), nil
@@ -280,12 +306,16 @@ func newUpdateAccountTool(data Store, confirmer *Confirmer, userID string) Tool 
 			}
 			if args.Institution != nil {
 				trimmed := strings.TrimSpace(*args.Institution)
-				patch.Institution = &trimmed
+				patch.Institution = store.Field[string]{Set: true, Value: &trimmed}
 				proposal["institution"] = trimmed
 			}
 			if args.Last4 != nil {
-				patch.Last4 = args.Last4
+				patch.Last4 = store.Field[string]{Set: true, Value: args.Last4}
 				proposal["last4"] = *args.Last4
+			}
+			if args.Color != nil {
+				patch.Color = store.Field[string]{Set: true, Value: args.Color}
+				proposal["color"] = *args.Color
 			}
 			if args.Currency != nil {
 				patch.Currency = args.Currency

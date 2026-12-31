@@ -129,16 +129,17 @@ func storeError() ToolResult {
 }
 
 type accountView struct {
-	ID                   string `json:"id"`
-	Name                 string `json:"name"`
-	Type                 string `json:"type"`
-	Institution          string `json:"institution"`
-	Last4                string `json:"last4"`
-	Currency             string `json:"currency"`
-	BalanceCents         *int64 `json:"balanceCents,omitempty"`
-	CreditLimitCents     *int64 `json:"creditLimitCents,omitempty"`
-	AvailableCreditCents *int64 `json:"availableCreditCents,omitempty"`
-	IsActive             bool   `json:"isActive"`
+	ID                   string  `json:"id"`
+	Name                 string  `json:"name"`
+	Type                 string  `json:"type"`
+	Institution          string  `json:"institution"`
+	Last4                string  `json:"last4"`
+	Color                *string `json:"color,omitempty"`
+	Currency             string  `json:"currency"`
+	BalanceCents         *int64  `json:"balanceCents,omitempty"`
+	CreditLimitCents     *int64  `json:"creditLimitCents,omitempty"`
+	AvailableCreditCents *int64  `json:"availableCreditCents,omitempty"`
+	IsActive             bool    `json:"isActive"`
 }
 
 type listAccountsArgs struct {
@@ -183,6 +184,7 @@ func newListAccountsTool(data ReadStore, userID string) Tool {
 					Type:                 account.Type,
 					Institution:          account.Institution,
 					Last4:                account.Last4,
+					Color:                account.Color,
 					Currency:             account.Currency,
 					BalanceCents:         account.BalanceCents,
 					CreditLimitCents:     account.CreditLimitCents,

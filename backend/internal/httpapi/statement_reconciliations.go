@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 
@@ -106,8 +107,13 @@ func (h *statementReconciliationHandler) reconcile(w http.ResponseWriter, r *htt
 		}
 		return
 	}
-	if account.Last4 != "" && statement.CardLast4 != "" && account.Last4 != statement.CardLast4 {
-		statement.Warnings = append(append([]string{}, statement.Warnings...), statements.WarningCardLast4Mismatch)
+	// When the account has no last4 on record we cannot verify the PDF belongs
+	// to this card; emit card_last4_mismatch so clients require the same
+	// explicit confirmation instead of passing silently.
+	if account.Last4 == "" || (statement.CardLast4 != "" && account.Last4 != statement.CardLast4) {
+		if !slices.Contains(statement.Warnings, statements.WarningCardLast4Mismatch) {
+			statement.Warnings = append(append([]string{}, statement.Warnings...), statements.WarningCardLast4Mismatch)
+		}
 	}
 
 	transactions, err := h.transactions.List(r.Context(), user.ID)

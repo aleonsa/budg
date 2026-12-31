@@ -7,11 +7,36 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+var accountLast4Pattern = regexp.MustCompile(`^[0-9]{4}$`)
+
+// ValidAccountColor reports whether color is one of the 5 allowed account
+// palette tokens (matching accounts_color_check in migration 00026).
+func ValidAccountColor(color string) bool {
+	switch color {
+	case "black", "navy", "forest", "plum", "wine":
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidAccountLast4 reports whether last4 is either empty (unset) or exactly 4
+// ASCII digits (matching accounts_last4_check in migration 00026).
+func ValidAccountLast4(last4 string) bool {
+	return last4 == "" || accountLast4Pattern.MatchString(last4)
+}
+
+func validAccountInstitution(institution string) bool {
+	return institution == "" || strings.TrimSpace(institution) != ""
+}
 
 // Account mirrors the public.accounts table. JSON tags use the camelCase
 // contract the frontend already depends on. Debit accounts populate
@@ -25,6 +50,7 @@ type Account struct {
 	Type                     string      `json:"type"`
 	Institution              string      `json:"institution"`
 	Last4                    string      `json:"last4"`
+	Color                    *string     `json:"color"`
 	Currency                 string      `json:"currency"`
 	BalanceCents             *int64      `json:"balance,omitempty"`
 	CreditLimitCents         *int64      `json:"creditLimit,omitempty"`
@@ -42,12 +68,14 @@ type Account struct {
 }
 
 // AccountInput captures create fields. TrackBalance is server-controlled and
-// omitted from JSON; IsActive always starts true.
+// omitted from JSON; IsActive always starts true. Institution and Last4 are
+// optional and default to "" when omitted or null; Color is nullable.
 type AccountInput struct {
 	Name                 string      `json:"name"`
 	Type                 string      `json:"type"`
 	Institution          string      `json:"institution"`
 	Last4                string      `json:"last4"`
+	Color                *string     `json:"color"`
 	Currency             string      `json:"currency"`
 	BalanceCents         *int64      `json:"balance"`
 	CreditLimitCents     *int64      `json:"creditLimit"`
@@ -62,14 +90,15 @@ type AccountInput struct {
 // AccountPatch describes a partial update. Type is intentionally not
 // patchable: switching debit<->credit would also require clearing one
 // shape's fields and populating the other's to satisfy
-// accounts_type_fields; create a new account instead. The nullable numeric
-// fields use Field[T] so callers can distinguish "omitted" from
+// accounts_type_fields; create a new account instead. The nullable and
+// clearable fields use Field[T] so callers can distinguish "omitted" from
 // "explicitly cleared to null" -- see field.go for why a plain double
 // pointer cannot actually express that with encoding/json.
 type AccountPatch struct {
 	Name                 *string            `json:"name"`
-	Institution          *string            `json:"institution"`
-	Last4                *string            `json:"last4"`
+	Institution          Field[string]      `json:"institution"`
+	Last4                Field[string]      `json:"last4"`
+	Color                Field[string]      `json:"color"`
 	Currency             *string            `json:"currency"`
 	IsActive             *bool              `json:"isActive"`
 	BalanceCents         Field[int64]       `json:"balance"`
@@ -81,7 +110,7 @@ type AccountPatch struct {
 	AnnualYieldTiers     Field[[]YieldTier] `json:"annualYieldTiers"`
 }
 
-const accountColumns = `id, user_id, name, type, institution, last4, currency,
+const accountColumns = `id, user_id, name, type, institution, last4, color, currency,
 	balance_cents, credit_limit_cents, available_credit_cents,
 	statement_cut_day, payment_due_day, balance_tracking_enabled,
 	balance_tracking_started_at, annual_yield_bps, annual_yield_tiers, yield_reconciled_on::text,
@@ -89,7 +118,7 @@ const accountColumns = `id, user_id, name, type, institution, last4, currency,
 
 func scanAccount(row pgx.Row, a *Account) error {
 	return row.Scan(
-		&a.ID, &a.UserID, &a.Name, &a.Type, &a.Institution, &a.Last4, &a.Currency,
+		&a.ID, &a.UserID, &a.Name, &a.Type, &a.Institution, &a.Last4, &a.Color, &a.Currency,
 		&a.BalanceCents, &a.CreditLimitCents, &a.AvailableCreditCents,
 		&a.StatementCutDay, &a.PaymentDueDay, &a.BalanceTrackingEnabled,
 		&a.BalanceTrackingStartedAt, &a.AnnualYieldBps, &a.AnnualYieldTiers, &a.YieldReconciledOn,
@@ -224,10 +253,14 @@ func (r *AccountRepository) List(ctx context.Context, userID string) ([]Account,
 
 // Create inserts a new user-scoped account and returns the stored row.
 func (r *AccountRepository) Create(ctx context.Context, userID string, in AccountInput) (Account, error) {
-	if !validAnnualYield(in.Type, in.AnnualYieldBps) ||
+	if !validAccountInstitution(in.Institution) ||
+		!ValidAccountLast4(in.Last4) ||
+		(in.Color != nil && !ValidAccountColor(*in.Color)) ||
+		!validAnnualYield(in.Type, in.AnnualYieldBps) ||
 		!validYieldTiers(in.Type, in.AnnualYieldTiers) {
 		return Account{}, ErrInvalidAccountShape
 	}
+	institution := strings.TrimSpace(in.Institution)
 	tiersDBValue, err := yieldTiersDBValue(in.AnnualYieldTiers)
 	if err != nil {
 		return Account{}, err
@@ -274,16 +307,16 @@ func (r *AccountRepository) Create(ctx context.Context, userID string, in Accoun
 		}
 		row := tx.QueryRow(ctx, `
 			INSERT INTO public.accounts (
-				user_id, name, type, institution, last4, currency,
+				user_id, name, type, institution, last4, color, currency,
 				balance_cents, credit_limit_cents, available_credit_cents,
 				statement_cut_day, payment_due_day,
 				balance_tracking_enabled, balance_tracking_started_at, annual_yield_bps,
 				annual_yield_tiers
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-				CASE WHEN $12 THEN now() ELSE NULL END, $13, $14::jsonb)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+				CASE WHEN $13 THEN now() ELSE NULL END, $14, $15::jsonb)
 			RETURNING `+accountColumns,
-			userID, in.Name, in.Type, in.Institution, in.Last4, in.Currency,
+			userID, in.Name, in.Type, institution, in.Last4, in.Color, in.Currency,
 			in.BalanceCents, in.CreditLimitCents, in.AvailableCreditCents,
 			in.StatementCutDay, in.PaymentDueDay, in.TrackBalance, in.AnnualYieldBps,
 			tiersDBValue,
@@ -327,6 +360,23 @@ func (r *AccountRepository) Update(ctx context.Context, userID, id string, patch
 		trackingEnabled := before.BalanceTrackingEnabled
 		creditLimit := before.CreditLimitCents
 		availableCredit := before.AvailableCreditCents
+		var institutionValue string
+		if patch.Institution.Set && patch.Institution.Value != nil {
+			if !validAccountInstitution(*patch.Institution.Value) {
+				return ErrInvalidAccountShape
+			}
+			institutionValue = strings.TrimSpace(*patch.Institution.Value)
+		}
+		var last4Value string
+		if patch.Last4.Set && patch.Last4.Value != nil {
+			if !ValidAccountLast4(*patch.Last4.Value) {
+				return ErrInvalidAccountShape
+			}
+			last4Value = *patch.Last4.Value
+		}
+		if patch.Color.Set && patch.Color.Value != nil && !ValidAccountColor(*patch.Color.Value) {
+			return ErrInvalidAccountShape
+		}
 		if patch.AnnualYieldBps.Set && !validAnnualYield(accountType, patch.AnnualYieldBps.Value) {
 			return ErrInvalidAccountShape
 		}
@@ -384,22 +434,27 @@ func (r *AccountRepository) Update(ctx context.Context, userID, id string, patch
 		}
 		row := tx.QueryRow(ctx, `
 			UPDATE public.accounts SET
-				name                    = COALESCE($3, name),
-				institution             = COALESCE($4, institution),
-				last4                   = COALESCE($5, last4),
-				currency                = COALESCE($6, currency),
-				is_active               = COALESCE($7, is_active),
-				balance_cents           = CASE WHEN $8::boolean  THEN $9  ELSE balance_cents END,
-				credit_limit_cents      = CASE WHEN $10::boolean THEN $11 ELSE credit_limit_cents END,
-				available_credit_cents = CASE WHEN $12::boolean THEN $13 ELSE available_credit_cents END,
-				statement_cut_day       = CASE WHEN $14::boolean THEN $15 ELSE statement_cut_day END,
-				payment_due_day         = CASE WHEN $16::boolean THEN $17 ELSE payment_due_day END,
-				annual_yield_bps        = CASE WHEN $18::boolean THEN $19 ELSE annual_yield_bps END,
-				annual_yield_tiers      = CASE WHEN $20::boolean THEN $21::jsonb ELSE annual_yield_tiers END,
-				updated_at              = now()
+				name                   = COALESCE($3, name),
+				institution            = CASE WHEN $4::boolean  THEN $5  ELSE institution END,
+				last4                  = CASE WHEN $6::boolean  THEN $7  ELSE last4 END,
+				color                  = CASE WHEN $8::boolean  THEN $9  ELSE color END,
+				currency               = COALESCE($10, currency),
+				is_active              = COALESCE($11, is_active),
+				balance_cents          = CASE WHEN $12::boolean THEN $13 ELSE balance_cents END,
+				credit_limit_cents     = CASE WHEN $14::boolean THEN $15 ELSE credit_limit_cents END,
+				available_credit_cents = CASE WHEN $16::boolean THEN $17 ELSE available_credit_cents END,
+				statement_cut_day      = CASE WHEN $18::boolean THEN $19 ELSE statement_cut_day END,
+				payment_due_day        = CASE WHEN $20::boolean THEN $21 ELSE payment_due_day END,
+				annual_yield_bps       = CASE WHEN $22::boolean THEN $23 ELSE annual_yield_bps END,
+				annual_yield_tiers     = CASE WHEN $24::boolean THEN $25::jsonb ELSE annual_yield_tiers END,
+				updated_at             = now()
 			WHERE user_id = $1 AND id = $2
 			RETURNING `+accountColumns,
-			userID, id, patch.Name, patch.Institution, patch.Last4, patch.Currency, patch.IsActive,
+			userID, id, patch.Name,
+			patch.Institution.Set, institutionValue,
+			patch.Last4.Set, last4Value,
+			patch.Color.Set, patch.Color.Value,
+			patch.Currency, patch.IsActive,
 			patch.BalanceCents.Set, patch.BalanceCents.Value,
 			patch.CreditLimitCents.Set, patch.CreditLimitCents.Value,
 			availableCreditSet, availableCreditValue,

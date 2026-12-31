@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
@@ -66,6 +66,8 @@ func (h *accountsHandler) create(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.Institution = strings.TrimSpace(in.Institution)
 	in.TrackBalance = true
 	created, err := h.store.Create(r.Context(), user.ID, in)
 	if err != nil {
@@ -94,6 +96,12 @@ func (h *accountsHandler) update(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &patch); err != nil {
 		writeJSON(w, http.StatusBadRequest, errorResponse{
 			Error: apiError{Code: "invalid_request", Message: "request body is not valid JSON"},
+		})
+		return
+	}
+	if msg := validateAccountPatch(patch); msg != "" {
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Error: apiError{Code: "invalid_request", Message: msg},
 		})
 		return
 	}
@@ -226,8 +234,6 @@ type accountsResponse struct {
 	Data []store.Account `json:"data"`
 }
 
-var last4Pattern = regexp.MustCompile(`^[0-9]{4}$`)
-
 // validateAccountInput returns a human-readable error message or "" when ok.
 // The database's accounts_type_fields CHECK constraint is the source of
 // truth for the debit/credit field-shape invariant; this only rejects the
@@ -260,17 +266,20 @@ func validTiersMessage(accountType string, tiers []store.YieldTier) bool {
 }
 
 func validateAccountInput(in store.AccountInput) string {
-	if in.Name == "" {
+	if strings.TrimSpace(in.Name) == "" {
 		return "name is required"
 	}
 	if in.Type != "debit" && in.Type != "credit" {
 		return "type must be 'debit' or 'credit'"
 	}
-	if in.Institution == "" {
-		return "institution is required"
+	if in.Institution != "" && strings.TrimSpace(in.Institution) == "" {
+		return "institution cannot be blank whitespace"
 	}
-	if !last4Pattern.MatchString(in.Last4) {
-		return "last4 must be exactly 4 digits"
+	if !store.ValidAccountLast4(in.Last4) {
+		return "last4 must be 4 digits or empty"
+	}
+	if in.Color != nil && !store.ValidAccountColor(*in.Color) {
+		return "color must be one of: black, navy, forest, plum, wine"
 	}
 	if in.Currency != "MXN" && in.Currency != "USD" {
 		return "currency must be 'MXN' or 'USD'"
@@ -298,6 +307,26 @@ func validateAccountInput(in store.AccountInput) string {
 		if in.CreditLimitCents == nil || in.AvailableCreditCents == nil {
 			return "creditLimit and availableCredit are required for credit accounts"
 		}
+	}
+	return ""
+}
+
+func validateAccountPatch(patch store.AccountPatch) string {
+	if patch.Name != nil && strings.TrimSpace(*patch.Name) == "" {
+		return "name cannot be blank"
+	}
+	if patch.Institution.Set && patch.Institution.Value != nil &&
+		*patch.Institution.Value != "" && strings.TrimSpace(*patch.Institution.Value) == "" {
+		return "institution cannot be blank whitespace"
+	}
+	if patch.Last4.Set && patch.Last4.Value != nil && !store.ValidAccountLast4(*patch.Last4.Value) {
+		return "last4 must be 4 digits or empty"
+	}
+	if patch.Color.Set && patch.Color.Value != nil && !store.ValidAccountColor(*patch.Color.Value) {
+		return "color must be one of: black, navy, forest, plum, wine"
+	}
+	if patch.Currency != nil && *patch.Currency != "MXN" && *patch.Currency != "USD" {
+		return "currency must be 'MXN' or 'USD'"
 	}
 	return ""
 }
