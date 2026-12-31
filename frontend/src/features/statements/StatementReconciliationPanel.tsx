@@ -270,15 +270,51 @@ export function StatementReconciliationPanel({
     (movement) => movement.status === 'installment_unmatched',
   )
 
-  const unselectedDiffCents = missing
+  const totalWarnings = (result?.statement.warnings ?? []).filter(
+    (w) =>
+      w === 'charges_total_mismatch' || w === 'credits_total_mismatch' || w === 'missing_totals',
+  )
+  const onlyInBudgInPeriod = result
+    ? result.onlyInBudg.filter((tx) => tx.date <= result.statement.periodEnd)
+    : []
+  const hasUnresolvedOutsideMissing =
+    installments.length > 0 || onlyInBudgInPeriod.length > 0 || totalWarnings.length > 0
+
+  const unselectedMissingNetCents = missing
     .filter((movement) => !selections[movement.line]?.include)
     .reduce(
       (sum, movement) =>
         sum + (movement.direction === 'charge' ? movement.amount : -movement.amount),
       0,
     )
-  const diffDisplayCents = Math.abs(unselectedDiffCents)
-  const allMissingHandled = missing.length === selected.length
+  const unmatchedInstallmentsCents = installments.reduce(
+    (sum, movement) => sum + movement.amount,
+    0,
+  )
+  const onlyInBudgInPeriodCents = onlyInBudgInPeriod.reduce(
+    (sum, tx) => sum + (tx.type === 'expense' ? tx.amount : tx.type === 'income' ? -tx.amount : 0),
+    0,
+  )
+  const netDiscrepancyCents =
+    unselectedMissingNetCents + unmatchedInstallmentsCents - onlyInBudgInPeriodCents
+  const diffDisplayCents = Math.abs(netDiscrepancyCents)
+
+  const trulyBalanced =
+    missing.length === 0 && !hasUnresolvedOutsideMissing && diffDisplayCents === 0
+  const willBalanceOnRegister =
+    missing.length > 0 &&
+    selected.length === missing.length &&
+    !hasUnresolvedOutsideMissing &&
+    diffDisplayCents === 0
+
+  const diffMessage = trulyBalanced
+    ? 'Todo cuadra'
+    : willBalanceOnRegister
+      ? 'Cuadrará al registrar'
+      : hasUnresolvedOutsideMissing
+        ? 'Revisa mensualidades, sobrantes del periodo o totales del PDF'
+        : 'Marca lo que falta para llegar a cero'
+
   const totalMovementsCount = result
     ? result.summary.matched +
       result.summary.installmentsMatched +
@@ -344,18 +380,12 @@ export function StatementReconciliationPanel({
             <p
               className={cn(
                 'mt-0.5 text-[38px] font-semibold leading-[1.12] tracking-[-0.04em] tabular-nums transition-colors',
-                allMissingHandled && diffDisplayCents === 0
-                  ? 'text-[var(--pos)]'
-                  : 'text-[var(--fg)]',
+                trulyBalanced ? 'text-[var(--pos)]' : 'text-[var(--fg)]',
               )}
             >
               {money(diffDisplayCents)}
             </p>
-            <p className="mt-0.5 text-[13px] font-medium text-[var(--fg)]">
-              {allMissingHandled && diffDisplayCents === 0
-                ? 'Todo cuadra'
-                : 'Marca lo que falta para llegar a cero'}
-            </p>
+            <p className="mt-0.5 text-[13px] font-medium text-[var(--fg)]">{diffMessage}</p>
             <div className="mt-3.5 h-2.5 overflow-hidden rounded-full bg-[var(--track)]">
               <div
                 className="h-full rounded-full bg-[var(--salv)] transition-[width] duration-300 motion-reduce:transition-none"

@@ -316,23 +316,60 @@ describe('StatementReconciliationPanel', () => {
     expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeEnabled()
   })
 
-  it('updates live bank difference to Todo cuadra and notes post-cut transactions', async () => {
+  it('shows Todo cuadra only when reconciled cleanly and notes post-cut transactions', async () => {
     const data = reconciliation()
+    data.statement.warnings = []
+    data.movements = data.movements.filter((m) => m.status === 'matched')
     data.onlyInBudg = [
       { id: 'tx-post', date: '2026-07-10', type: 'expense', description: 'Uber', amount: 8_730 },
     ]
+    data.summary = {
+      matched: 1,
+      missing: 0,
+      installmentsMatched: 0,
+      installmentsUnmatched: 0,
+      onlyInBudg: 1,
+      missingCharges: 0,
+      missingCredits: 0,
+    }
     vi.mocked(api.reconcileStatement).mockResolvedValue(data)
+    renderPanel()
+    await uploadPdf()
+    await screen.findByText('0 faltantes')
+
+    expect(screen.getByText('Diferencia con el banco')).toBeInTheDocument()
+    expect(screen.getByText('Todo cuadra')).toBeInTheDocument()
+    expect(screen.getByText(/entra en el siguiente corte/)).toBeInTheDocument()
+  })
+
+  it('A3-3: does not show Todo cuadra when warnings, unmatched installments, or in-period onlyInBudg remain, and says Cuadrará al registrar before applying', async () => {
+    // 1. Default reconciliation has charges_total_mismatch, 1 unmatched installment ($500), and 1 in-period onlyInBudg ($42)
     renderPanel()
     const { user } = await uploadPdf()
     await screen.findByText('2 faltantes')
 
-    expect(screen.getByText('Diferencia con el banco')).toBeInTheDocument()
-    expect(screen.getByText('Marca lo que falta para llegar a cero')).toBeInTheDocument()
-    expect(screen.getByText(/entra en el siguiente corte/)).toBeInTheDocument()
-
-    // Check the remaining unchecked payment movement
     await user.click(screen.getByLabelText('Registrar SU ABONO...GRACIAS'))
-    expect(screen.getByText('Todo cuadra')).toBeInTheDocument()
+    expect(screen.queryByText('Todo cuadra')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Revisa mensualidades, sobrantes del periodo o totales del PDF'),
+    ).toBeInTheDocument()
+
+    // 2. Clean reconciliation with only missing movements checked -> Cuadrará al registrar (not Todo cuadra yet!)
+    const clean = reconciliation()
+    clean.statement.warnings = []
+    clean.movements = clean.movements.filter((m) => m.status !== 'installment_unmatched')
+    clean.onlyInBudg = []
+    clean.summary.installmentsUnmatched = 0
+    clean.summary.onlyInBudg = 0
+    vi.mocked(api.reconcileStatement).mockResolvedValue(clean)
+
+    await user.click(screen.getByRole('button', { name: 'Subir otro PDF' }))
+    await uploadPdf()
+    await screen.findByText('2 faltantes')
+
+    await user.click(screen.getByLabelText('Registrar SU ABONO...GRACIAS'))
+    expect(screen.getByText('Cuadrará al registrar')).toBeInTheDocument()
+    expect(screen.queryByText('Todo cuadra')).not.toBeInTheDocument()
   })
 
   it('shows readable upload errors', async () => {

@@ -220,11 +220,7 @@ function AccountFormBody({
     Number.isInteger(parsedDueForDisplay) &&
     parsedDueForDisplay >= 1 &&
     parsedDueForDisplay <= 28
-  const displayDueDay = hasDefinedDue
-    ? parsedDueForDisplay
-    : hasDefinedCut
-      ? computeDefaultDueDay(cutSliderValue)
-      : null
+  const displayDueDay = hasDefinedDue ? parsedDueForDisplay : null
 
   const handleSubmit = () => {
     if (!name.trim()) {

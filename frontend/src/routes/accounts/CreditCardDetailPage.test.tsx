@@ -342,7 +342,7 @@ describe('CreditCardDetailPage', () => {
   })
 
   it('lets user pick Mínimo, Sin intereses, or Todo and sends idempotent payment transfer', async () => {
-    state.statements = [statement]
+    state.statements = [{ ...statement, paidAmount: 1_000 }]
     state.accounts = [
       { ...credit, balanceTrackingEnabled: true },
       { ...debit, balanceTrackingEnabled: true },
@@ -350,18 +350,18 @@ describe('CreditCardDetailPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    // Switch to Mínimo and verify explanation + button label
+    // Switch to Mínimo ($40 - $10 already paid = $30.00) and verify explanation + button label
     await user.click(screen.getByRole('button', { name: /Mínimo/ }))
     expect(
       screen.getByText('Evitas el recargo, pero el resto genera intereses.'),
     ).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Registrar pago de $40.00' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Registrar pago de $30.00' })).toBeInTheDocument()
 
-    // Switch back to Sin intereses ($300.00) and pay
+    // Switch back to Sin intereses ($390.00) and pay
     await user.click(screen.getByRole('button', { name: /Sin intereses/ }))
-    await user.click(screen.getByRole('button', { name: 'Registrar pago de $300.00' }))
+    await user.click(screen.getByRole('button', { name: 'Registrar pago de $390.00' }))
     const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
-    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('300')
+    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('390')
     await user.click(within(dialog).getByRole('button', { name: 'Registrar pago' }))
     await flushMutation()
 
@@ -372,7 +372,7 @@ describe('CreditCardDetailPage', () => {
         transferToAccountId: 'credit-1',
         creditCardStatementId: 'statement-1',
         type: 'transfer',
-        amount: 30_000,
+        amount: 39_000,
         categoryId: null,
         date: '2026-07-22',
         description: 'Pago Tarjeta Oro',
@@ -428,5 +428,87 @@ describe('CreditCardDetailPage', () => {
       'credit-1',
       expect.objectContaining({ last4: '9988' }),
     )
+  })
+
+  it('A3-1: paying Todo splits statement remainder and excess into two idempotent transfers so open cycle updates', async () => {
+    state.statements = [statement] // remainder = $300 (30_000)
+    state.accounts = [
+      { ...credit, balanceTrackingEnabled: true }, // total debt = $800 (80_000)
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: /Todo/ }))
+    await user.click(screen.getByRole('button', { name: 'Registrar pago de $800.00' }))
+    const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
+    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('800')
+    await user.click(within(dialog).getByRole('button', { name: 'Registrar pago' }))
+    await flushMutation()
+
+    expect(api.createTransaction).toHaveBeenCalledTimes(2)
+    expect(api.createTransaction).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        creditCardStatementId: 'statement-1',
+        amount: 30_000,
+        type: 'transfer',
+      }),
+      { idempotencyKey: expect.any(String) },
+    )
+    expect(api.createTransaction).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        creditCardStatementId: undefined,
+        amount: 50_000,
+        type: 'transfer',
+      }),
+      { idempotencyKey: expect.stringMatching(/-excess$/) },
+    )
+  })
+
+  it('A3-2: still allows paying open-cycle debt when the latest statement is already paid', async () => {
+    state.statements = [{ ...statement, status: 'paid', paidAmount: 40_000 }]
+    state.accounts = [
+      { ...credit, balanceTrackingEnabled: true }, // currentDebt = $800
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(screen.getByText('Corte pagado')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Pagar tarjeta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
+    expect(within(dialog).getByRole('combobox', { name: 'Aplicar al estado' })).toHaveValue('')
+    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('800')
+  })
+
+  it('A3-4 & A3-5: subtracts post-cut payments from unconfirmed estimate and paid amount from minimum', () => {
+    // Unconfirmed cut with $300 estimate + $300 unallocated payment after cut -> $0.00 remaining, button disabled
+    state.accounts = [
+      { ...credit, balanceTrackingEnabled: true },
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    state.transactions.push(
+      transaction({
+        id: 'pay-after-cut',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        type: 'transfer',
+        amount: 30_000,
+        date: '2026-07-15',
+        description: 'Pago previo',
+      }),
+    )
+    const { unmount } = renderPage()
+
+    const payBtn = screen.getByRole('button', { name: 'Registrar pago de $0.00' })
+    expect(payBtn).toBeDisabled()
+    unmount()
+
+    // Confirmed statement with minimum $40 and $100 already paid -> minimum remaining is $0
+    state.statements = [statement] // minimumPayment: 4_000, paidAmount: 10_000
+    renderPage()
+    expect(screen.getByRole('button', { name: /Mínimo/ })).toHaveTextContent('$0')
   })
 })

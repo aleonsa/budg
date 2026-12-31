@@ -207,13 +207,54 @@ export default function CreditCardDetailPage() {
     mutationFn: async () => {
       const source = debitAccounts.find((item) => item.id === sourceAccountId)
       if (!account || !source) throw new Error('missing account')
+      const enteredCents = toCents(paymentAmount)
+      const targetStatement = selectedStatementId
+        ? unpaidStatements.find((st) => st.id === selectedStatementId)
+        : undefined
+      const statementRemaining = targetStatement
+        ? Math.max(0, targetStatement.statementBalance - targetStatement.paidAmount)
+        : 0
+
+      // Split payments exceeding the remaining statement balance so the statement portion settles
+      // the cut and the excess is posted unlinked to reduce the open cycle estimate cleanly.
+      if (targetStatement && statementRemaining > 0 && enteredCents > statementRemaining) {
+        await api.createTransaction(
+          {
+            accountId: source.id,
+            transferToAccountId: account.id,
+            creditCardStatementId: targetStatement.id,
+            type: 'transfer',
+            amount: statementRemaining,
+            categoryId: null,
+            date: today(),
+            description: `Pago ${account.name}`,
+            affectsBalance: true,
+          },
+          { idempotencyKey: paymentIdempotencyKey },
+        )
+        return api.createTransaction(
+          {
+            accountId: source.id,
+            transferToAccountId: account.id,
+            creditCardStatementId: undefined,
+            type: 'transfer',
+            amount: enteredCents - statementRemaining,
+            categoryId: null,
+            date: today(),
+            description: `Abono adelantado ${account.name}`,
+            affectsBalance: true,
+          },
+          { idempotencyKey: `${paymentIdempotencyKey}-excess` },
+        )
+      }
+
       return api.createTransaction(
         {
           accountId: source.id,
           transferToAccountId: account.id,
           creditCardStatementId: selectedStatementId || undefined,
           type: 'transfer',
-          amount: toCents(paymentAmount),
+          amount: enteredCents,
           categoryId: null,
           date: today(),
           description: `Pago ${account.name}`,
@@ -280,9 +321,9 @@ export default function CreditCardDetailPage() {
     setConfirmOpen(true)
   }
 
-  const openPayment = (statement?: CreditCardStatement, presetAmountCents?: number) => {
+  const openPayment = (statement?: CreditCardStatement | null, presetAmountCents?: number) => {
     paymentMutation.reset()
-    const target = statement ?? unpaidStatements[0]
+    const target = statement === null ? undefined : (statement ?? unpaidStatements[0])
     setSelectedStatementId(target?.id ?? '')
     const resolvedCents =
       presetAmountCents !== undefined
@@ -392,10 +433,26 @@ export default function CreditCardDetailPage() {
     Math.max(0, Math.round((elapsedWindowDays / totalWindowDays) * 100)),
   )
 
+  const unallocatedPaymentsAfterCut = !activeStatement
+    ? transactions
+        .filter(
+          (tx) =>
+            tx.type === 'transfer' &&
+            tx.transferToAccountId === accountId &&
+            !tx.creditCardStatementId &&
+            tx.date > cycles.previous.endDate &&
+            tx.date <= refToday,
+        )
+        .reduce((sum, tx) => sum + tx.amount, 0)
+    : 0
+
   const noInterestCents = activeStatement
     ? Math.max(0, activeStatement.statementBalance - activeStatement.paidAmount)
-    : previousEstimate
-  const minPayCents = activeStatement?.minimumPayment ?? null
+    : Math.max(0, previousEstimate - unallocatedPaymentsAfterCut)
+  const minPayCents =
+    activeStatement?.minimumPayment !== undefined
+      ? Math.max(0, activeStatement.minimumPayment - activeStatement.paidAmount)
+      : null
   const payAllCents = currentDebt
 
   const payOptions: Array<{
@@ -414,7 +471,9 @@ export default function CreditCardDetailPage() {
       id: 'no-interest',
       label: 'Sin intereses',
       cents: noInterestCents,
-      why: 'Cubres el corte completo y no pagas intereses.',
+      why: activeStatement
+        ? 'Cubres el corte completo y no pagas intereses.'
+        : 'Estimación según tus compras del corte; confirma el estado de tu banco para el monto exacto.',
     },
     {
       id: 'all',
@@ -621,7 +680,7 @@ export default function CreditCardDetailPage() {
           </span>
         </div>
 
-        {!isStatementPaid && (
+        {!isStatementPaid ? (
           <>
             <div className="mt-3.5 grid grid-cols-3 gap-1.5">
               {payOptions.map((opt) => {
@@ -654,13 +713,31 @@ export default function CreditCardDetailPage() {
 
             <button
               type="button"
-              disabled={debitAccounts.length === 0 || !account.balanceTrackingEnabled}
+              disabled={
+                debitAccounts.length === 0 || !account.balanceTrackingEnabled || chosenPayCents <= 0
+              }
               onClick={() => openPayment(activeStatement, chosenPayCents)}
               className="flex h-[52px] w-full items-center justify-center rounded-full bg-[var(--fg)] text-[15px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
             >
               Registrar pago de {formatMoney(chosenPayCents, account.currency)}
             </button>
           </>
+        ) : (
+          currentDebt > 0 && (
+            <div className="mt-3.5 space-y-2.5">
+              <p className="text-[13px] text-[var(--mut)]">
+                Este corte ya está cubierto. Puedes adelantar pagos de tu ciclo abierto.
+              </p>
+              <button
+                type="button"
+                disabled={debitAccounts.length === 0 || !account.balanceTrackingEnabled}
+                onClick={() => openPayment(null, currentDebt)}
+                className="flex h-[52px] w-full items-center justify-center rounded-full bg-[var(--fg)] text-[15px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
+              >
+                Pagar tarjeta
+              </button>
+            </div>
+          )
         )}
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">

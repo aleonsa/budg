@@ -376,6 +376,18 @@ describe('AccountsPage', () => {
     expect(within(dialog).queryByText('Corta el día 12')).not.toBeInTheDocument()
   })
 
+  it('R3-1: shows sin definir for due day when editing a credit card with cut day but no due day', async () => {
+    state.accounts.data = [credit({ statementCutDay: 12, paymentDueDay: undefined })]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar Tarjeta Oro' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    expect(within(dialog).getByText('Corta el día 12')).toBeInTheDocument()
+    expect(within(dialog).getByText('sin definir')).toBeInTheDocument()
+    expect(within(dialog).queryByText('pagas el 2')).not.toBeInTheDocument()
+  })
+
   it('A2-2: excludes future MSI installments from Lo último en so today spending stays visible', () => {
     state.accounts.data = [credit()]
     state.transactions.data = [
