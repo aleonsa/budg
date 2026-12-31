@@ -1,38 +1,58 @@
 import { useMemo } from 'react'
-import type { Account, Category, Transaction } from '@/types'
+import { parseSearchQuery, type ParsedSearchQuery, type SearchFilterChip } from '@/lib/local-parser'
+import type { Account, Category, ISODate, Transaction } from '@/types'
 import { useTransactionFilters } from '@/stores/transactionFilters'
 
-function normalizeSearch(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLocaleLowerCase('es-MX')
+const EMPTY_SET: ReadonlySet<string> = new Set()
+
+export interface UseFilteredTransactionsOptions {
+  disabledChipKeys?: ReadonlySet<string>
+  referenceDate?: ISODate
 }
 
 /**
- * Filters transactions by active filters (search, type, account, category, month).
- * Returns filtered + grouped by date (descending).
+ * Filters transactions by natural-language search (via `parseSearchQuery`) and
+ * explicit store filters (type, account, category, month).
  */
 export function useFilteredTransactions(
   transactions: Transaction[],
   accounts: Account[] = [],
   categories: Category[] = [],
+  options: UseFilteredTransactionsOptions = {},
 ) {
   const filters = useTransactionFilters()
+  const disabledChipKeys = options.disabledChipKeys ?? EMPTY_SET
+  const referenceDate = options.referenceDate
+
+  const parsedQuery: ParsedSearchQuery = useMemo(
+    () =>
+      parseSearchQuery(filters.search, {
+        accounts,
+        categories,
+        transactions,
+        referenceDate,
+      }),
+    [filters.search, accounts, categories, transactions, referenceDate],
+  )
+
+  const activeChips: SearchFilterChip[] = useMemo(
+    () => parsedQuery.chips.filter((chip) => !disabledChipKeys.has(chip.key)),
+    [parsedQuery.chips, disabledChipKeys],
+  )
 
   const filtered = useMemo(() => {
-    const accountNames = new Map(accounts.map((account) => [account.id, account.name]))
-    const categoryNames = new Map(categories.map((category) => [category.id, category.name]))
+    const accountsById = new Map(accounts.map((account) => [account.id, account]))
+    const categoriesById = new Map(categories.map((category) => [category.id, category]))
+    const hasSearch = Boolean(filters.search.trim())
 
     return transactions.filter((tx) => {
-      // Text search is global by design. A person looking for "Amazon" or
-      // "seguro" should not need to guess which month contains it.
-      if (!filters.search && !tx.date.startsWith(filters.month)) return false
+      // Text search is global by design unless the query itself includes a date chip.
+      if (!hasSearch && !tx.date.startsWith(filters.month)) return false
 
-      // Type filter
+      // Explicit type filter
       if (filters.type !== 'all' && tx.type !== filters.type) return false
 
-      // Account filter (transfers belong to both source and destination accounts)
+      // Explicit account filter (transfers belong to both source and destination accounts)
       if (
         filters.accountId &&
         tx.accountId !== filters.accountId &&
@@ -41,25 +61,13 @@ export function useFilteredTransactions(
         return false
       }
 
-      // Category filter
+      // Explicit category filter
       if (filters.categoryId && tx.categoryId !== filters.categoryId) return false
 
-      // Search is intentionally broad: a user remembers "Nu", "super" or
-      // "Amazon", not necessarily the exact transaction description.
-      if (filters.search) {
-        const terms = normalizeSearch(filters.search).split(/\s+/).filter(Boolean)
-        const haystack = normalizeSearch(
-          [
-            tx.description,
-            tx.merchant,
-            tx.categoryId ? categoryNames.get(tx.categoryId) : '',
-            accountNames.get(tx.accountId),
-            tx.transferToAccountId ? accountNames.get(tx.transferToAccountId) : '',
-          ]
-            .filter(Boolean)
-            .join(' '),
-        )
-        if (!terms.every((term) => haystack.includes(term))) return false
+      // Parsed natural-language search chips
+      if (hasSearch && activeChips.length > 0) {
+        const predCtx = { accountsById, categoriesById }
+        if (!activeChips.every((chip) => chip.predicate(tx, predCtx))) return false
       }
 
       return true
@@ -73,7 +81,8 @@ export function useFilteredTransactions(
     filters.search,
     accounts,
     categories,
+    activeChips,
   ])
 
-  return { filtered, filters }
+  return { filtered, filters, parsedQuery, activeChips }
 }

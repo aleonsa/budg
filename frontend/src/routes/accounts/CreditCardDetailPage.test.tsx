@@ -196,7 +196,7 @@ describe('CreditCardDetailPage', () => {
     expect(screen.getByText('Saldo automático pendiente')).toBeInTheDocument()
     expect(screen.queryByText('Compra futura')).not.toBeInTheDocument()
     expect(
-      within(screen.getByText('Disposición de efectivo').closest('button')!).getByText('−$50.00'),
+      within(screen.getByText('Disposición de efectivo').closest('button')!).getByText('$50.00'),
     ).toBeInTheDocument()
   })
 
