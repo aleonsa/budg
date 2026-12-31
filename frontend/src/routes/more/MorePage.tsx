@@ -9,7 +9,7 @@ import {
   useSavingsGoals,
   useTransactions,
 } from '@/hooks/useQueries'
-import { loanApi } from '@/lib/api/loans'
+import { loanApi, type Loan } from '@/lib/api/loans'
 import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
 import { today } from '@/lib/date'
 import { formatMoneyWhole } from '@/lib/format'
@@ -56,14 +56,38 @@ function deriveMonthlySavingsBars(
   const totalNet = activeIndices.reduce((sum, idx) => sum + netByMonth[idx], 0)
   const avgSavingsCents = Math.round(totalNet / activeIndices.length)
 
-  const maxAbs = Math.max(1, ...netByMonth.map((val) => Math.abs(val)))
+  const activeVals = activeIndices.map((idx) => netByMonth[idx])
+  const minVal = Math.min(0, ...activeVals)
+  const maxVal = Math.max(0, ...activeVals)
+  const span = Math.max(1, maxVal - minVal)
+
   const heights = netByMonth.map((val, idx) => {
     if (!hasActivity[idx]) return 16
-    const ratio = Math.max(0, val) / maxAbs
-    return Math.round(20 + ratio * 80)
+    const normalized = (val - minVal) / span
+    return Math.round(20 + normalized * 80)
   })
 
   return { heights, avgSavingsCents, activeMonths: activeIndices.length }
+}
+
+/**
+ * Estimate remaining payments using the same monthly interest amortization step
+ * as `LoansPage`, accounting for `annualRateBps` instead of dividing principal by P&I.
+ */
+function estimateRemainingLoanPayments(loan: Loan): number {
+  if (loan.remainingCents <= 0 || loan.monthlyPaymentCents <= 0) return 0
+  const monthlyRate = loan.annualRateBps / 10_000 / 12
+  const maxSteps = Math.max(loan.termMonths + 24, 600)
+  let balance = loan.remainingCents
+  let count = 0
+  while (balance > 0 && count < maxSteps) {
+    const interest = Math.round(balance * monthlyRate)
+    if (loan.monthlyPaymentCents <= interest) return 0
+    const principalPaid = loan.monthlyPaymentCents - interest
+    balance = Math.max(0, balance - principalPaid)
+    count += 1
+  }
+  return count
 }
 
 export default function MorePage() {
@@ -83,27 +107,42 @@ export default function MorePage() {
   const recurring = useMemo(() => recurringQ.data ?? [], [recurringQ.data])
   const loans = useMemo(() => loansQ.data ?? [], [loansQ.data])
 
-  // 1. Budgets metric
+  // 1. Budgets metric (requires both budgets and transactions)
   const budgetSummary = useMemo(() => {
+    if (budgetsQ.isLoading || transactionsQ.isLoading) {
+      return { pct: 0, value: '…', subtitle: 'cargando' }
+    }
+    if (budgetsQ.isError || transactionsQ.isError) {
+      return { pct: 0, value: '—', subtitle: 'no se pudo cargar' }
+    }
     const derived = deriveBudgetProgressForDate(budgets, transactions, currentDate)
     const applicable = selectApplicableBudgets(derived, currentDate)
     if (applicable.length === 0) {
-      return { hasData: false, pct: 0, value: 'Sin límites', subtitle: 'crea un presupuesto' }
+      return { pct: 0, value: 'Sin límites', subtitle: 'crea un presupuesto' }
     }
     const totalLimit = applicable.reduce((sum, b) => sum + b.amount, 0)
     const totalSpent = applicable.reduce((sum, b) => sum + b.spent, 0)
     const remaining = totalLimit - totalSpent
     const pct = totalLimit > 0 ? Math.min(100, Math.max(0, (totalSpent / totalLimit) * 100)) : 0
     return {
-      hasData: true,
       pct,
       value: formatMoneyWhole(Math.abs(remaining)),
       subtitle: remaining >= 0 ? 'te quedan este mes' : 'te pasaste este mes',
     }
-  }, [budgets, transactions, currentDate])
+  }, [
+    budgetsQ.isLoading,
+    budgetsQ.isError,
+    transactionsQ.isLoading,
+    transactionsQ.isError,
+    budgets,
+    transactions,
+    currentDate,
+  ])
 
   // 2. Goals metric
   const goalSummary = useMemo(() => {
+    if (goalsQ.isLoading) return { pct: 0, value: '…', subtitle: 'cargando' }
+    if (goalsQ.isError) return { pct: 0, value: '—', subtitle: 'no se pudo cargar' }
     if (goals.length === 0) {
       return { pct: 0, value: '0%', subtitle: 'crea tu primera meta' }
     }
@@ -116,16 +155,38 @@ export default function MorePage() {
       value: `${Math.round(pct)}%`,
       subtitle: goals.length === 1 ? 'de tu meta' : `de tus ${goals.length} metas`,
     }
-  }, [goals])
+  }, [goalsQ.isLoading, goalsQ.isError, goals])
 
   // 3. Stats metric (12-month bars + avg monthly savings)
-  const statsSummary = useMemo(
-    () => deriveMonthlySavingsBars(transactions, currentDate),
-    [transactions, currentDate],
-  )
+  const statsSummary = useMemo(() => {
+    if (transactionsQ.isLoading) {
+      return { heights: FALLBACK_BARS, value: '…', subtitle: 'cargando' }
+    }
+    if (transactionsQ.isError) {
+      return { heights: FALLBACK_BARS, value: '—', subtitle: 'no se pudo cargar' }
+    }
+    const derived = deriveMonthlySavingsBars(transactions, currentDate)
+    if (derived.activeMonths === 0) {
+      return { heights: derived.heights, value: '$0', subtitle: 'sin movimientos todavía' }
+    }
+    const roundedUnits = Math.round(Math.abs(derived.avgSavingsCents) / 100)
+    const subtitle =
+      roundedUnits === 0
+        ? 'en equilibrio al mes'
+        : derived.avgSavingsCents > 0
+          ? 'ahorras al mes en promedio'
+          : 'déficit mensual en promedio'
+    return {
+      heights: derived.heights,
+      value: formatMoneyWhole(Math.abs(derived.avgSavingsCents)),
+      subtitle,
+    }
+  }, [transactionsQ.isLoading, transactionsQ.isError, transactions, currentDate])
 
   // 4. Subscriptions metric
   const subsSummary = useMemo(() => {
+    if (recurringQ.isLoading) return { value: '…', subtitle: 'cargando' }
+    if (recurringQ.isError) return { value: '—', subtitle: 'no se pudo cargar' }
     const active = recurring.filter((r) => r.isActive)
     if (active.length === 0) {
       return { value: '$0', subtitle: 'sin pagos activos' }
@@ -139,10 +200,12 @@ export default function MorePage() {
       value: formatMoneyWhole(monthlyCents),
       subtitle: `al mes en ${active.length} ${active.length === 1 ? 'pago' : 'pagos'}`,
     }
-  }, [recurring])
+  }, [recurringQ.isLoading, recurringQ.isError, recurring])
 
-  // 5. Loans metric
+  // 5. Loans metric (amortized with annualRateBps)
   const loansSummary = useMemo(() => {
+    if (loansQ.isLoading) return { value: '…', subtitle: 'cargando' }
+    if (loansQ.isError) return { value: '—', subtitle: 'no se pudo cargar' }
     if (loans.length === 0) {
       return { value: 'Sin préstamos', subtitle: 'agrega tu financiamiento' }
     }
@@ -152,8 +215,7 @@ export default function MorePage() {
     }
     const totalRemaining = activeLoans.reduce((sum, l) => sum + l.remainingCents, 0)
     const estimatedPayments = activeLoans.reduce(
-      (sum, l) =>
-        sum + (l.monthlyPaymentCents > 0 ? Math.ceil(l.remainingCents / l.monthlyPaymentCents) : 0),
+      (sum, l) => sum + estimateRemainingLoanPayments(l),
       0,
     )
     return {
@@ -163,10 +225,10 @@ export default function MorePage() {
           ? `te faltan ${estimatedPayments} ${estimatedPayments === 1 ? 'pago' : 'pagos'}`
           : `${activeLoans.length} ${activeLoans.length === 1 ? 'préstamo activo' : 'préstamos activos'}`,
     }
-  }, [loans])
+  }, [loansQ.isLoading, loansQ.isError, loans])
 
   return (
-    <div className="space-y-3 pb-6">
+    <div className="mx-auto max-w-2xl space-y-3 pb-6">
       <header className="flex min-h-[44px] items-center justify-between pt-2">
         <h1 className="text-[28px] font-semibold tracking-[-0.03em] text-[var(--fg)]">Más</h1>
         <button
@@ -239,15 +301,9 @@ export default function MorePage() {
             ))}
           </span>
           <span className="mt-auto text-[22px] font-semibold tracking-[-0.03em] tabular-nums">
-            {statsSummary.activeMonths > 0 ? formatMoneyWhole(statsSummary.avgSavingsCents) : '$0'}
+            {statsSummary.value}
           </span>
-          <span className="text-[13px]">
-            {statsSummary.activeMonths === 0
-              ? 'sin movimientos todavía'
-              : statsSummary.avgSavingsCents >= 0
-                ? 'ahorras al mes en promedio'
-                : 'déficit mensual en promedio'}
-          </span>
+          <span className="text-[13px]">{statsSummary.subtitle}</span>
         </Link>
 
         {/* Suscripciones */}

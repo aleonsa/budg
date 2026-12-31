@@ -9,21 +9,39 @@ const TRANSACTION_TYPE_LABELS: Record<TransactionType, string> = {
 }
 
 function sanitizeCsvCell(raw: string): string {
-  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
+  const safe = /^(?:[=+\-@\t\r\n|]|\s+[=+\-@|])/.test(raw) ? `'${raw}` : raw
   if (/[",\r\n]/.test(safe)) {
     return `"${safe.replace(/"/g, '""')}"`
   }
   return safe
 }
 
-function getRangeStartDate(range: ExportRange, todayStr: string): string | null {
-  if (range === 'all') return null
+function formatIsoParts(year: number, monthOneBased: number, day: number): string {
+  return `${year}-${String(monthOneBased).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+}
+
+function getDateBounds(
+  range: ExportRange,
+  todayStr: string,
+): { start: string | null; end: string | null } {
+  if (range === 'all') return { start: null, end: null }
   const [year, month, day] = todayStr.split('-').map(Number)
   if (range === 'month') {
-    return `${year}-${String(month).padStart(2, '0')}-01`
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
+    return {
+      start: formatIsoParts(year, month, 1),
+      end: formatIsoParts(year, month, lastDay),
+    }
   }
-  const d = new Date(year, month - 1 - 3, day)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  // Subtract 3 calendar months clamping day to last day of target month (e.g. May 31 -> Feb 28)
+  const totalMonths = year * 12 + (month - 1) - 3
+  const targetYear = Math.floor(totalMonths / 12)
+  const targetMonthOneBased = (totalMonths % 12) + 1
+  const lastDay = new Date(Date.UTC(targetYear, targetMonthOneBased, 0)).getUTCDate()
+  return {
+    start: formatIsoParts(targetYear, targetMonthOneBased, Math.min(day, lastDay)),
+    end: todayStr,
+  }
 }
 
 export function buildTransactionsCsv(
@@ -35,15 +53,16 @@ export function buildTransactionsCsv(
 ): { csv: string; count: number } {
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
   const categoryMap = new Map(categories.map((c) => [c.id, c.name]))
-  const startDate = getRangeStartDate(range, todayStr)
+  const { start, end } = getDateBounds(range, todayStr)
 
   const filtered = [...transactions]
-    .filter((tx) => (startDate ? tx.date >= startDate : true))
+    .filter((tx) => (start ? tx.date >= start : true) && (end ? tx.date <= end : true))
     .sort((a, b) => b.date.localeCompare(a.date))
 
-  const header = 'Fecha,Tipo,Descripción,Comercio,Categoría,Cuenta,Monto,Moneda'
+  const header = 'Fecha,Tipo,Descripción,Comercio,Categoría,Cuenta,Cuenta destino,Monto,Moneda'
   const rows = filtered.map((tx) => {
     const account = accountMap.get(tx.accountId)
+    const destAccount = tx.transferToAccountId ? accountMap.get(tx.transferToAccountId) : undefined
     const categoryName = tx.categoryId ? (categoryMap.get(tx.categoryId) ?? '') : ''
     const amountPesos = (tx.amount / 100).toFixed(2)
     return [
@@ -53,8 +72,9 @@ export function buildTransactionsCsv(
       sanitizeCsvCell(tx.merchant ?? ''),
       sanitizeCsvCell(categoryName),
       sanitizeCsvCell(account?.name ?? ''),
+      sanitizeCsvCell(destAccount?.name ?? ''),
       amountPesos,
-      account?.currency ?? 'MXN',
+      account?.currency ?? '',
     ].join(',')
   })
 

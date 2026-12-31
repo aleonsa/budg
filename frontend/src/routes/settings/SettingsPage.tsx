@@ -40,6 +40,8 @@ function downloadCsvFile(csv: string, filename: string): void {
 export default function SettingsPage() {
   const [panel, setPanel] = useState<'profile' | 'export' | null>(null)
   const [profileName, setProfileName] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [profileError, setProfileError] = useState<string | null>(null)
   const [exportRange, setExportRange] = useState<ExportRange>('all')
   const navigate = useNavigate()
 
@@ -50,6 +52,7 @@ export default function SettingsPage() {
   const user = useAuth((s) => s.user)
   const signOut = useAuth((s) => s.signOut)
   const updateProfile = useAuth((s) => s.updateProfile)
+  const clearAuthError = useAuth((s) => s.clearError)
 
   const theme = useTheme((s) => s.theme)
   const setTheme = useTheme((s) => s.setTheme)
@@ -62,13 +65,50 @@ export default function SettingsPage() {
   const activeAccounts = useMemo(() => accounts.filter((account) => account.isActive), [accounts])
   const resolvedDefaultAccountId = resolveDefaultAccountId(accounts, defaultAccountId)
 
+  const exportLoading = transactionsQ.isLoading || accountsQ.isLoading || categoriesQ.isLoading
+  const exportError = transactionsQ.isError || accountsQ.isError || categoriesQ.isError
+
   const displayName = user?.name?.trim() || 'Tu cuenta'
   const displayEmail = user?.email ?? ''
   const initial = displayName.charAt(0).toUpperCase()
 
   const openProfilePanel = () => {
     setProfileName(user?.name ?? '')
+    setProfileError(null)
+    clearAuthError?.()
     setPanel('profile')
+  }
+
+  const closeProfilePanel = () => {
+    if (savingProfile) return
+    setProfileError(null)
+    clearAuthError?.()
+    setPanel(null)
+  }
+
+  const handleProfileSave = async () => {
+    const trimmed = profileName.trim()
+    if (!trimmed) {
+      closeProfilePanel()
+      return
+    }
+    setProfileError(null)
+    clearAuthError?.()
+    setSavingProfile(true)
+    try {
+      await updateProfile({ name: trimmed })
+      const storeErr = typeof useAuth.getState === 'function' ? useAuth.getState().error : null
+      if (storeErr) {
+        setProfileError(storeErr)
+        clearAuthError?.()
+        return
+      }
+      setPanel(null)
+    } catch {
+      setProfileError('No se pudo actualizar tu nombre. Intenta de nuevo.')
+    } finally {
+      setSavingProfile(false)
+    }
   }
 
   const handleSignOut = () => {
@@ -77,6 +117,7 @@ export default function SettingsPage() {
   }
 
   const handleExportCsv = () => {
+    if (exportLoading || exportError) return
     const currentDate = today()
     const { csv, count } = buildTransactionsCsv(
       transactionsQ.data ?? [],
@@ -95,7 +136,7 @@ export default function SettingsPage() {
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="mx-auto max-w-2xl space-y-6 pb-8">
       {/* Header */}
       <header className="flex min-h-[44px] items-center gap-1 pt-2">
         <Link
@@ -258,11 +299,10 @@ export default function SettingsPage() {
         title="Editar perfil"
         description="Actualiza tu nombre visible."
         submitLabel="Guardar"
-        submitting={false}
-        onClose={() => setPanel(null)}
+        submitting={savingProfile}
+        onClose={closeProfilePanel}
         onSubmit={() => {
-          if (profileName.trim()) updateProfile({ name: profileName.trim() })
-          setPanel(null)
+          void handleProfileSave()
         }}
       >
         <div className="space-y-1.5">
@@ -271,13 +311,21 @@ export default function SettingsPage() {
             id="settings-profile-name"
             placeholder="Tu nombre"
             value={profileName}
-            onChange={(e) => setProfileName(e.target.value)}
+            onChange={(e) => {
+              setProfileName(e.target.value)
+              if (profileError) setProfileError(null)
+            }}
           />
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="settings-profile-email">Correo</Label>
           <Input id="settings-profile-email" defaultValue={displayEmail} type="email" disabled />
         </div>
+        {profileError && (
+          <p role="alert" className="text-xs text-[var(--neg)]">
+            {profileError}
+          </p>
+        )}
       </MockActionPanel>
 
       {/* Export CSV Modal */}
@@ -286,6 +334,7 @@ export default function SettingsPage() {
         title="Exportar CSV"
         description="Descarga tus movimientos en formato CSV UTF-8 compatible con hojas de cálculo."
         submitLabel="Descargar CSV"
+        submitting={exportLoading}
         onClose={() => setPanel(null)}
         onSubmit={handleExportCsv}
       >
@@ -294,14 +343,25 @@ export default function SettingsPage() {
           <select
             id="export-range"
             value={exportRange}
+            disabled={exportLoading || exportError}
             onChange={(e) => setExportRange(e.target.value as ExportRange)}
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] disabled:opacity-50"
           >
             <option value="month">Mes actual</option>
             <option value="3m">Últimos 3 meses</option>
             <option value="all">Todo el historial</option>
           </select>
         </div>
+        {exportLoading && (
+          <p role="status" className="text-xs text-[var(--mut)]">
+            Cargando movimientos, cuentas y categorías…
+          </p>
+        )}
+        {exportError && (
+          <p role="alert" className="text-xs text-[var(--neg)]">
+            No se pudieron cargar tus datos para exportar. Intenta de nuevo.
+          </p>
+        )}
       </MockActionPanel>
     </div>
   )

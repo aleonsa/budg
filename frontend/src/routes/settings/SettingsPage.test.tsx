@@ -10,8 +10,10 @@ import { buildTransactionsCsv } from './csv-export'
 
 const authState = vi.hoisted(() => ({
   user: { name: 'Ada Lovelace', email: 'ada@budg.test' } as { name: string; email: string } | null,
+  error: null as string | null,
   signOut: vi.fn(),
   updateProfile: vi.fn(),
+  clearError: vi.fn(),
 }))
 
 const themeState = vi.hoisted(() => ({
@@ -231,7 +233,7 @@ describe('SettingsPage', () => {
     expect(count).toBe(1)
     expect(csv.startsWith('\uFEFFFecha,Tipo,Descripción')).toBe(true)
     expect(csv).toContain(
-      `2026-12-10,Gasto,"'=SUM(A1), ""Tacos""",El Güero,Comida,Crédito,185.50,MXN`,
+      `2026-12-10,Gasto,"'=SUM(A1), ""Tacos""",El Güero,Comida,Crédito,,185.50,MXN`,
     )
 
     renderPage()
@@ -255,5 +257,103 @@ describe('SettingsPage', () => {
 
     expect(authState.signOut).toHaveBeenCalledOnce()
     expect(screen.getByRole('status', { name: 'current path' })).toHaveTextContent('/login')
+  })
+
+  it('blocks CSV export while any required query is loading or errored (B3-1)', async () => {
+    const user = userEvent.setup()
+    const createObjectURL = vi.fn(() => 'blob:mock')
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() })
+
+    vi.mocked(useAccounts).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+    } as ReturnType<typeof useAccounts>)
+
+    renderPage()
+    await user.click(screen.getByRole('button', { name: 'Exportar CSV' }))
+    expect(screen.getByText(/No se pudieron cargar tus datos para exportar/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Descargar CSV' }))
+    expect(createObjectURL).not.toHaveBeenCalled()
+
+    vi.unstubAllGlobals()
+  })
+
+  it('sanitizes leading whitespace/newlines/pipes, clamps 3m on day 31, bounds month, and includes transfer destination (B3-4, B3-5)', () => {
+    const transferTx: Transaction = {
+      id: 'tx-transfer',
+      accountId: 'acc-debit',
+      transferToAccountId: 'acc-credit',
+      type: 'transfer',
+      amount: 50_000,
+      categoryId: null,
+      date: '2026-05-10',
+      description: ' =1+1',
+      merchant: '|cmd',
+      isReconciled: false,
+      createdAt: '2026-05-10',
+    }
+    const feb28Tx: Transaction = {
+      id: 'tx-feb28',
+      accountId: 'acc-debit',
+      type: 'expense',
+      amount: 10_000,
+      categoryId: 'cat-food',
+      date: '2026-02-28',
+      description: '\n=HYPERLINK("x")',
+      isReconciled: false,
+      createdAt: '2026-02-28',
+    }
+    const futureMonthTx: Transaction = {
+      id: 'tx-june',
+      accountId: 'acc-debit',
+      type: 'expense',
+      amount: 20_000,
+      categoryId: 'cat-food',
+      date: '2026-06-05',
+      description: 'Futuro MSI',
+      isReconciled: false,
+      createdAt: '2026-06-05',
+    }
+
+    // 3m from 2026-05-31 must clamp to 2026-02-28 (not overflow to 2026-03-03)
+    const threeMonth = buildTransactionsCsv(
+      [transferTx, feb28Tx, futureMonthTx],
+      accounts,
+      categories,
+      '3m',
+      '2026-05-31',
+    )
+    expect(threeMonth.count).toBe(2)
+    expect(threeMonth.csv).toContain('Cuenta destino')
+    expect(threeMonth.csv).toContain(`' =1+1,'|cmd,,Débito,Crédito,500.00,MXN`)
+    expect(threeMonth.csv).toContain(`"'\n=HYPERLINK(""x"")"`)
+    expect(threeMonth.csv).not.toContain('Futuro MSI')
+
+    // month range on 2026-05-15 must exclude 2026-06-05 future rows
+    const currentMonth = buildTransactionsCsv(
+      [transferTx, futureMonthTx],
+      accounts,
+      categories,
+      'month',
+      '2026-05-15',
+    )
+    expect(currentMonth.count).toBe(1)
+    expect(currentMonth.csv).not.toContain('Futuro MSI')
+  })
+
+  it('awaits updateProfile and keeps dialog open with alert when update fails (B3-8)', async () => {
+    const user = userEvent.setup()
+    authState.updateProfile.mockRejectedValueOnce(new Error('save failed'))
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
+    const input = screen.getByRole('textbox', { name: 'Nombre' })
+    await user.clear(input)
+    await user.type(input, 'Grace Hopper')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo actualizar tu nombre')
+    expect(screen.getByRole('dialog', { name: 'Editar perfil' })).toBeInTheDocument()
   })
 })

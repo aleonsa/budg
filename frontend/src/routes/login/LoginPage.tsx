@@ -131,7 +131,7 @@ export default function LoginPage() {
         {/* Stacked category bars illustration */}
         <div
           aria-hidden="true"
-          className="-mx-1 flex max-h-[280px] min-h-[120px] flex-1 items-end gap-[6px] overflow-hidden"
+          className="-mx-1 flex h-[clamp(140px,32vh,280px)] items-end gap-[6px] overflow-hidden"
         >
           {LOGIN_BAR_COLUMNS.map((segments, colIndex) => (
             <span key={colIndex} className="flex h-full flex-1 flex-col justify-end gap-[3px]">

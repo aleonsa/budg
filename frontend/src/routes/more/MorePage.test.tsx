@@ -196,6 +196,66 @@ describe('MorePage', () => {
     expect(screen.getByText('$139')).toBeInTheDocument()
     expect(screen.getByText('al mes en 1 pago')).toBeInTheDocument()
     await waitFor(() => expect(screen.getByText('$148,200')).toBeInTheDocument())
-    expect(screen.getByText('te faltan 30 pagos')).toBeInTheDocument()
+    // B3-3: $148,200 at 13.90% annual with $5,000 monthly payment amortizes in 37 payments (not 30)
+    expect(screen.getByText('te faltan 37 pagos')).toBeInTheDocument()
+  })
+
+  it('shows loading and error states per card instead of fake full-budget or empty metrics (B3-3)', () => {
+    vi.mocked(useBudgets).mockReturnValue({
+      data: [
+        {
+          id: 'b1',
+          categoryId: null,
+          amount: 1_000_000,
+          period: 'monthly',
+          startDate: '2026-01-01',
+        },
+      ],
+      isLoading: false,
+      isError: false,
+    } as ReturnType<typeof useBudgets>)
+    vi.mocked(useTransactions).mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isError: false,
+    } as ReturnType<typeof useTransactions>)
+    vi.mocked(useSavingsGoals).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+    } as ReturnType<typeof useSavingsGoals>)
+
+    renderPage()
+
+    expect(screen.queryByText('$10,000')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /Presupuestos/i })).toHaveTextContent(/Cargando/i)
+    expect(screen.getByRole('link', { name: /Metas/i })).toHaveTextContent(/No se pudo cargar/i)
+  })
+
+  it('avoids double negative sign when average monthly savings is a deficit (B3-6)', () => {
+    const now = new Date()
+    const txDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    setData({
+      transactions: [
+        {
+          id: 't-exp',
+          accountId: 'a1',
+          type: 'expense',
+          amount: 250_000,
+          categoryId: 'c1',
+          date: txDate,
+          description: 'Gasto',
+          isReconciled: false,
+          createdAt: txDate,
+        },
+      ],
+    })
+
+    renderPage()
+
+    const statsLink = screen.getByRole('link', { name: /Estadísticas/i })
+    expect(statsLink).toHaveTextContent('$2,500')
+    expect(statsLink).not.toHaveTextContent('-$2,500')
+    expect(statsLink).toHaveTextContent('déficit mensual en promedio')
   })
 })
