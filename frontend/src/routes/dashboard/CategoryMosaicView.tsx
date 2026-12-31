@@ -176,12 +176,12 @@ export function CategoryMosaicView({
   const rows = buildRows(items)
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       <div className="space-y-1.5">
         {rows.map((row, rowIndex) => {
           const rowTotal = row.reduce((sum, item) => sum + item.amount, 0)
           const rowMinHeight =
-            rows.length === 1 ? 'min-h-[168px]' : rowIndex === 0 ? 'min-h-[144px]' : 'min-h-[116px]'
+            rows.length === 1 ? 'min-h-[156px]' : rowIndex === 0 ? 'min-h-[136px]' : 'min-h-[108px]'
 
           return (
             <div key={row.map((r) => r.id).join('-')} className="flex gap-1.5">

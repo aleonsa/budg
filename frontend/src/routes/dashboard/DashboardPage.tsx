@@ -469,7 +469,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     <>
       {topBar}
 
-      <div className="mx-auto max-w-2xl space-y-4 py-3">
+      <div className="mx-auto max-w-2xl space-y-3 pt-1.5 pb-2">
         {calendarOpen ? (
           <>
             <h1 className="sr-only">Calendario de {monthCtx.fullLabel}</h1>

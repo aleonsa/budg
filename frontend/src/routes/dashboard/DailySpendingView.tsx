@@ -177,7 +177,7 @@ export function DailySpendingView({
   const pillPercent = daysInMonth > 1 ? ((clampedSelectedDay - 1) / (daysInMonth - 1)) * 100 : 0
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Interactive Stacked-Bar Daily Scrubber */}
       <div className="relative h-[168px] rounded-2xl focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--bg)]">
         <div
@@ -331,7 +331,7 @@ export function DailySpendingView({
       {/* Printed Receipt Card for Selected Day */}
       <div>
         <div aria-hidden="true" className="h-2 rounded-full bg-[var(--slot)]" />
-        <div className="-mt-1 overflow-hidden px-1.5 pb-4">
+        <div className="-mt-1 overflow-hidden px-1.5 pb-1.5">
           <div
             key={`${selectedDayPrefix}-${selectedCategoryId ?? 'all'}`}
             className="budg-anim-swap drop-shadow-[0_6px_12px_var(--sh)]"
