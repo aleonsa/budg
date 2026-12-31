@@ -34,6 +34,8 @@ vi.mock('@/hooks/useQueries', () => ({
     ],
     isLoading: false,
   }),
+  useRules: () => ({ data: [], isLoading: false }),
+  useTransactions: () => ({ data: [], isLoading: false }),
 }))
 
 vi.mock('@/hooks/useTransactionMutations', () => ({
@@ -72,6 +74,6 @@ describe('FabQuickAction', () => {
     expect(screen.getByRole('heading', { name: 'Agregar movimiento' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Gasto' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Ingreso' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Transfer' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mover' })).toBeInTheDocument()
   })
 })

@@ -80,6 +80,18 @@ describe('transaction mutation hooks', () => {
     client.clear()
   })
 
+  it('forwards idempotencyKey option when provided', async () => {
+    const { client, wrapper } = setupQueryClient()
+    const { result } = renderHook(useCreateTransaction, { wrapper })
+
+    await act(async () => {
+      await result.current.mutateAsync({ ...input, idempotencyKey: 'idem-123' })
+    })
+
+    expect(api.createTransaction).toHaveBeenCalledWith(input, { idempotencyKey: 'idem-123' })
+    client.clear()
+  })
+
   it('passes an update patch and invalidates transaction-dependent caches on success', async () => {
     const { client, wrapper } = setupQueryClient()
     const { result } = renderHook(useUpdateTransaction, { wrapper })

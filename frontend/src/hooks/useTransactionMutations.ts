@@ -13,11 +13,20 @@ function useInvalidateTx() {
   }
 }
 
+export type CreateTransactionMutationInput = Omit<
+  Transaction,
+  'id' | 'createdAt' | 'isReconciled'
+> & {
+  idempotencyKey?: string
+}
+
 export function useCreateTransaction() {
   const invalidate = useInvalidateTx()
   return useMutation({
-    mutationFn: (input: Omit<Transaction, 'id' | 'createdAt' | 'isReconciled'>) =>
-      api.createTransaction(input),
+    mutationFn: ({ idempotencyKey, ...input }: CreateTransactionMutationInput) =>
+      idempotencyKey
+        ? api.createTransaction(input, { idempotencyKey })
+        : api.createTransaction(input),
     onSuccess: invalidate,
   })
 }
