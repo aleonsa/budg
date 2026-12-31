@@ -19,7 +19,7 @@ import type { Account, Category, Cents, Rule, Transaction, TransactionType } fro
 export type SubmitErrorKind = 'client' | 'uncertain' | null
 
 export interface RefreshTransactionsResult {
-  matchedExisting: boolean
+  matchStatus: 'matched' | 'not_found' | 'unknown' | 'still_in_flight'
   summaryLabel?: string
 }
 
@@ -50,7 +50,7 @@ interface CaptureSheetProps {
   submitErrorKind?: SubmitErrorKind
   onRefreshTransactions?: () => Promise<RefreshTransactionsResult | void> | void
   onClose: () => void
-  onSubmit: (payload: CaptureSubmitPayload) => void
+  onSubmit: (payload: CaptureSubmitPayload) => boolean | void
 }
 
 interface FrequentExpense {
@@ -249,6 +249,10 @@ export function CaptureSheet({
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null)
+  const [confirmIdenticalFingerprint, setConfirmIdenticalFingerprint] = useState<string | null>(
+    null,
+  )
+  const [showIdenticalConfirmPrompt, setShowIdenticalConfirmPrompt] = useState(false)
   const [slowSubmitEscapable, setSlowSubmitEscapable] = useState(false)
 
   const kindCategories = useMemo(
@@ -546,21 +550,45 @@ export function CaptureSheet({
 
   const handleRefreshAfterUncertain = async () => {
     if (refreshing) return
+    const targetFp = useQuickActionStore.getState().uncertainAttempt?.fingerprint ?? null
     setRefreshing(true)
     setRefreshError(null)
     setRefreshNotice(null)
     try {
       const outcome = await onRefreshTransactions?.()
-      useQuickActionStore.getState().clearUncertainAttempt()
-      lastSubmittedAttemptRef.current = null
-      setUncertainEditWarning(false)
       releaseSubmitLockIfIdle()
-      if (outcome && typeof outcome === 'object' && 'matchedExisting' in outcome) {
-        setRefreshNotice(
-          outcome.matchedExisting
-            ? `El movimiento anterior${outcome.summaryLabel ? ` (${outcome.summaryLabel})` : ''} ya se había guardado. Revisa antes de guardar otro.`
-            : 'Movimientos actualizados: el intento anterior no se guardó. Ya puedes continuar.',
-        )
+      if (outcome && typeof outcome === 'object' && 'matchStatus' in outcome) {
+        if (outcome.matchStatus === 'still_in_flight') {
+          setRefreshNotice(
+            'El intento anterior sigue en curso y no aparece todavía. Espera un momento y vuelve a actualizar.',
+          )
+          return
+        }
+        lastSubmittedAttemptRef.current = null
+        setUncertainEditWarning(false)
+        if (outcome.matchStatus === 'matched') {
+          setConfirmIdenticalFingerprint(targetFp)
+          setShowIdenticalConfirmPrompt(false)
+          setRefreshNotice(
+            `El movimiento anterior${outcome.summaryLabel ? ` (${outcome.summaryLabel})` : ''} ya se había guardado. Revisa antes de guardar otro.`,
+          )
+        } else if (outcome.matchStatus === 'unknown') {
+          setConfirmIdenticalFingerprint(targetFp)
+          setShowIdenticalConfirmPrompt(false)
+          setRefreshNotice(
+            'Movimientos actualizados: hay un movimiento igual, pero no pudimos confirmar si era previo. Revisa antes de guardar otro.',
+          )
+        } else {
+          setConfirmIdenticalFingerprint(null)
+          setShowIdenticalConfirmPrompt(false)
+          setRefreshNotice(
+            'Movimientos actualizados: el intento anterior no se guardó. Ya puedes continuar.',
+          )
+        }
+      } else {
+        useQuickActionStore.getState().clearUncertainAttempt()
+        lastSubmittedAttemptRef.current = null
+        setUncertainEditWarning(false)
       }
     } catch {
       setRefreshError(
@@ -580,6 +608,7 @@ export function CaptureSheet({
     description?: string
     merchant?: string
     skipMsi?: boolean
+    forceDuplicateConfirmed?: boolean
   }) => {
     if (submitting || submitLockRef.current || refreshing) return
     const targetType = override?.type ?? type
@@ -694,6 +723,19 @@ export function CaptureSheet({
       return
     }
 
+    // M4: After confirming a matching record already exists, require explicit confirmation before creating a second identical one
+    if (
+      !override?.forceDuplicateConfirmed &&
+      confirmIdenticalFingerprint !== null &&
+      fingerprint === confirmIdenticalFingerprint
+    ) {
+      setShowIdenticalConfirmPrompt(true)
+      return
+    }
+
+    setConfirmIdenticalFingerprint(null)
+    setShowIdenticalConfirmPrompt(false)
+
     const idempotencyKey = useQuickActionStore.getState().getOrCreateIdempotencyKey(fingerprint)
 
     const toastLabel = isTransfer
@@ -711,14 +753,17 @@ export function CaptureSheet({
     setRefreshError(null)
     setRefreshNotice(null)
 
-    // M10: Lock stays held until mutation settles or user edits while idle (no microtask unlock gap)
+    // M10 & P3r3 B1: Lock stays held until mutation settles, unless onSubmit returns false (did not start)
     submitLockRef.current = true
 
-    onSubmit({
+    const started = onSubmit({
       ...normalizedPayload,
       idempotencyKey,
       toastLabel,
     })
+    if (started === false) {
+      submitLockRef.current = false
+    }
   }
 
   const handleFrequentTap = (item: FrequentExpense) => {
@@ -1594,6 +1639,7 @@ export function CaptureSheet({
                 El intento anterior pudo haberse guardado. Actualiza movimientos antes de crear uno
                 con datos distintos.
               </span>
+              {refreshNotice && <span className="font-medium">{refreshNotice}</span>}
               {refreshError && (
                 <span className="font-semibold text-[var(--neg)]">{refreshError}</span>
               )}
@@ -1608,6 +1654,22 @@ export function CaptureSheet({
                   aria-hidden="true"
                 />
                 {refreshing ? 'Actualizando…' : 'Actualizar movimientos y continuar'}
+              </button>
+            </div>
+          )}
+
+          {showIdenticalConfirmPrompt && !uncertainEditWarning && (
+            <div
+              role="alert"
+              className="mb-1.5 flex flex-col gap-1.5 rounded-2xl bg-[var(--bg)] px-3 py-2 text-xs text-[var(--fg)]"
+            >
+              <span>Ya existe un movimiento idéntico. ¿Quieres registrar otro igual?</span>
+              <button
+                type="button"
+                onClick={() => handleSave({ forceDuplicateConfirmed: true })}
+                className="inline-flex min-h-[44px] items-center justify-center self-start rounded-full bg-[var(--fg)] px-4 text-xs font-semibold text-[var(--inv)]"
+              >
+                Guardar otro igual de todos modos
               </button>
             </div>
           )}

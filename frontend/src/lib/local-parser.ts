@@ -209,15 +209,9 @@ const UNIT_WORDS = new Set([
   'minuto',
   'minutos',
   'min',
-  'dia',
-  'dias',
-  'semana',
-  'semanas',
-  'mes',
-  'meses',
-  'ano',
-  'anos',
 ])
+
+const DURATION_WORDS = new Set(['dia', 'dias', 'semana', 'semanas', 'mes', 'meses', 'ano', 'anos'])
 
 const ATTACHED_UNIT_RE =
   /^\d+(?:[.,]\d+)?(?:ml|l|lt|lts|g|gr|kg|mg|cm|mm|km|mts|mt|oz|lb|pza|pzas|hrs|hr|min)$/i
@@ -225,9 +219,17 @@ const ATTACHED_UNIT_RE =
 const FOREIGN_CURRENCY_WORDS = new Set([
   'dolar',
   'dolares',
+  'dlls',
+  'dls',
+  'dl',
   'usd',
   'us$',
+  'ar$',
+  'ars',
   'cad',
+  'cop',
+  'clp',
+  'pen',
   'euro',
   'euros',
   'eur',
@@ -240,7 +242,7 @@ const FOREIGN_CURRENCY_WORDS = new Set([
 ])
 
 const FOREIGN_CURRENCY_TOKEN_RE =
-  /^(?:(?:us|usd|cad|eur|gbp)\$\d|(?:usd|eur|cad|gbp)\d|[€£]\d)|(?:\d(?:usd|eur|cad|gbp|[€£]))$/i
+  /^(?:(?:us|usd|ar|ars|cad|eur|gbp|cop|clp)\$\d|(?:usd|eur|cad|gbp|ars|dlls|dls)\d|[€£]\d)|(?:\d(?:usd|eur|cad|gbp|ars|dlls|dls|[€£]))$/i
 
 const MILLION_WORDS = new Set(['millon', 'millones', 'm', 'mdp', 'mm'])
 const ATTACHED_MILLION_RE = /^\d+(?:[.,]\d+)?(?:m|mdp|mm)$/i
@@ -448,7 +450,16 @@ function extractMsi(mask: TextMask): { msiMonths: number | null; ambiguous: bool
     blankSpan(mask, item.start, item.length)
   }
 
-  // 4. Catch any remaining bare "msi" / "meses sin intereses" (e.g. "8999 msi", "tele a msi")
+  // 4. Explicit "sin msi" / "sin meses sin intereses" opts out cleanly without leaving "sin" behind
+  let hasExplicitNoMsi = false
+  for (const noMsi of mask.normalized.matchAll(/\bsin\s+(?:msi|meses\s+sin\s+intereses)\b/g)) {
+    if (noMsi.index !== undefined) {
+      hasExplicitNoMsi = true
+      blankSpan(mask, noMsi.index, noMsi[0].length)
+    }
+  }
+
+  // 5. Catch any remaining bare "msi" / "meses sin intereses" (e.g. "8999 msi", "tele a msi")
   // so MSI is never silently dropped into a regular one-tap expense.
   let hasLeftoverMsi = false
   for (const leftover of mask.normalized.matchAll(
@@ -460,7 +471,7 @@ function extractMsi(mask: TextMask): { msiMonths: number | null; ambiguous: bool
     }
   }
 
-  if (hasLeftoverMsi) {
+  if (hasLeftoverMsi || (hasExplicitNoMsi && found.length > 0)) {
     return { msiMonths: null, ambiguous: true }
   }
 
@@ -563,12 +574,13 @@ function extractAccount(
     consumedSpans.push(span)
   }
 
-  // Record negated or non-bank account phrases ("sin tarjeta", "tarjeta de regalo", "tarjeta metro", "credito infonavit")
+  // Record negated or non-bank account phrases ("sin tarjeta de crédito", "tarjeta de regalo", "tarjeta metro", "credito infonavit")
   const excludedSpans: Span[] = []
   const exclusionPatterns = [
-    /\bsin\s+(?:la\s+)?(?:tarjeta|credito|debito|tdc|tdd|cuenta)\b/g,
-    /\btarjeta\s+(?:de\s+)?(?:regalo|metro|metrobus|transporte|puntos|lealtad|departamental|sim|madre|grafica|video|sonido|memoria|sd|presentacion)\b/g,
+    /\bsin\s+(?:la\s+)?(?:(?:tarjeta|cuenta)\s+(?:de\s+)?(?:credito|debito|ahorro|tdc|tdd)|tarjeta|credito|debito|tdc|tdd|cuenta)\b/g,
+    /\btarjeta\s+(?:de\s+)?(?:regalo|metro|metrobus|transporte|puntos|lealtad|departamental|sim|madre|grafica|video|sonido|memoria|sd|presentacion|postal|navidad|cumpleanos|felicitacion)\b/g,
     /\b(?:pago\s+(?:de\s+)?)?credito\s+(?:infonavit|fovissste|hipotecario|automotriz|fonacot|coppel|elektra)\b/g,
+    /\bnota\s+de\s+credito\b/g,
   ]
   for (const re of exclusionPatterns) {
     for (const m of mask.normalized.matchAll(re)) {
@@ -576,6 +588,17 @@ function extractAccount(
     }
   }
   const isExcluded = (span: Span) => excludedSpans.some((exc) => spansOverlap(exc, span))
+
+  // Flag "pago/abono/recarga (de/a) tarjeta/crédito" as ambiguous account without stripping description
+  const cardAsPaymentTargetRe =
+    /\b(?:pago|abono|recarga)\s+(?:de\s+|a\s+)?(?:la\s+)?(?:tarjeta(?:\s+(?:de\s+)?(?:credito|debito))?|credito|tdc)\b/g
+  for (const m of mask.normalized.matchAll(cardAsPaymentTargetRe)) {
+    if (m.index === undefined) continue
+    const span = { start: m.index, end: m.index + m[0].length }
+    if (isExcluded(span)) continue
+    constraints.push({ accountIds: new Set<ID>(), span: { start: 0, end: 0 } })
+    consumedSpans.push(span)
+  }
 
   // 1. Explicit last4 with account context ("con 8830", "tarjeta 4021", "terminación 8830")
   const last4Re =
@@ -758,6 +781,14 @@ function extractAccount(
   // Blank all consumed account spans from the text mask
   for (const c of constraints) {
     blankSpan(mask, c.span.start, c.span.end - c.span.start)
+  }
+
+  // Mid-sentence bare account words ("250 crédito tacos", "250 tarjeta tacos") are ambiguous rather than silently using first account
+  for (const match of mask.normalized.matchAll(/\b(?:credito|debito|tarjeta)\b/g)) {
+    if (match.index === undefined) continue
+    const span = { start: match.index, end: match.index + match[0].length }
+    if (isExcluded(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
+    constraints.push({ accountIds: new Set<ID>(), span: { start: 0, end: 0 } })
   }
 
   // 4. MSI requires an active credit card with balanceTrackingEnabled
@@ -1010,7 +1041,12 @@ function extractAmount(
 
     const nextClean = next ? next.raw.replace(/[.,;:!?)]+$/, '') : ''
 
-    if (nextClean && (MILLION_WORDS.has(nextClean) || FOREIGN_CURRENCY_WORDS.has(nextClean))) {
+    if (
+      nextClean &&
+      (MILLION_WORDS.has(nextClean) ||
+        FOREIGN_CURRENCY_WORDS.has(nextClean) ||
+        DURATION_WORDS.has(nextClean))
+    ) {
       sawInvalidOrExcluded = true
       continue
     }

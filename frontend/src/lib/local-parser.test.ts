@@ -1054,3 +1054,59 @@ describe('parseCaptureText — P3 round 2 regressions (B3, B4, Minors 1-3)', () 
     })
   })
 })
+
+describe('parseCaptureText — P3 round 3 regressions (Minors 1, 2, 9, 10)', () => {
+  const ctx = {
+    accounts: ACCOUNTS,
+    categories: CATEGORIES,
+    referenceDate: REF_DATE,
+  }
+
+  it.each([
+    '500 pago de tarjeta',
+    '200 pago tarjeta',
+    '200 recarga tarjeta',
+    '500 pago tarjeta de crédito',
+    '300 abono a tarjeta',
+  ])('P3r3 M1: marks account as ambiguous on "%s" instead of charging credit card', (input) => {
+    const result = parseCaptureText(input, ctx)
+    expect(result.accountId).toBeNull()
+    expect(result.ambiguous.account).toBe(true)
+  })
+
+  it.each([
+    '200 cena sin tarjeta de crédito',
+    '200 cena sin tarjeta credito',
+    '200 cena sin tarjeta de débito',
+  ])('P3r3 M2: does not select credit/debit on negated "%s"', (input) => {
+    const result = parseCaptureText(input, ctx)
+    expect(result.accountId).toBeNull()
+    expect(result.ambiguous.account).toBe(false)
+  })
+
+  it.each(['20 dlls amazon', '20 dls amazon', 'AR$ 200 cena', 'ar$200 cena', 'tele 8999 12 meses'])(
+    'P3r3 M9: flags "%s" as ambiguous amount instead of saving MXN or lump-sum silently',
+    (input) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.amountCents).toBeNull()
+      expect(result.ambiguous.amount).toBe(true)
+    },
+  )
+
+  it.each(['250 crédito tacos', '250 tarjeta tacos', '250 débito tacos'])(
+    'P3r3 M9: flags mid-sentence bare account word "%s" as ambiguous instead of defaulting to first account',
+    (input) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.accountId).toBeNull()
+      expect(result.ambiguous.account).toBe(true)
+    },
+  )
+
+  it('P3r3 M10: understands explicit "sin msi" cleanly without leaving "sin" in description or flagging ambiguous.msi', () => {
+    const result = parseCaptureText('tele 8999 sin msi', ctx)
+    expect(result.amountCents).toBe(899_900)
+    expect(result.msiMonths).toBeNull()
+    expect(result.ambiguous.msi).toBe(false)
+    expect(result.description).toBe('Tele')
+  })
+})

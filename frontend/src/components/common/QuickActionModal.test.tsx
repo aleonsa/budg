@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QuickActionModal } from './QuickActionModal'
 import { Toast } from './Toast'
 import { queryKeys } from '@/lib/query-keys'
+import { useAuth } from '@/stores/auth'
 import { useQuickActionStore } from '@/stores/quickAction'
 import { useToastStore } from '@/stores/toast'
 import type { Account, Category, Transaction } from '@/types'
@@ -129,6 +130,7 @@ describe('QuickActionModal', () => {
     useQuickActionStore.getState().closeQuickAction()
     useQuickActionStore.getState().resetCaptureAttempts()
     useToastStore.getState().dismiss()
+    useAuth.setState({ status: 'loading', user: null, error: null })
   })
 
   it('saves on one tap on category with Idempotency-Key, shows Undo toast, and awaits DELETE on Undo', async () => {
@@ -439,5 +441,217 @@ describe('QuickActionModal', () => {
     await waitFor(() => {
       expect(screen.queryByRole('status')).not.toBeInTheDocument()
     })
+  })
+
+  it('P3r3 B1: Guardar and category taps still work when back online after TWO consecutive offline attempts', async () => {
+    const user = userEvent.setup()
+    const client = createTestClient()
+    onlineManager.setOnline(false)
+    useQuickActionStore.getState().openQuickAction('movement')
+
+    renderWithClient(client)
+
+    await user.click(screen.getByRole('button', { name: '5' }))
+    // Offline attempt #1 (via category tap)
+    await user.click(screen.getByRole('button', { name: 'Comida' }))
+    expect(await screen.findByText(/Sin conexión/i)).toBeInTheDocument()
+    // Offline attempt #2 (via Guardar while already showing "Sin conexión")
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(createTransactionMock).not.toHaveBeenCalled()
+
+    // Connection returns -> Guardar MUST send 1 request without needing to edit any field
+    onlineManager.setOnline(true)
+    createTransactionMock.mockResolvedValueOnce({ id: 'tx-online-again' })
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledOnce()
+    })
+    expect(useQuickActionStore.getState().isOpen).toBe(false)
+  })
+
+  it('P3r3 M3 & M5: does not clear uncertain attempt while slow request is still in flight, and resolves late success or 400 after close', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const client = createTestClient(FREQUENT_TRANSACTIONS)
+
+    let resolveLateTx!: (value: { id: string }) => void
+    createTransactionMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLateTx = resolve
+        }),
+    )
+
+    useQuickActionStore.getState().openQuickAction('movement')
+    renderWithClient(client)
+
+    fireEvent.click(screen.getByRole('button', { name: /Cafetería/ }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledOnce()
+    })
+
+    // Advance past 4s escape threshold and close while still in flight
+    act(() => {
+      vi.advanceTimersByTime(4_100)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    expect(useQuickActionStore.getState().isOpen).toBe(false)
+
+    // Reopen while first request is STILL in flight, try saving different amount ($5), and click Refresh
+    vi.useRealTimers()
+    act(() => {
+      useQuickActionStore.getState().openQuickAction('movement')
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '5' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comida' }))
+    expect(screen.getByText(/pudo haberse guardado/i)).toBeInTheDocument()
+
+    getTransactionsMock.mockResolvedValueOnce(FREQUENT_TRANSACTIONS)
+    fireEvent.click(screen.getByRole('button', { name: /Actualizar movimientos/i }))
+    // M3: Must NOT claim "no se guardó" nor unblock while original request is still pending!
+    expect(await screen.findByText(/no aparece todavía/i)).toBeInTheDocument()
+    expect(useQuickActionStore.getState().uncertainAttempt).not.toBeNull()
+
+    // Close sheet, then original request resolves late in background -> M5: shows Undo toast & clears uncertainAttempt!
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    await act(async () => {
+      resolveLateTx({ id: 'tx-late-success' })
+    })
+    expect(useQuickActionStore.getState().uncertainAttempt).toBeNull()
+    expect(await screen.findByRole('button', { name: 'Deshacer' })).toBeInTheDocument()
+
+    // M5 (400 case): slow request closed after 4s that later fails with 400 clears uncertainAttempt
+    act(() => {
+      useToastStore.getState().dismiss()
+    })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let rejectLate400!: (err: Error) => void
+    createTransactionMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectLate400 = reject
+        }),
+    )
+    act(() => {
+      useQuickActionStore.getState().openQuickAction('movement')
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Cafetería/ }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledTimes(2)
+    })
+    act(() => {
+      vi.advanceTimersByTime(4_100)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    expect(useQuickActionStore.getState().uncertainAttempt).not.toBeNull()
+
+    vi.useRealTimers()
+    await act(async () => {
+      rejectLate400(new Error('Request failed: 400'))
+    })
+    expect(useQuickActionStore.getState().uncertainAttempt).toBeNull()
+  })
+
+  it('P3r3 M4: drops used Idempotency-Key when refresh confirms a match and asks confirmation before creating a second identical record', async () => {
+    const user = userEvent.setup()
+    const client = createTestClient()
+
+    createTransactionMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    useQuickActionStore.getState().openQuickAction('movement')
+    renderWithClient(client)
+
+    await user.click(screen.getByRole('button', { name: '5' }))
+    await user.click(screen.getByRole('button', { name: 'Comida' }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledOnce()
+    })
+    const [savedPayload, firstOpts] = createTransactionMock.mock.calls[0]
+    const firstKey = firstOpts.idempotencyKey
+
+    // Refresh finds the saved $5 transaction on the server
+    getTransactionsMock.mockResolvedValueOnce([
+      {
+        id: 'tx-saved-on-server',
+        ...savedPayload,
+        isReconciled: false,
+        createdAt: savedPayload.date,
+      },
+    ])
+    await user.click(screen.getByRole('button', { name: /Actualizar movimientos/i }))
+    expect(await screen.findByText(/ya se había guardado/i)).toBeInTheDocument()
+
+    // Pressing Guardar on the identical $5 asks explicit confirmation instead of silently replaying old key
+    createTransactionMock.mockResolvedValueOnce({ id: 'tx-second-identical' })
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(createTransactionMock).toHaveBeenCalledTimes(1)
+
+    await user.click(screen.getByRole('button', { name: /Guardar otro igual/i }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledTimes(2)
+    })
+    expect(createTransactionMock.mock.calls[1][1].idempotencyKey).not.toBe(firstKey)
+  })
+
+  it('P3r3 M6 & M8: reports unknown prior match honestly when cache had not loaded, and wipes uncertain attempt on signOut / user change', async () => {
+    const user = userEvent.setup()
+    // Build client WITHOUT pre-seeding transactions cache (simulates opening '+' before transactions query finishes)
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { staleTime: 1000 * 60 * 5, retry: false },
+        mutations: { retry: false },
+      },
+    })
+    client.setQueryData(queryKeys.accounts, SEED_ACCOUNTS)
+    client.setQueryData(queryKeys.categories, SEED_CATEGORIES)
+    client.setQueryData(queryKeys.rules, [])
+    getAccountsMock.mockResolvedValue(SEED_ACCOUNTS)
+    getCategoriesMock.mockResolvedValue(SEED_CATEGORIES)
+    getRulesMock.mockResolvedValue([])
+    // Keep initial background fetch unresolved until explicit Refresh
+    getTransactionsMock.mockImplementationOnce(() => new Promise(() => {}))
+
+    useAuth.setState({
+      status: 'authenticated',
+      user: { id: 'user-1', email: 'u1@example.com', name: 'User 1' },
+      error: null,
+    })
+
+    createTransactionMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    useQuickActionStore.getState().openQuickAction('movement')
+    renderWithClient(client)
+
+    await user.click(screen.getByRole('button', { name: '5' }))
+    await user.click(screen.getByRole('button', { name: 'Comida' }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledOnce()
+    })
+    const savedPayload = createTransactionMock.mock.calls[0][0]
+    expect(useQuickActionStore.getState().uncertainAttempt?.priorMatchCount).toBeNull()
+
+    // Refresh sees 1 matching tx, but since priorMatchCount was null, reports honestly that prior state was unknown
+    getTransactionsMock.mockResolvedValueOnce([
+      {
+        id: 'tx-preexisting-or-new',
+        ...savedPayload,
+        isReconciled: false,
+        createdAt: savedPayload.date,
+      },
+    ])
+    await user.click(screen.getByRole('button', { name: /Actualizar movimientos/i }))
+    expect(await screen.findByText(/no pudimos confirmar si era previo/i)).toBeInTheDocument()
+
+    // Trigger another uncertain attempt for user-1, then sign out -> M6: must wipe uncertainAttempt & keys
+    createTransactionMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await user.click(screen.getByRole('button', { name: '9' }))
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => {
+      expect(useQuickActionStore.getState().uncertainAttempt).not.toBeNull()
+    })
+
+    await act(async () => {
+      await useAuth.getState().signOut()
+    })
+    expect(useQuickActionStore.getState().uncertainAttempt).toBeNull()
+    expect(useQuickActionStore.getState().payloadKeys).toEqual({})
   })
 })

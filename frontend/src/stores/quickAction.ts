@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { useAuth } from '@/stores/auth'
 import type { Cents, TransactionType } from '@/types'
 
 export type QuickActionType = 'movement' | 'expense' | 'income' | 'transfer' | 'account' | null
@@ -20,7 +21,8 @@ export interface UncertainCaptureAttempt {
   idempotencyKey: string
   payload: CaptureNormalizedPayload
   toastLabel: string
-  priorMatchCount: number
+  priorMatchCount: number | null
+  origin?: 'network-error' | 'in-flight-close'
 }
 
 export function buildPayloadFingerprint(input: CaptureNormalizedPayload): string {
@@ -40,12 +42,15 @@ interface QuickActionStore {
   defaultDate?: string
   payloadKeys: Record<string, string>
   uncertainAttempt: UncertainCaptureAttempt | null
+  inFlightAttempt: UncertainCaptureAttempt | null
   openQuickAction: (action?: QuickActionType, date?: string) => void
   closeQuickAction: () => void
   getOrCreateIdempotencyKey: (fingerprint: string) => string
+  setInFlightAttempt: (attempt: UncertainCaptureAttempt | null) => void
   recordUncertainAttempt: (attempt: UncertainCaptureAttempt) => void
   resolveAttemptSuccess: (fingerprint: string) => void
-  clearUncertainAttempt: () => void
+  resolveInFlightClientError: (idempotencyKey: string) => void
+  clearUncertainAttempt: (options?: { dropKeyForFingerprint?: string }) => void
   resetCaptureAttempts: () => void
 }
 
@@ -55,6 +60,7 @@ export const useQuickActionStore = create<QuickActionStore>((set, get) => ({
   defaultDate: undefined,
   payloadKeys: {},
   uncertainAttempt: null,
+  inFlightAttempt: null,
 
   openQuickAction: (action = 'movement', date) =>
     set({ isOpen: true, action: action ?? 'movement', defaultDate: date }),
@@ -75,6 +81,8 @@ export const useQuickActionStore = create<QuickActionStore>((set, get) => ({
     return created
   },
 
+  setInFlightAttempt: (attempt) => set({ inFlightAttempt: attempt }),
+
   recordUncertainAttempt: (attempt) =>
     set((prev) => ({
       uncertainAttempt: attempt,
@@ -87,12 +95,45 @@ export const useQuickActionStore = create<QuickActionStore>((set, get) => ({
       delete nextKeys[fingerprint]
       return {
         payloadKeys: nextKeys,
+        inFlightAttempt:
+          prev.inFlightAttempt?.fingerprint === fingerprint ? null : prev.inFlightAttempt,
         uncertainAttempt:
           prev.uncertainAttempt?.fingerprint === fingerprint ? null : prev.uncertainAttempt,
       }
     }),
 
-  clearUncertainAttempt: () => set({ uncertainAttempt: null }),
+  resolveInFlightClientError: (idempotencyKey) =>
+    set((prev) => ({
+      inFlightAttempt:
+        prev.inFlightAttempt?.idempotencyKey === idempotencyKey ? null : prev.inFlightAttempt,
+      uncertainAttempt:
+        prev.uncertainAttempt?.idempotencyKey === idempotencyKey &&
+        prev.uncertainAttempt.origin === 'in-flight-close'
+          ? null
+          : prev.uncertainAttempt,
+    })),
 
-  resetCaptureAttempts: () => set({ payloadKeys: {}, uncertainAttempt: null }),
+  clearUncertainAttempt: (options) =>
+    set((prev) => {
+      if (!options?.dropKeyForFingerprint) {
+        return { uncertainAttempt: null }
+      }
+      const nextKeys = { ...prev.payloadKeys }
+      delete nextKeys[options.dropKeyForFingerprint]
+      return { uncertainAttempt: null, payloadKeys: nextKeys }
+    }),
+
+  resetCaptureAttempts: () =>
+    set({ payloadKeys: {}, uncertainAttempt: null, inFlightAttempt: null }),
 }))
+
+// M6: Wipe in-memory capture attempts on explicit sign-out or user switch (never on transient 401)
+let lastObservedUserId: string | null = useAuth.getState().user?.id ?? null
+useAuth.subscribe((state) => {
+  const nextUserId = state.user?.id ?? null
+  if (lastObservedUserId !== null && nextUserId !== lastObservedUserId) {
+    useQuickActionStore.getState().resetCaptureAttempts()
+    useQuickActionStore.getState().closeQuickAction()
+  }
+  lastObservedUserId = nextUserId
+})
