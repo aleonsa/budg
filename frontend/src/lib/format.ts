@@ -36,6 +36,36 @@ export function formatMoneyCompact(cents: Cents, currency: CurrencyCode = 'MXN')
 }
 
 /**
+ * Format cents rounded to whole currency units without decimals.
+ * @example formatMoneyWhole(388840) → "$3,888"
+ */
+export function formatMoneyWhole(cents: Cents, currency: CurrencyCode = 'MXN'): string {
+  const roundedUnits = Math.round(Math.abs(cents) / 100)
+  const formatted = new Intl.NumberFormat(LOCALE, {
+    maximumFractionDigits: 0,
+  }).format(roundedUnits)
+  const sign = cents < 0 && roundedUnits !== 0 ? '-' : ''
+  return `${sign}${CURRENCY_SYMBOLS[currency]}${formatted}`
+}
+
+/**
+ * Split a formatted monetary value into integer and decimal parts for hero displays.
+ * @example splitMoneyParts(1030260) → { integer: "$10,302", decimal: ".60" }
+ */
+export function splitMoneyParts(
+  cents: Cents,
+  currency: CurrencyCode = 'MXN',
+): { integer: string; decimal: string } {
+  const formatted = formatMoney(cents, currency)
+  const dotIndex = formatted.lastIndexOf('.')
+  if (dotIndex === -1) return { integer: formatted, decimal: '' }
+  return {
+    integer: formatted.slice(0, dotIndex),
+    decimal: formatted.slice(dotIndex),
+  }
+}
+
+/**
  * Convert a user-entered float string to cents.
  * @example toCents("19.99") → 1999
  */

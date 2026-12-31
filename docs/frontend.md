@@ -53,32 +53,37 @@ Use existing primitives from `frontend/src/components/ui`:
 - `Input`
 - `Label`
 - `Progress`
+- `SegmentedPill`
 - `Separator`
 - `Sheet`
 
 Use common components for domain display:
 
 - `Amount`
-- `CategoryIcon`
+- `BudgLogo`
+- `CategoryIcon` / `CategoryAvatar`
 - `EmptyState`
+- `HeroAmount`
+- `MovementRow`
+- `Toast`
 
 Style direction:
 
-- Compact spacing.
-- Small but readable typography.
-- Clear hierarchy through section headers and concise metadata.
-- Prefer rankings, rows, and bars over chart libraries.
+- Warm neutral surfaces (`--bg`, `--surf`, `--nav`, `--ctrl`, `--seg`) with monochrome black-and-white buttons and navigation.
+- Tonal category families (`terr`, `sal`, `piz`, `ocr`, `cir`, `ros`, `pet`, `neutro`) mapped in `frontend/src/lib/colors.ts` without mutating persisted `AccentColor` values.
+- Touch targets at least 44px, AA contrast, visible focus rings, and tabular numerals for money.
+- Compact spacing, clear hierarchy, rankings/rows/bars over chart libraries.
 - Keep mobile layouts single-column unless a small grid is clearly readable.
 
 ## Navigation
 
-Desktop sidebar includes primary and secondary modules. Mobile bottom navigation is intentionally limited to five items to avoid cramped navigation.
+Desktop sidebar includes primary and secondary modules plus the "Habla con budg" assistant toggle. Mobile bottom navigation has five items (`Inicio`, `Mov.`, `+`, `Cuentas`, `Más`) where `Más` opens a bottom sheet with secondary routes (including `Préstamos`) and `Habla con budg`. Primary screens (`Inicio`, `Movimientos`, `Cuentas`) also expose the top-right `Habla con budg` button on mobile.
 
-If adding a new secondary module, add it to the sidebar and expose it from settings or contextual links rather than forcing it into the bottom nav.
+If adding a new secondary module, add it to the sidebar and expose it from the `Más` sheet or contextual links rather than adding a sixth item to the bottom nav.
 
-## Loading And Empty States
+## Loading, Motion And Empty States
 
-Use static loading states. Avoid new animations. Empty states should explain the next user action or the future feature state.
+Use static loading states for initial queries. Short CSS/React micro-animations (sheet enter, segmented pill slide, value swap/pop) are allowed when they clarify state changes and must respect `prefers-reduced-motion: reduce`. Empty states should explain the next user action or the future feature state.
 
 ## Testing Status
 

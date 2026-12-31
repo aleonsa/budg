@@ -316,7 +316,7 @@ export default function TransactionsPage() {
   if (hasQueryError) {
     return (
       <>
-        <Header title="Movimientos" subtitle="Historial de transacciones" />
+        <Header title="Movimientos" subtitle="Historial de transacciones" showAssistant />
         <div className="flex h-64 items-center justify-center px-4">
           <p role="alert" className="text-center text-sm text-destructive">
             No se pudieron cargar los movimientos. Intenta de nuevo más tarde.
@@ -332,6 +332,7 @@ export default function TransactionsPage() {
         <Header
           title="Movimientos"
           subtitle="Historial de transacciones"
+          showAssistant
           action={
             <Button size="sm" onClick={() => openAdd()}>
               Agregar
@@ -377,6 +378,7 @@ export default function TransactionsPage() {
       <Header
         title="Movimientos"
         subtitle="Historial de transacciones"
+        showAssistant
         action={
           <Button size="sm" onClick={() => openAdd()}>
             Agregar

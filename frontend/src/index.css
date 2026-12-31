@@ -20,11 +20,32 @@
   --color-destructive-foreground: hsl(var(--destructive-foreground));
   --color-accent: hsl(var(--accent));
   --color-accent-foreground: hsl(var(--accent-foreground));
+
+  /* Redesign semantic tokens */
+  --color-bg: var(--bg);
+  --color-nav: var(--nav);
+  --color-surf: var(--surf);
+  --color-ctrl: var(--ctrl);
+  --color-seg: var(--seg);
+  --color-thumb: var(--thumb);
+  --color-fg: var(--fg);
+  --color-inv: var(--inv);
+  --color-mut: var(--mut);
+  --color-line: var(--line);
+  --color-track: var(--track);
+  --color-slot: var(--slot);
+  --color-pos: var(--pos);
+  --color-neg: var(--neg);
+  --color-warn: var(--warn);
+  --color-navy: var(--navy);
+  --color-forest: var(--forest);
+  --color-ink0: var(--ink0);
+  --color-undo: var(--undo);
 }
 
 /*
   budg — Design System
-  Compact neutral surfaces with black primary actions.
+  Warm neutral surfaces with monochrome black/white controls and navigation.
   Color is reserved for categories, money direction, and status.
 */
 
@@ -32,141 +53,201 @@
   :root {
     color-scheme: light;
 
-    /* Base surfaces (neutral) */
-    --background: 0 0% 100%;
+    /* Redesign palette (canonical tokens) */
+    --bg: #f4f4f4;
+    --nav: #ffffff;
+    --surf: #ffffff;
+    --ctrl: #ebebeb;
+    --seg: #e6e6e6;
+    --thumb: #ffffff;
+    --fg: #171717;
+    --inv: #ffffff;
+    --mut: #5c5c5c;
+    --line: #d9d9d9;
+    --track: #e4e4e3;
+    --slot: #171717;
+    --pos: #2f6b4a;
+    --neg: #9c3d35;
+    --warn: #6b5a2b;
+    --navy: #2a3f57;
+    --forest: #36513f;
+    --ink0: #171717;
+    --sh: rgba(23, 23, 23, 0.09);
+    --well: rgba(255, 255, 255, 0.7);
+    --undo: #a9d1b5;
+
+    /* Category tonal families (soft / ink / vivid) */
+    --terr: #f0e6de;
+    --terri: #7d4e31;
+    --terrv: #b07a55;
+    --sal: #e3eae3;
+    --sali: #2f6b4a;
+    --salv: #6f8f77;
+    --piz: #e2e8ee;
+    --pizi: #3a546f;
+    --pizv: #5f7f9f;
+    --ocr: #efe9da;
+    --ocri: #6b5a2b;
+    --ocrv: #bfa66a;
+    --cir: #e8e4ee;
+    --ciri: #5a4a75;
+    --cirv: #8878a6;
+    --ros: #f0e2e5;
+    --rosi: #80465a;
+    --rosv: #b57a8a;
+    --pet: #dfeaea;
+    --peti: #2f5f63;
+    --petv: #5f9296;
+    --neutro: #ebebea;
+    --neutroi: #525252;
+    --neutrov: #a09f9b;
+
+    /* Remapped legacy HSL tokens for existing views */
+    --background: 0 0% 96%;
     --foreground: 0 0% 9%;
-
-    /* Muted surfaces */
-    --muted: 0 0% 97%;
-    --muted-foreground: 0 0% 42%;
-
-    /* Cards / overlays */
+    --muted: 0 0% 92%;
+    --muted-foreground: 0 0% 36%;
     --card: 0 0% 100%;
     --card-foreground: 0 0% 9%;
-
-    /* Popovers / sheets */
     --popover: 0 0% 100%;
     --popover-foreground: 0 0% 9%;
-
-    /* Borders & dividers */
-    --border: 0 0% 91%;
-    --input: 0 0% 87%;
+    --border: 0 0% 85%;
+    --input: 0 0% 85%;
     --ring: 0 0% 9%;
-
-    /* Primary (near-black) */
     --primary: 0 0% 9%;
     --primary-foreground: 0 0% 100%;
-
-    /* Secondary */
-    --secondary: 0 0% 96.5%;
+    --secondary: 0 0% 92%;
     --secondary-foreground: 0 0% 9%;
-
-    /* Destructive (real red) */
-    --destructive: 0 72% 45%;
+    --destructive: 5 49% 41%;
     --destructive-foreground: 0 0% 100%;
-
-    /* Accent (same as secondary) */
-    --accent: 0 0% 95%;
+    --accent: 0 0% 90%;
     --accent-foreground: 0 0% 9%;
 
     /* Radii */
-    --radius: 0.625rem;
+    --radius: 0.75rem;
 
     /* Sidebar (desktop) */
     --sidebar-width: 216px;
-    --sidebar-bg: 240 5% 97%;
+    --sidebar-bg: 0 0% 100%;
     --sidebar-foreground: 0 0% 9%;
-    --sidebar-border: 0 0% 90.5%;
-    --sidebar-accent: 0 0% 92.5%;
+    --sidebar-border: 0 0% 85%;
+    --sidebar-accent: 0 0% 92%;
     --sidebar-accent-foreground: 0 0% 9%;
 
-    /*
-     * Accent palette — vibrant but controlled.
-     * Each color has a solid + soft (background) variant.
-     * Used for: category icons, badges, progress bars, status.
-     */
-
-    /* Blue */
-    --color-blue: 217 75% 42%;
-    --color-blue-soft: 214 95% 93%;
-
-    /* Green (income / positive) */
-    --color-green: 142 65% 28%;
-    --color-green-soft: 138 76% 92%;
-
-    /* Red (expense / over budget) */
-    --color-red: 0 72% 45%;
-    --color-red-soft: 0 86% 93%;
-
-    /* Purple */
-    --color-purple: 262 68% 48%;
-    --color-purple-soft: 263 85% 93%;
-
-    /* Yellow / amber */
-    --color-yellow: 38 85% 28%;
-    --color-yellow-soft: 40 94% 90%;
-
-    /* Orange */
-    --color-orange: 25 82% 34%;
-    --color-orange-soft: 27 96% 91%;
-
-    /* Cyan */
-    --color-cyan: 189 82% 27%;
-    --color-cyan-soft: 187 90% 90%;
-
-    /* Pink */
-    --color-pink: 329 70% 42%;
-    --color-pink-soft: 330 81% 92%;
+    /* Remapped legacy accent HSL tokens -> tonal category palette */
+    --color-blue: 211 31% 33%;
+    --color-blue-soft: 210 26% 91%;
+    --color-green: 147 39% 30%;
+    --color-green-soft: 120 14% 90%;
+    --color-red: 5 49% 41%;
+    --color-red-soft: 347 32% 91%;
+    --color-purple: 262 23% 37%;
+    --color-purple-soft: 264 23% 91%;
+    --color-yellow: 44 43% 29%;
+    --color-yellow-soft: 43 40% 90%;
+    --color-orange: 23 44% 34%;
+    --color-orange-soft: 27 37% 91%;
+    --color-cyan: 185 36% 29%;
+    --color-cyan-soft: 180 21% 90%;
+    --color-pink: 339 29% 39%;
+    --color-pink-soft: 347 32% 91%;
   }
 
-  /* Dark mode — surfaces dark, accent colors stay vibrant */
   .dark {
     color-scheme: dark;
 
+    /* Redesign palette (dark) */
+    --bg: #171717;
+    --nav: #1c1c1c;
+    --surf: #262626;
+    --ctrl: #2e2e2e;
+    --seg: #262626;
+    --thumb: #4a4a4a;
+    --fg: #f5f5f5;
+    --inv: #171717;
+    --mut: #a3a3a3;
+    --line: #454545;
+    --track: #3a3a3a;
+    --slot: #4a4a4a;
+    --pos: #93c2a4;
+    --neg: #dc8f86;
+    --warn: #d8c591;
+    --navy: #324a66;
+    --forest: #3c5a47;
+    --ink0: #3b3b3b;
+    --sh: rgba(0, 0, 0, 0.4);
+    --well: rgba(0, 0, 0, 0.28);
+    --undo: #2f6b4a;
+
+    /* Category tonal families (dark) */
+    --terr: #352a22;
+    --terri: #dcb395;
+    --terrv: #b07a55;
+    --sal: #232d26;
+    --sali: #93c2a4;
+    --salv: #6f8f77;
+    --piz: #222b35;
+    --pizi: #a5bdd6;
+    --pizv: #5f7f9f;
+    --ocr: #312c1f;
+    --ocri: #d8c591;
+    --ocrv: #bfa66a;
+    --cir: #2b2734;
+    --ciri: #c2b4dc;
+    --cirv: #8878a6;
+    --ros: #35252b;
+    --rosi: #deabb9;
+    --rosv: #b57a8a;
+    --pet: #1f2e2f;
+    --peti: #9fc7c9;
+    --petv: #5f9296;
+    --neutro: #2e2e2e;
+    --neutroi: #a3a3a3;
+    --neutrov: #737373;
+
+    /* Remapped legacy HSL tokens (dark) */
     --background: 0 0% 9%;
     --foreground: 0 0% 96%;
-    --muted: 0 0% 15%;
+    --muted: 0 0% 18%;
     --muted-foreground: 0 0% 64%;
-    --card: 0 0% 11%;
+    --card: 0 0% 15%;
     --card-foreground: 0 0% 96%;
-    --popover: 0 0% 11%;
+    --popover: 0 0% 15%;
     --popover-foreground: 0 0% 96%;
-    --border: 0 0% 20%;
-    --input: 0 0% 48%;
+    --border: 0 0% 27%;
+    --input: 0 0% 34%;
     --ring: 0 0% 96%;
     --primary: 0 0% 96%;
     --primary-foreground: 0 0% 9%;
-    --secondary: 0 0% 15%;
+    --secondary: 0 0% 18%;
     --secondary-foreground: 0 0% 96%;
-    --destructive: 0 90% 70%;
+    --destructive: 6 55% 69%;
     --destructive-foreground: 0 0% 9%;
-    --accent: 0 0% 15%;
+    --accent: 0 0% 18%;
     --accent-foreground: 0 0% 96%;
-    --sidebar-bg: 0 0% 7%;
+    --sidebar-bg: 0 0% 11%;
     --sidebar-foreground: 0 0% 96%;
-    --sidebar-border: 0 0% 20%;
-    --sidebar-accent: 0 0% 15%;
+    --sidebar-border: 0 0% 27%;
+    --sidebar-accent: 0 0% 18%;
     --sidebar-accent-foreground: 0 0% 96%;
 
-    /* Solid colors are lighter in dark mode to preserve text/icon contrast. */
-    --color-blue: 217 91% 70%;
-    --color-green: 142 70% 60%;
-    --color-red: 0 90% 70%;
-    --color-purple: 262 90% 75%;
-    --color-yellow: 38 92% 65%;
-    --color-orange: 25 95% 67%;
-    --color-cyan: 189 90% 60%;
-    --color-pink: 329 90% 75%;
-
-    /* Soft variants darker for dark mode */
-    --color-blue-soft: 214 60% 16%;
-    --color-green-soft: 138 50% 14%;
-    --color-red-soft: 0 50% 16%;
-    --color-purple-soft: 263 50% 16%;
-    --color-yellow-soft: 40 60% 13%;
-    --color-orange-soft: 27 60% 14%;
-    --color-cyan-soft: 187 50% 13%;
-    --color-pink-soft: 330 50% 15%;
+    /* Remapped legacy accent HSL tokens (dark) */
+    --color-blue: 211 37% 74%;
+    --color-blue-soft: 212 22% 17%;
+    --color-green: 142 28% 67%;
+    --color-green-soft: 138 13% 16%;
+    --color-red: 6 55% 69%;
+    --color-red-soft: 338 18% 18%;
+    --color-purple: 261 36% 78%;
+    --color-purple-soft: 258 14% 18%;
+    --color-yellow: 44 48% 71%;
+    --color-yellow-soft: 43 23% 16%;
+    --color-orange: 25 50% 72%;
+    --color-orange-soft: 25 22% 17%;
+    --color-cyan: 183 28% 71%;
+    --color-cyan-soft: 184 21% 15%;
+    --color-pink: 344 44% 77%;
+    --color-pink-soft: 338 18% 18%;
   }
 }
 
@@ -176,8 +257,8 @@
   }
 
   body {
-    background-color: hsl(var(--background));
-    color: hsl(var(--foreground));
+    background-color: var(--bg);
+    color: var(--fg);
     font-family:
       Inter,
       ui-sans-serif,
@@ -206,14 +287,23 @@
     font: inherit;
   }
 
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--fg);
+    outline-offset: 2px;
+  }
+
   input[type='date']::-webkit-calendar-picker-indicator {
     cursor: pointer;
     opacity: 0.7;
   }
 
   select option {
-    background-color: hsl(var(--popover));
-    color: hsl(var(--popover-foreground));
+    background-color: var(--surf);
+    color: var(--fg);
   }
 
   ::selection {
@@ -251,6 +341,29 @@
     margin-bottom: env(safe-area-inset-bottom, 0px);
   }
 
+  .budg-anim-rise {
+    animation: budg-rise 0.28s cubic-bezier(0.2, 0.9, 0.2, 1) backwards;
+  }
+
+  .budg-anim-swap {
+    animation: budg-swap 0.22s cubic-bezier(0.2, 0.9, 0.2, 1);
+  }
+
+  .budg-anim-pop {
+    animation: budg-pop 0.16s cubic-bezier(0.3, 1.4, 0.5, 1);
+  }
+
+  .budg-anim-sheet {
+    animation: budg-sheet-in 0.26s cubic-bezier(0.2, 0.95, 0.25, 1);
+  }
+
+  .budg-receipt-edge {
+    height: 8px;
+    background:
+      linear-gradient(135deg, var(--surf) 50%, transparent 50.5%) 0 0 / 11px 8px repeat-x,
+      linear-gradient(225deg, var(--surf) 50%, transparent 50.5%) 0 0 / 11px 8px repeat-x;
+  }
+
   .agent-text-shimmer {
     background-image: linear-gradient(
       100deg,
@@ -266,6 +379,33 @@
   }
 }
 
+@keyframes budg-rise {
+  from {
+    transform: translateY(12px);
+    opacity: 0;
+  }
+}
+
+@keyframes budg-swap {
+  from {
+    transform: translateY(-10px);
+    opacity: 0.75;
+  }
+}
+
+@keyframes budg-pop {
+  from {
+    transform: translateY(6px) scale(0.96);
+  }
+}
+
+@keyframes budg-sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
 @keyframes agent-text-shimmer {
   from {
     background-position: 150% center;
@@ -276,6 +416,13 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .budg-anim-rise,
+  .budg-anim-swap,
+  .budg-anim-pop,
+  .budg-anim-sheet {
+    animation: none !important;
+  }
+
   .agent-text-shimmer {
     animation: none;
     background-image: none;

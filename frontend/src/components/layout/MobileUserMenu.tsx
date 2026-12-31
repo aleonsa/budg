@@ -32,10 +32,12 @@ export function MobileUserMenu() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground sm:hidden"
+        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full sm:hidden"
         aria-label="Cuenta"
       >
-        {initial}
+        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--fg)] text-xs font-semibold text-[var(--inv)]">
+          {initial}
+        </span>
       </button>
 
       <Sheet open={open} onClose={() => setOpen(false)} title="Cuenta">

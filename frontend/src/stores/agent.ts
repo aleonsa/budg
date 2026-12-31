@@ -28,6 +28,7 @@ export interface ToolActivityStep {
 
 interface AgentState {
   open: boolean
+  draft: string
   turns: ChatTurn[]
   loading: boolean
   confirmationInFlight: boolean
@@ -36,6 +37,8 @@ interface AgentState {
   error: string | null
 
   setOpen: (open: boolean) => void
+  openWithDraft: (text: string) => void
+  clearDraft: () => void
   toggle: () => void
   send: (
     text: string,
@@ -61,6 +64,7 @@ let activeController: AbortController | null = null
  */
 export const useAgentStore = create<AgentState>((set, get) => ({
   open: false,
+  draft: '',
   turns: [],
   loading: false,
   confirmationInFlight: false,
@@ -69,6 +73,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   error: null,
 
   setOpen: (open) => set({ open }),
+  openWithDraft: (text) => set({ open: true, draft: text }),
+  clearDraft: () => set({ draft: '' }),
   toggle: () => set((s) => ({ open: !s.open })),
   stop: () => {
     if (!get().confirmationInFlight) activeController?.abort()

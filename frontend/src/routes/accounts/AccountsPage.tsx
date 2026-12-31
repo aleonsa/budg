@@ -886,6 +886,7 @@ export default function AccountsPage() {
         <Header
           title="Cuentas"
           subtitle="Centro de control financiero"
+          showAssistant
           action={
             <Button size="sm" onClick={openCreatePanel}>
               Agregar cuenta
@@ -902,7 +903,7 @@ export default function AccountsPage() {
   if (accountsQ.isError || categoriesQ.isError || msiQ.isError) {
     return (
       <>
-        <Header title="Cuentas" subtitle="Centro de control financiero" />
+        <Header title="Cuentas" subtitle="Centro de control financiero" showAssistant />
         <div role="alert" className="py-10 text-center text-sm text-destructive">
           No se pudieron cargar las cuentas.
         </div>
@@ -1326,6 +1327,7 @@ export default function AccountsPage() {
         <Header
           title="Cuentas"
           subtitle="Centro de control financiero"
+          showAssistant
           action={
             <Button size="sm" onClick={openCreatePanel}>
               Agregar cuenta
@@ -1359,7 +1361,12 @@ export default function AccountsPage() {
 
   return (
     <>
-      <Header title="Cuentas" subtitle="Centro de control financiero" action={headerAction} />
+      <Header
+        title="Cuentas"
+        subtitle="Centro de control financiero"
+        action={headerAction}
+        showAssistant
+      />
       <div className="space-y-3.5 py-3">
         {/* Hero summary */}
         <NetWorthHero

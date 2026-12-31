@@ -46,6 +46,23 @@ describe('FabChat', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
+  it('renders nothing while closed (floating bubble replaced by header/sidebar triggers)', () => {
+    useAgentStore.getState().setOpen(false)
+    renderWithProviders()
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Abrir asistente budg/i })).not.toBeInTheDocument()
+  })
+
+  it('pre-fills input when opened with a draft without sending automatically', () => {
+    useAgentStore.getState().setOpen(false)
+    useAgentStore.getState().openWithDraft('gasté algo raro ayer')
+    renderWithProviders()
+
+    expect(screen.getByRole('textbox', { name: 'Mensaje' })).toHaveValue('gasté algo raro ayer')
+    expect(useAgentStore.getState().turns).toHaveLength(0)
+  })
+
   it('invalidates React Query caches when agent executes a confirmed mutation', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
     renderWithProviders()

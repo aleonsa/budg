@@ -728,7 +728,7 @@ export default function DashboardPage({ initialTab = 'calendar' }: DashboardPage
   if (isLoading) {
     return (
       <>
-        <Header title="Inicio financiero" subtitle="Centro de control" />
+        <Header title="Inicio financiero" subtitle="Centro de control" showAssistant />
         <div className="flex h-64 items-center justify-center">
           <span className="text-xs text-muted-foreground">Cargando…</span>
         </div>
@@ -746,7 +746,7 @@ export default function DashboardPage({ initialTab = 'calendar' }: DashboardPage
   ) {
     return (
       <>
-        <Header title="Inicio financiero" subtitle="Centro de control" />
+        <Header title="Inicio financiero" subtitle="Centro de control" showAssistant />
         <div role="alert" className="py-10 text-center text-sm text-destructive">
           No se pudo cargar el dashboard.
         </div>
@@ -780,7 +780,7 @@ export default function DashboardPage({ initialTab = 'calendar' }: DashboardPage
 
   return (
     <>
-      <Header title="Inicio financiero" subtitle="Centro de control" />
+      <Header title="Inicio financiero" subtitle="Centro de control" showAssistant />
 
       <div className="space-y-3 py-3">
         {/* Top Sub-tabs Switcher */}
