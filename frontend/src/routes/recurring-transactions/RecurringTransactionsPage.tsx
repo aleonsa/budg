@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ChevronLeft, Plus } from 'lucide-react'
 import { EmptyState } from '@/components/common/EmptyState'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
@@ -12,6 +12,7 @@ import {
   useTransactions,
 } from '@/hooks/useQueries'
 import { api } from '@/lib/api'
+import { loanApi, type Loan } from '@/lib/api/loans'
 import { categoryPalette } from '@/lib/colors'
 import { today } from '@/lib/date'
 import { centsToInput, formatMoney, formatMoneyWhole, toCents } from '@/lib/format'
@@ -175,10 +176,39 @@ function circularDayDistance(dayA: number, dayB: number): number {
   return Math.min(diff, 31 - diff)
 }
 
+function addOneMonthClamped(isoDate: string): string {
+  const [year, month, day] = isoDate.split('-').map(Number)
+  const targetYear = month === 12 ? year + 1 : year
+  const targetMonth = month === 12 ? 1 : month + 1
+  const lastDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate()
+  const clampedDay = Math.min(day, lastDay)
+  return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`
+}
+
+function computeNextMonthlyStartDate(latestDateStr: string, todayStr: string): string {
+  let next = addOneMonthClamped(latestDateStr)
+  while (next <= todayStr) {
+    next = addOneMonthClamped(next)
+  }
+  return next
+}
+
+function isInstallmentOrLoanTransaction(tx: Transaction, loanKeys: Set<string>): boolean {
+  if (tx.msiPurchaseId) return true
+  const normDesc = normalizeText(tx.description)
+  if (/\bmensualidad\s+\d+\b/.test(normDesc) || /\babono a capital\b/.test(normDesc)) {
+    return true
+  }
+  if (loanKeys.has(normDesc)) return true
+  if (tx.merchant && loanKeys.has(normalizeText(tx.merchant))) return true
+  return false
+}
+
 function detectRecurringSuggestion(
   transactions: Transaction[],
   existing: RecurringTransaction[],
-  dismissedKeys: Set<string>,
+  loans: Loan[],
+  excludedKeys: Set<string>,
   todayStr: string,
 ): DetectedSuggestion | null {
   const todayMs = parseIsoUtc(todayStr).getTime()
@@ -190,15 +220,22 @@ function detectRecurringSuggestion(
     if (rec.merchant) existingKeys.add(normalizeText(rec.merchant))
   }
 
+  const loanKeys = new Set<string>()
+  for (const loan of loans) {
+    if (loan.description) loanKeys.add(normalizeText(loan.description))
+    if (loan.lender) loanKeys.add(normalizeText(loan.lender))
+  }
+
   const groups = new Map<string, Transaction[]>()
   for (const tx of transactions) {
     if (tx.type !== 'expense' || tx.amount <= 0) continue
+    if (isInstallmentOrLoanTransaction(tx, loanKeys)) continue
     const txMs = parseIsoUtc(tx.date).getTime()
     if (txMs > todayMs || txMs < cutoffMs) continue
     const rawLabel = tx.merchant?.trim() || tx.description.trim()
     if (!rawLabel) continue
     const key = normalizeText(rawLabel)
-    if (!key || existingKeys.has(key) || dismissedKeys.has(key)) continue
+    if (!key || existingKeys.has(key) || excludedKeys.has(key)) continue
     const list = groups.get(key) ?? []
     list.push(tx)
     groups.set(key, list)
@@ -286,6 +323,7 @@ export default function RecurringTransactionsPage() {
   const categoriesQ = useCategories()
   const recurringQ = useRecurringTransactions()
   const transactionsQ = useTransactions()
+  const loansQ = useQuery({ queryKey: queryKeys.loans, queryFn: loanApi.list })
   const showToast = useToastStore((s) => s.show)
   const queryClient = useQueryClient()
 
@@ -296,6 +334,7 @@ export default function RecurringTransactionsPage() {
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [toggleError, setToggleError] = useState<string | null>(null)
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(readDismissedKeys)
+  const [acceptedKeys, setAcceptedKeys] = useState<string[]>([])
 
   const [accountId, setAccountId] = useState('')
   const [categoryId, setCategoryId] = useState('')
@@ -365,6 +404,7 @@ export default function RecurringTransactionsPage() {
   )
   const recurringItems = useMemo(() => recurringQ.data ?? [], [recurringQ.data])
   const allTransactions = useMemo(() => transactionsQ.data ?? [], [transactionsQ.data])
+  const loans = useMemo(() => loansQ.data ?? [], [loansQ.data])
 
   const accountMap = useMemo(
     () => new Map(accounts.map((account) => [account.id, account.name])),
@@ -382,10 +422,11 @@ export default function RecurringTransactionsPage() {
       detectRecurringSuggestion(
         allTransactions,
         recurringItems,
-        new Set(dismissedKeys),
+        loans,
+        new Set([...dismissedKeys, ...acceptedKeys]),
         currentDate,
       ),
-    [allTransactions, recurringItems, dismissedKeys, currentDate],
+    [allTransactions, recurringItems, loans, dismissedKeys, acceptedKeys, currentDate],
   )
 
   const openCreatePanel = () => {
@@ -469,6 +510,7 @@ export default function RecurringTransactionsPage() {
   }
 
   const handleAcceptSuggestion = (candidate: DetectedSuggestion) => {
+    if (createMut.isPending) return
     createMut.reset()
     createMut.mutate(
       {
@@ -478,10 +520,13 @@ export default function RecurringTransactionsPage() {
         merchant: candidate.merchant,
         amount: candidate.amount,
         frequency: 'monthly',
-        startDate: candidate.startDate,
+        startDate: computeNextMonthlyStartDate(candidate.startDate, currentDate),
       },
       {
         onSuccess: () => {
+          setAcceptedKeys((prev) =>
+            prev.includes(candidate.key) ? prev : [...prev, candidate.key],
+          )
           showToast(`Agregaste ${candidate.label}`)
         },
       },

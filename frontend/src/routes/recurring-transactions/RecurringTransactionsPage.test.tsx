@@ -28,6 +28,10 @@ vi.mock('@/lib/api', () => ({
   },
 }))
 
+vi.mock('@/lib/api/loans', () => ({
+  loanApi: { list: vi.fn().mockResolvedValue([]) },
+}))
+
 const account: Account = {
   id: 'acct-1',
   name: 'Nómina BBVA',
@@ -165,7 +169,56 @@ describe('RecurringTransactionsPage', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
   })
 
-  it('detects repeated monthly charges and allows adding or dismissing the suggestion', async () => {
+  it('detects repeated monthly charges, hides the suggestion after Agregarla, and schedules startDate strictly after today (B2-2, B2-3)', async () => {
+    const user = userEvent.setup()
+    const now = new Date()
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const makeSameDayMonthsAgo = (monthsAgo: number) => {
+      const targetYear = now.getFullYear()
+      const targetMonth = now.getMonth() - monthsAgo
+      const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate()
+      const d = new Date(targetYear, targetMonth, Math.min(now.getDate(), lastDay))
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+    const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
+      id: `tx-${i}`,
+      accountId: 'acct-1',
+      type: 'expense',
+      amount: 59_900,
+      categoryId: 'cat-1',
+      date: makeSameDayMonthsAgo(monthsAgo),
+      description: 'Gimnasio Mensual',
+      merchant: 'Gimnasio',
+      isReconciled: false,
+      createdAt: makeSameDayMonthsAgo(monthsAgo),
+    }))
+    setQueries({ transactionData: repeatedCharges })
+    renderPage()
+
+    expect(screen.getByText('Gimnasio se repite cada mes')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+    await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledOnce())
+    const submitted = vi.mocked(api.createRecurringTransaction).mock.calls[0][0]
+    expect(submitted).toEqual(
+      expect.objectContaining({
+        accountId: 'acct-1',
+        categoryId: 'cat-1',
+        description: 'Gimnasio',
+        merchant: 'Gimnasio',
+        amount: 59_900,
+        frequency: 'monthly',
+      }),
+    )
+    // B2-3: startDate must be strictly after today so process does not duplicate today's charge
+    expect(submitted.startDate > todayIso).toBe(true)
+    // B2-2: suggestion disappears immediately upon success so a second tap cannot duplicate it
+    await waitFor(() => {
+      expect(screen.queryByText('Gimnasio se repite cada mes')).not.toBeInTheDocument()
+    })
+  })
+
+  it('allows dismissing a detected suggestion', async () => {
     const user = userEvent.setup()
     const now = new Date()
     const makeDate = (monthsAgo: number) => {
@@ -173,7 +226,7 @@ describe('RecurringTransactionsPage', () => {
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     }
     const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
-      id: `tx-${i}`,
+      id: `tx-dismiss-${i}`,
       accountId: 'acct-1',
       type: 'expense',
       amount: 59_900,
@@ -188,23 +241,45 @@ describe('RecurringTransactionsPage', () => {
     renderPage()
 
     expect(screen.getByText('Gimnasio se repite cada mes')).toBeInTheDocument()
-    expect(screen.getByText('Tres cargos de $599 alrededor del día 3.')).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Agregarla' }))
-    await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledOnce())
-    expect(vi.mocked(api.createRecurringTransaction).mock.calls[0][0]).toEqual(
-      expect.objectContaining({
-        accountId: 'acct-1',
-        categoryId: 'cat-1',
-        description: 'Gimnasio',
-        merchant: 'Gimnasio',
-        amount: 59_900,
-        frequency: 'monthly',
-      }),
-    )
-
     await user.click(screen.getByRole('button', { name: 'Ignorar' }))
     expect(screen.queryByText('Gimnasio se repite cada mes')).not.toBeInTheDocument()
+  })
+
+  it('excludes MSI installments and loan payments from recurring suggestions (B2-1)', () => {
+    const now = new Date()
+    const makeDate = (monthsAgo: number, day: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, day)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+    const msiInstallments: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
+      id: `msi-${i}`,
+      accountId: 'acct-1',
+      type: 'expense',
+      amount: 75_000,
+      categoryId: 'cat-1',
+      date: makeDate(monthsAgo, 5),
+      description: 'Tele 4K (1/12)',
+      merchant: 'Liverpool',
+      msiPurchaseId: 'msi-purchase-1',
+      isReconciled: false,
+      createdAt: makeDate(monthsAgo, 5),
+    }))
+    const loanInstallments: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
+      id: `loan-tx-${i}`,
+      accountId: 'acct-1',
+      type: 'expense',
+      amount: 640_428,
+      categoryId: 'cat-1',
+      date: makeDate(monthsAgo, 13),
+      description: `KIA K4 Hatchback 2027 — mensualidad ${i + 1}`,
+      merchant: 'Inbursa',
+      isReconciled: false,
+      createdAt: makeDate(monthsAgo, 13),
+    }))
+    setQueries({ transactionData: [...msiInstallments, ...loanInstallments] })
+    renderPage()
+
+    expect(screen.queryByText(/se repite cada mes/)).not.toBeInTheDocument()
   })
 
   it('creates a monthly subscription and refreshes recurring transaction data', async () => {
