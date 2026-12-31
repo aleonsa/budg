@@ -720,7 +720,7 @@ export default function BudgetsPage() {
             const isExpanded = expandedBudgetId === budget.id
             const suggestedCents = computePaceSuggestion(budget.spent, elapsedDays, totalDays)
             const { minPesos, maxPesos, stepPesos } = getSliderBounds(
-              budget.effectiveLimit,
+              budget.amount,
               budget.spent,
               suggestedCents,
             )

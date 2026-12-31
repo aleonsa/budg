@@ -273,6 +273,32 @@ describe('BudgetsPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudo actualizar el límite')
   })
 
+  it('keeps slider min, max, and step fixed while dragging (B1-1)', () => {
+    state.categories.data = [category('super', 'Súper'), category('coffee', 'Café')]
+    state.budgets.data = [
+      budget('super-budget', 'super', 500_000),
+      budget('coffee-budget', 'coffee', 30_000),
+    ]
+
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: /Súper/i }))
+    const superSlider = screen.getByRole('slider', { name: 'Límite de Súper' })
+    const initialMax = superSlider.getAttribute('max')
+    expect(initialMax).toBe('8000')
+
+    fireEvent.change(superSlider, { target: { value: '8000' } })
+    expect(superSlider.getAttribute('max')).toBe('8000')
+
+    fireEvent.click(screen.getByRole('button', { name: /Café/i }))
+    const coffeeSlider = screen.getByRole('slider', { name: 'Límite de Café' })
+    const initialMin = coffeeSlider.getAttribute('min')
+    const initialStep = coffeeSlider.getAttribute('step')
+    fireEvent.change(coffeeSlider, { target: { value: '700' } })
+    expect(coffeeSlider.getAttribute('min')).toBe(initialMin)
+    expect(coffeeSlider.getAttribute('step')).toBe(initialStep)
+  })
+
   it('navigates past months, uses month-end snapshots, and cannot move into the future', () => {
     state.categories.data = [category('food', 'Comida')]
     state.budgets.data = [{ ...budget('food-budget', 'food', 10_000), startDate: '2026-01-01' }]

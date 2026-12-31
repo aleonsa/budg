@@ -260,16 +260,21 @@ export default function GoalsPage() {
         },
         { idempotencyKey: input.operationId },
       ),
-    onSuccess: () => {
+    onSuccess: async () => {
+      await invalidateGoalQueries()
       setSliderDraft(null)
-      invalidateGoalQueries()
+    },
+    onError: () => {
+      void invalidateGoalQueries()
     },
   })
 
   function invalidateGoalQueries() {
-    queryClient.invalidateQueries({ queryKey: queryKeys.savingsGoals })
-    queryClient.invalidateQueries({ queryKey: queryKeys.savingsOverview })
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.savingsGoals }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.savingsOverview }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    ])
   }
 
   const openGoalPanel = () => {
@@ -601,6 +606,33 @@ export default function GoalsPage() {
 
   const accountsMap = new Map(accounts.map((account) => [account.id, account]))
   const overviewAccountsMap = new Map(overview.accounts.map((item) => [item.accountId, item]))
+  const effectiveSavingsAccounts = [
+    ...overview.accounts,
+    ...savingsEligibleAccounts
+      .filter((acc) => !overviewAccountsMap.has(acc.id))
+      .map((acc) => {
+        const balance = acc.balance ?? 0
+        return {
+          accountId: acc.id,
+          accountName: acc.name,
+          balance,
+          allocatedAmount: 0 as Cents,
+          unallocatedAmount: Math.max(0, balance) as Cents,
+        }
+      }),
+  ]
+  const effectiveAccountsMap = new Map(
+    effectiveSavingsAccounts.map((item) => [item.accountId, item]),
+  )
+  const effectiveTotalAccountBalance =
+    effectiveSavingsAccounts.length > 0
+      ? effectiveSavingsAccounts.reduce((sum, item) => sum + item.balance, 0)
+      : overview.totalAccountBalance
+  const effectiveTotalUnallocated =
+    effectiveSavingsAccounts.length > 0
+      ? effectiveSavingsAccounts.reduce((sum, item) => sum + item.unallocatedAmount, 0)
+      : overview.totalUnallocated
+
   const goalsWithProgress = deriveGoalProgress(goals).sort((a, b) => {
     if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1
     return a.order - b.order
@@ -622,9 +654,9 @@ export default function GoalsPage() {
     .sort((a, b) => getDaysUntil(a.targetDate ?? '') - getDaysUntil(b.targetDate ?? ''))[0]
 
   const activePoolAccount = selectedPoolAccountId
-    ? overviewAccountsMap.get(selectedPoolAccountId)
-    : overview.accounts.length === 1
-      ? overview.accounts[0]
+    ? effectiveAccountsMap.get(selectedPoolAccountId)
+    : effectiveSavingsAccounts.length === 1
+      ? effectiveSavingsAccounts[0]
       : undefined
 
   const draftGoal = sliderDraft
@@ -634,7 +666,7 @@ export default function GoalsPage() {
     sliderDraft && draftGoal ? sliderDraft.targetCents - draftGoal.currentAmount : 0
   const basePoolUnallocated = activePoolAccount
     ? activePoolAccount.unallocatedAmount
-    : overview.totalUnallocated
+    : effectiveTotalUnallocated
   const draftAffectsActivePool =
     !activePoolAccount || sliderDraft?.accountId === activePoolAccount.accountId
   const displayedPoolUnallocated = Math.max(
@@ -647,10 +679,7 @@ export default function GoalsPage() {
     : 'Sin asignar en Ahorro'
 
   const defaultSliderAccountId =
-    activePoolAccount?.accountId ??
-    overview.accounts[0]?.accountId ??
-    savingsEligibleAccounts[0]?.id ??
-    ''
+    activePoolAccount?.accountId ?? effectiveSavingsAccounts[0]?.accountId ?? ''
 
   return (
     <div className="space-y-3 pb-6">
@@ -658,7 +687,7 @@ export default function GoalsPage() {
 
       {/* Top Unallocated Savings Card */}
       <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
-        {overview.accounts.length > 1 && (
+        {effectiveSavingsAccounts.length > 1 && (
           <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar cuenta">
             <button
               type="button"
@@ -671,7 +700,7 @@ export default function GoalsPage() {
             >
               Todas
             </button>
-            {overview.accounts.map((acc) => (
+            {effectiveSavingsAccounts.map((acc) => (
               <button
                 key={acc.accountId}
                 type="button"
@@ -724,7 +753,7 @@ export default function GoalsPage() {
             <div>
               <p className="text-[var(--mut)]">En cuentas</p>
               <p className="mt-0.5 font-semibold text-[var(--fg)]">
-                {formatMoney(overview.totalAccountBalance)}
+                {formatMoney(effectiveTotalAccountBalance)}
               </p>
             </div>
             <div>
@@ -764,15 +793,15 @@ export default function GoalsPage() {
             const displayedCurrent = isDrafting ? sliderDraft.targetCents : goal.currentAmount
             const displayedProgress =
               goal.targetAmount > 0 ? displayedCurrent / goal.targetAmount : 0
-            const sliderAccountId =
-              (goal.accountId && overviewAccountsMap.has(goal.accountId) ? goal.accountId : null) ??
-              defaultSliderAccountId
+            const sliderAccountId = goal.accountId
+              ? effectiveAccountsMap.has(goal.accountId)
+                ? goal.accountId
+                : ''
+              : defaultSliderAccountId
             const sliderAccountOverview = sliderAccountId
-              ? overviewAccountsMap.get(sliderAccountId)
+              ? effectiveAccountsMap.get(sliderAccountId)
               : undefined
-            const accountFree = sliderAccountOverview
-              ? sliderAccountOverview.unallocatedAmount
-              : overview.totalUnallocated
+            const accountFree = sliderAccountOverview ? sliderAccountOverview.unallocatedAmount : 0
             const maxAllowedCents = Math.min(
               Math.max(goal.targetAmount, goal.currentAmount),
               goal.currentAmount + Math.max(0, accountFree),
@@ -784,6 +813,7 @@ export default function GoalsPage() {
             const sliderStepPesos = goal.targetAmount < 100_000 ? 100 : 500
             const deltaCents = displayedCurrent - goal.currentAmount
             const canUseSlider = Boolean(sliderAccountId)
+            const sliderAccountName = sliderAccountOverview?.accountName ?? account?.name ?? ''
 
             return (
               <article
@@ -882,8 +912,8 @@ export default function GoalsPage() {
                           {sliderMut.isPending
                             ? 'Aplicando…'
                             : deltaCents > 0
-                              ? `Asignar ${formatGoalAmount(deltaCents)}`
-                              : `Liberar ${formatGoalAmount(Math.abs(deltaCents))}`}
+                              ? `Asignar ${formatGoalAmount(deltaCents)}${sliderAccountName ? ` desde ${sliderAccountName}` : ''}`
+                              : `Liberar ${formatGoalAmount(Math.abs(deltaCents))}${sliderAccountName ? ` a ${sliderAccountName}` : ''}`}
                         </button>
                         <button
                           type="button"
