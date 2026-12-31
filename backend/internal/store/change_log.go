@@ -660,21 +660,51 @@ func hasTrackingBaselineChangedSince(ctx context.Context, tx pgx.Tx, userID stri
 	return baselineChanged, nil
 }
 
+func decodeSnapshotValue(raw []byte) (any, error) {
+	var val any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&val); err != nil {
+		return nil, err
+	}
+	return val, nil
+}
+
 func snapshotMatchesJSON(current any, expected json.RawMessage) (bool, error) {
 	actualRaw, err := json.Marshal(current)
 	if err != nil {
 		return false, err
 	}
-	var actualVal, expectedVal any
-	decActual := json.NewDecoder(bytes.NewReader(actualRaw))
-	decActual.UseNumber()
-	if err := decActual.Decode(&actualVal); err != nil {
+	actualVal, err := decodeSnapshotValue(actualRaw)
+	if err != nil {
 		return false, err
 	}
-	decExpected := json.NewDecoder(bytes.NewReader(expected))
-	decExpected.UseNumber()
-	if err := decExpected.Decode(&expectedVal); err != nil {
+	expectedVal, err := decodeSnapshotValue(expected)
+	if err != nil {
 		return false, err
+	}
+	return reflect.DeepEqual(actualVal, expectedVal), nil
+}
+
+// Pre-00026 account snapshots predate the color column and omit the "color"
+// key; treat a missing key as null so those entries remain undoable.
+func accountSnapshotMatchesJSON(current Account, expected json.RawMessage) (bool, error) {
+	actualRaw, err := json.Marshal(current)
+	if err != nil {
+		return false, err
+	}
+	actualVal, err := decodeSnapshotValue(actualRaw)
+	if err != nil {
+		return false, err
+	}
+	expectedVal, err := decodeSnapshotValue(expected)
+	if err != nil {
+		return false, err
+	}
+	if obj, ok := expectedVal.(map[string]any); ok {
+		if _, exists := obj["color"]; !exists {
+			obj["color"] = nil
+		}
 	}
 	return reflect.DeepEqual(actualVal, expectedVal), nil
 }
@@ -1576,7 +1606,7 @@ func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry Agen
 			}
 			return nil, nil, err
 		}
-		matches, err := snapshotMatchesJSON(current, entry.After)
+		matches, err := accountSnapshotMatchesJSON(current, entry.After)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1608,7 +1638,7 @@ func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry Agen
 			}
 			return nil, nil, err
 		}
-		matches, err := snapshotMatchesJSON(current, entry.After)
+		matches, err := accountSnapshotMatchesJSON(current, entry.After)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1709,20 +1739,21 @@ func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry Agen
 				name                   = $3,
 				institution            = $4,
 				last4                  = $5,
-				currency               = $6,
-				is_active              = $7,
-				balance_cents          = $8,
-				credit_limit_cents     = $9,
-				available_credit_cents = $10,
-				statement_cut_day      = $11,
-				payment_due_day        = $12,
-				annual_yield_bps       = $13,
-				annual_yield_tiers     = $14::jsonb,
+				color                  = $6,
+				currency               = $7,
+				is_active              = $8,
+				balance_cents          = $9,
+				credit_limit_cents     = $10,
+				available_credit_cents = $11,
+				statement_cut_day      = $12,
+				payment_due_day        = $13,
+				annual_yield_bps       = $14,
+				annual_yield_tiers     = $15::jsonb,
 				updated_at             = now()
 			WHERE user_id = $1 AND id = $2
 			RETURNING `+accountColumns,
 			userID, entry.EntityID, target.Name, target.Institution, target.Last4,
-			target.Currency, target.IsActive, target.BalanceCents,
+			target.Color, target.Currency, target.IsActive, target.BalanceCents,
 			target.CreditLimitCents, target.AvailableCreditCents,
 			target.StatementCutDay, target.PaymentDueDay,
 			target.AnnualYieldBps, tiersDBValue,

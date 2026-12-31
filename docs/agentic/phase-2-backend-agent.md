@@ -495,10 +495,12 @@ Implementado en `backend/internal/agent`:
   solo decide `status`/`message`; al confirmar debe repetir exactamente los
   mismos argumentos.
 - `internal/httpapi/agent.go`: el frame `response.completed` incluye
-  `confirmationToken`/`confirmationExpiresAt` (vía `agentCompletedFrame`,
-  que aplana `agent.FinalResponse` embebido) solo cuando hay una confirmación
-  pendiente; el cliente debe reenviar el token tal cual en `confirmationToken`
-  del siguiente turno.
+  `confirmationToken`, `confirmationExpiresAt`, `confirmationTool` y el campo
+  opcional `proposal` (vía `agentCompletedFrame`, que aplana `agent.FinalResponse`
+  embebido) solo cuando hay una confirmación pendiente; `proposal` proviene del
+  resultado verificado de la tool de mutación (sin alterar el esquema estricto
+  de OpenAI) y se omite si no existe. El cliente debe reenviar el token tal cual
+  en `confirmationToken` del siguiente turno.
 
 Pendiente inmediato: evals de mutación mapeadas al Service (complementando
 las pruebas ya exhaustivas a nivel de tool en `tools_mutate_test.go`), y

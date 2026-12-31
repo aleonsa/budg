@@ -342,6 +342,46 @@ func TestRunnerExtractsPendingConfirmationFromToolResult(t *testing.T) {
 	if !result.PendingConfirmation.ExpiresAt.Equal(wantExpiry) {
 		t.Fatalf("pending confirmation expiresAt = %v, want %v", result.PendingConfirmation.ExpiresAt, wantExpiry)
 	}
+	if string(result.PendingConfirmation.Proposal) != `{"amountCents":10000}` {
+		t.Fatalf("pending confirmation proposal = %s, want {\"amountCents\":10000}", string(result.PendingConfirmation.Proposal))
+	}
+}
+
+func TestRunnerLeavesPendingConfirmationProposalNilWhenAbsentOrNull(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{"absent", `{"confirmationToken":"tok123","confirmationExpiresAt":"2026-07-22T15:35:00Z"}`},
+		{"null", `{"proposal":null,"confirmationToken":"tok123","confirmationExpiresAt":"2026-07-22T15:35:00Z"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proposal := ToolResult{
+				Status:      ToolStatusSuccess,
+				Summary:     "Propuesta lista",
+				Data:        json.RawMessage(tc.data),
+				NextActions: []string{},
+			}
+			provider := &scriptedProvider{responses: []ModelResponse{
+				{FinishReason: FinishReasonToolCalls, ToolCalls: []ToolCall{toolCall("c1", "delete_transaction", `{"transactionId":"tx-1"}`)}},
+				{FinishReason: FinishReasonCompleted, Output: json.RawMessage(
+					`{"status":"confirmation_required","message":"¿Confirmas?","summary":"Propuesta","artifacts":[]}`,
+				)},
+			}}
+			runner := newTestRunner(t, provider, defaultLimits(), staticTool("delete_transaction", proposal))
+
+			result, err := runner.Run(context.Background(), userTurn("Elimina el movimiento"))
+			if err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			if result.PendingConfirmation == nil || result.PendingConfirmation.Token != "tok123" {
+				t.Fatalf("pending confirmation = %+v", result.PendingConfirmation)
+			}
+			if len(result.PendingConfirmation.Proposal) != 0 {
+				t.Fatalf("proposal = %s, want empty/nil", string(result.PendingConfirmation.Proposal))
+			}
+		})
+	}
 }
 
 func TestRunnerLeavesPendingConfirmationNilForOrdinaryTools(t *testing.T) {

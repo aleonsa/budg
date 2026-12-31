@@ -1280,3 +1280,170 @@ func TestFinanceToolsMCPGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestUndoAccountLegacySnapshotsWithoutColor(t *testing.T) {
+	agentStore, accountsRepo, _, _, userID := setupChangeLogTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	admin := newAdminPool(t, ctx)
+	defer admin.Close()
+
+	stripColor := func(logID string) {
+		t.Helper()
+		if _, err := admin.Exec(ctx, `
+			UPDATE public.agent_change_log
+			SET before = CASE WHEN before IS NOT NULL THEN before - 'color' ELSE NULL END,
+			    after  = CASE WHEN after  IS NOT NULL THEN after  - 'color' ELSE NULL END
+			WHERE user_id = $1 AND id = $2
+		`, userID, logID); err != nil {
+			t.Fatalf("strip color from change log %s: %v", logID, err)
+		}
+	}
+
+	latestLogID := func() string {
+		t.Helper()
+		logs, err := agentStore.ListChangeLogs(ctx, userID, 1)
+		if err != nil || len(logs) == 0 {
+			t.Fatalf("ListChangeLogs = (%+v, %v), want at least 1 entry", logs, err)
+		}
+		return logs[0].ID
+	}
+
+	// 1. Legacy create_account snapshot without color -> undo deletes account.
+	unusedBal := int64(10_000)
+	unusedAcc, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", "k-legacy-create-ok"), userID, store.AccountInput{
+		Name: "Legacy Create", Type: "debit", Institution: "BBVA", Last4: "1111", Currency: "MXN",
+		BalanceCents: &unusedBal, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount unused: %v", err)
+	}
+	createLogID := latestLogID()
+	stripColor(createLogID)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-legacy-undo-create-ok"), userID, createLogID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo legacy create_account: %v", err)
+	}
+	accs, err := accountsRepo.List(ctx, userID)
+	if err != nil {
+		t.Fatalf("list accounts after undo create: %v", err)
+	}
+	for _, a := range accs {
+		if a.ID == unusedAcc.ID {
+			t.Fatalf("account %s still exists after undoing legacy create_account", unusedAcc.ID)
+		}
+	}
+
+	// 2. Legacy update_account snapshot without color -> undo restores before.
+	openBal := int64(100_000)
+	acc, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", "k-legacy-base"), userID, store.AccountInput{
+		Name: "Nómina", Type: "debit", Institution: "BBVA", Last4: "2222", Currency: "MXN",
+		BalanceCents: &openBal, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount base: %v", err)
+	}
+	renamed := "Nómina Editada"
+	if _, err := agentStore.UpdateAccount(auditCtx(store.ChangeSourceMCP, "update_account", "k-legacy-upd-ok"), userID, acc.ID, store.AccountPatch{
+		Name: &renamed,
+	}); err != nil {
+		t.Fatalf("UpdateAccount: %v", err)
+	}
+	updLogID := latestLogID()
+	stripColor(updLogID)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-legacy-undo-upd-ok"), userID, updLogID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo legacy update_account: %v", err)
+	}
+	accs, err = accountsRepo.List(ctx, userID)
+	if err != nil {
+		t.Fatalf("list accounts after undo update: %v", err)
+	}
+	var restored *store.Account
+	for i := range accs {
+		if accs[i].ID == acc.ID {
+			restored = &accs[i]
+		}
+	}
+	if restored == nil || restored.Name != "Nómina" || restored.Color != nil {
+		t.Fatalf("account after legacy update undo = %+v, want Name=Nómina Color=nil", restored)
+	}
+
+	// 3. Legacy reconcile_account_balance snapshot without color -> undo restores balance.
+	if _, err := agentStore.ReconcileAccountBalance(auditCtx(store.ChangeSourceMCP, "reconcile_account_balance", "k-legacy-rec-ok"), userID, acc.ID, 125_000); err != nil {
+		t.Fatalf("ReconcileAccountBalance: %v", err)
+	}
+	recLogID := latestLogID()
+	stripColor(recLogID)
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-legacy-undo-rec-ok"), userID, recLogID, store.DefaultChangeUndoWindow); err != nil {
+		t.Fatalf("undo legacy reconcile_account_balance: %v", err)
+	}
+	accs, err = accountsRepo.List(ctx, userID)
+	if err != nil {
+		t.Fatalf("list accounts after undo reconcile: %v", err)
+	}
+	restored = nil
+	for i := range accs {
+		if accs[i].ID == acc.ID {
+			restored = &accs[i]
+		}
+	}
+	if restored == nil || restored.BalanceCents == nil || *restored.BalanceCents != openBal {
+		t.Fatalf("account after legacy reconcile undo = %+v, want balance=%d", restored, openBal)
+	}
+
+	// 4a. Legacy create_account snapshot vs non-null color added later -> ErrChangeStateChanged.
+	colorAcc, err := agentStore.CreateAccount(auditCtx(store.ChangeSourceMCP, "create_account", "k-legacy-create-color-diff"), userID, store.AccountInput{
+		Name: "Con Color", Type: "debit", Institution: "Nu", Last4: "3333", Currency: "MXN",
+		BalanceCents: &unusedBal, TrackBalance: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateAccount colorAcc: %v", err)
+	}
+	createColorLogID := latestLogID()
+	stripColor(createColorLogID)
+	navy := "navy"
+	if _, err := accountsRepo.Update(ctx, userID, colorAcc.ID, store.AccountPatch{
+		Color: store.Field[string]{Set: true, Value: &navy},
+	}); err != nil {
+		t.Fatalf("set color on colorAcc: %v", err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-legacy-undo-create-color-diff"), userID, createColorLogID, store.DefaultChangeUndoWindow); !errors.Is(err, store.ErrChangeStateChanged) {
+		t.Fatalf("undo legacy create_account after setting color err = %v, want ErrChangeStateChanged", err)
+	}
+
+	// 4b. Legacy update_account snapshot vs non-null color added later -> ErrChangeStateChanged.
+	renamed2 := "Nómina Dos"
+	if _, err := agentStore.UpdateAccount(auditCtx(store.ChangeSourceMCP, "update_account", "k-legacy-upd-color-diff"), userID, acc.ID, store.AccountPatch{
+		Name: &renamed2,
+	}); err != nil {
+		t.Fatalf("UpdateAccount acc: %v", err)
+	}
+	updColorLogID := latestLogID()
+	stripColor(updColorLogID)
+	if _, err := accountsRepo.Update(ctx, userID, acc.ID, store.AccountPatch{
+		Color: store.Field[string]{Set: true, Value: &navy},
+	}); err != nil {
+		t.Fatalf("set color on acc: %v", err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-legacy-undo-upd-color-diff"), userID, updColorLogID, store.DefaultChangeUndoWindow); !errors.Is(err, store.ErrChangeStateChanged) {
+		t.Fatalf("undo legacy update_account after setting color err = %v, want ErrChangeStateChanged", err)
+	}
+
+	// 4c. Non-null color changed to a different non-null color -> ErrChangeStateChanged.
+	forest := "forest"
+	if _, err := agentStore.UpdateAccount(auditCtx(store.ChangeSourceMCP, "update_account", "k-color-forest"), userID, acc.ID, store.AccountPatch{
+		Color: store.Field[string]{Set: true, Value: &forest},
+	}); err != nil {
+		t.Fatalf("UpdateAccount color=forest: %v", err)
+	}
+	forestLogID := latestLogID()
+	wine := "wine"
+	if _, err := accountsRepo.Update(ctx, userID, acc.ID, store.AccountPatch{
+		Color: store.Field[string]{Set: true, Value: &wine},
+	}); err != nil {
+		t.Fatalf("UpdateAccount color=wine directly: %v", err)
+	}
+	if _, err := agentStore.UndoChange(auditCtx(store.ChangeSourceMCP, "undo_change", "k-undo-color-forest"), userID, forestLogID, store.DefaultChangeUndoWindow); !errors.Is(err, store.ErrChangeStateChanged) {
+		t.Fatalf("undo update_account after color changed forest->wine err = %v, want ErrChangeStateChanged", err)
+	}
+}

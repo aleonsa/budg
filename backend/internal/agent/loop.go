@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -251,29 +252,39 @@ func toolCallFingerprint(call ToolCall) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// extractPendingConfirmation probes a tool's result data for the two
-// well-known optional keys any mutation tool includes when it proposes an
-// action instead of executing it: confirmationToken and
-// confirmationExpiresAt (RFC 3339). This is a generic, convention-based
-// mechanism rather than a "is this tool a mutation tool" special case, so
-// the loop stays uniform for every tool. Read-only tools simply never
-// include these keys, so this is a no-op for them. A malformed or missing
-// expiry does not fail the run: the token itself is still usable (Confirmer
-// enforces the real, signed expiry independently), so the harness only
-// loses the cosmetic expiresAt hint, never correctness.
+// extractPendingConfirmation probes a tool's result data for the well-known
+// optional keys any mutation tool includes when it proposes an action instead
+// of executing it: confirmationToken, confirmationExpiresAt (RFC 3339), and
+// proposal. This is a generic, convention-based mechanism rather than a "is
+// this tool a mutation tool" special case, so the loop stays uniform for every
+// tool. Read-only tools simply never include these keys, so this is a no-op
+// for them. A malformed or missing expiry does not fail the run: the token
+// itself is still usable (Confirmer enforces the real, signed expiry
+// independently), so the harness only loses the cosmetic expiresAt hint, never
+// correctness.
 func extractPendingConfirmation(toolName string, data json.RawMessage) *PendingConfirmation {
 	if len(data) == 0 {
 		return nil
 	}
 	var probe struct {
-		ConfirmationToken     string `json:"confirmationToken"`
-		ConfirmationExpiresAt string `json:"confirmationExpiresAt"`
+		ConfirmationToken     string          `json:"confirmationToken"`
+		ConfirmationExpiresAt string          `json:"confirmationExpiresAt"`
+		Proposal              json.RawMessage `json:"proposal"`
 	}
 	if err := json.Unmarshal(data, &probe); err != nil || probe.ConfirmationToken == "" {
 		return nil
 	}
 	expiresAt, _ := time.Parse(time.RFC3339, probe.ConfirmationExpiresAt)
-	return &PendingConfirmation{ToolName: toolName, Token: probe.ConfirmationToken, ExpiresAt: expiresAt}
+	var proposal json.RawMessage
+	if trimmed := bytes.TrimSpace(probe.Proposal); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		proposal = append(json.RawMessage(nil), trimmed...)
+	}
+	return &PendingConfirmation{
+		ToolName:  toolName,
+		Token:     probe.ConfirmationToken,
+		ExpiresAt: expiresAt,
+		Proposal:  proposal,
+	}
 }
 
 // finalResponseSchema is the strict JSON schema every completed response must

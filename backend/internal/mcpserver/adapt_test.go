@@ -446,9 +446,13 @@ func TestFullReplacementUpdateSchemas(t *testing.T) {
 			wantRequired: []string{"transactionId"},
 			wantOptional: []string{"amount", "categoryId", "date", "description", "merchant"},
 		},
+		"create_account": {
+			wantRequired: []string{"name", "type", "currency"},
+			wantOptional: []string{"institution", "last4", "color", "balance", "creditLimit", "availableCredit", "statementCutDay", "paymentDueDay", "annualYieldBps"},
+		},
 		"update_account": {
 			wantRequired: []string{"accountId"},
-			wantOptional: []string{"name", "institution", "last4", "currency", "isActive", "creditLimit", "statementCutDay", "paymentDueDay", "annualYieldBps"},
+			wantOptional: []string{"name", "institution", "last4", "color", "currency", "isActive", "creditLimit", "statementCutDay", "paymentDueDay", "annualYieldBps"},
 		},
 		"update_category": {
 			wantRequired: []string{"categoryId"},

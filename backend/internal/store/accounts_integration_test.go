@@ -128,6 +128,78 @@ func TestAccountRepositoryCreditAccountAndNullableClear(t *testing.T) {
 	}
 }
 
+func TestAccountRepositoryColorAndOptionalMetadata(t *testing.T) {
+	pool, userID := setupPool(t, "public.accounts")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	repo := store.NewAccountRepository(pool)
+
+	balance := int64(250_000)
+	navy := "navy"
+	created, err := repo.Create(ctx, userID, store.AccountInput{
+		Name: "Ahorro viajes", Type: "debit", Color: &navy,
+		Currency: "MXN", BalanceCents: &balance,
+	})
+	if err != nil {
+		t.Fatalf("create without institution/last4: %v", err)
+	}
+	if created.Institution != "" || created.Last4 != "" {
+		t.Fatalf("institution/last4 = %q/%q, want empty", created.Institution, created.Last4)
+	}
+	if created.Color == nil || *created.Color != "navy" {
+		t.Fatalf("color = %v, want navy", created.Color)
+	}
+
+	// Patch omitting color must preserve it.
+	renamed := "Viajes 2027"
+	afterRename, err := repo.Update(ctx, userID, created.ID, store.AccountPatch{Name: &renamed})
+	if err != nil {
+		t.Fatalf("update name only: %v", err)
+	}
+	if afterRename.Color == nil || *afterRename.Color != "navy" {
+		t.Fatalf("color after patch without color = %v, want preserved navy", afterRename.Color)
+	}
+
+	// Patch setting institution/last4, then clearing color and metadata explicitly.
+	inst, last4 := "Nu", "8830"
+	withMeta, err := repo.Update(ctx, userID, created.ID, store.AccountPatch{
+		Institution: store.Field[string]{Set: true, Value: &inst},
+		Last4:       store.Field[string]{Set: true, Value: &last4},
+	})
+	if err != nil {
+		t.Fatalf("update metadata: %v", err)
+	}
+	if withMeta.Institution != "Nu" || withMeta.Last4 != "8830" {
+		t.Fatalf("metadata = %q/%q, want Nu/8830", withMeta.Institution, withMeta.Last4)
+	}
+
+	cleared, err := repo.Update(ctx, userID, created.ID, store.AccountPatch{
+		Color:       store.Field[string]{Set: true, Value: nil},
+		Institution: store.Field[string]{Set: true, Value: nil},
+		Last4:       store.Field[string]{Set: true, Value: nil},
+	})
+	if err != nil {
+		t.Fatalf("clear color and metadata: %v", err)
+	}
+	if cleared.Color != nil || cleared.Institution != "" || cleared.Last4 != "" {
+		t.Fatalf("cleared = color:%v inst:%q last4:%q, want nil/\"\"/\"\"", cleared.Color, cleared.Institution, cleared.Last4)
+	}
+
+	// Invalid color and invalid last4 fail closed.
+	badColor := "purple"
+	if _, err := repo.Create(ctx, userID, store.AccountInput{
+		Name: "Bad", Type: "debit", Color: &badColor, Currency: "MXN", BalanceCents: &balance,
+	}); !errors.Is(err, store.ErrInvalidAccountShape) {
+		t.Fatalf("create bad color err = %v, want ErrInvalidAccountShape", err)
+	}
+	if _, err := repo.Create(ctx, userID, store.AccountInput{
+		Name: "Bad", Type: "debit", Last4: "12", Currency: "MXN", BalanceCents: &balance,
+	}); !errors.Is(err, store.ErrInvalidAccountShape) {
+		t.Fatalf("create bad last4 err = %v, want ErrInvalidAccountShape", err)
+	}
+}
+
 func TestAccountRepositoryCreatesTrackedAccountWithOpeningLedger(t *testing.T) {
 	pool, userID := setupPool(t, "public.accounts")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

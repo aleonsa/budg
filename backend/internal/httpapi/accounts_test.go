@@ -168,6 +168,67 @@ func TestCreateAccountAcceptsYieldTiers(t *testing.T) {
 	}
 }
 
+func TestCreateAccountAcceptsOptionalMetadataAndColor(t *testing.T) {
+	t.Parallel()
+	color := "navy"
+	stub := &stubAccountStore{
+		createResult: store.Account{
+			ID: "acc-opt", UserID: "user-1", Name: "Viajes", Type: "debit",
+			Institution: "", Last4: "", Color: &color, Currency: "MXN", IsActive: true,
+		},
+	}
+	router := newAccountsRouter(stub)
+
+	body := `{"name":"Viajes","type":"debit","currency":"MXN","balance":200000,"color":"navy"}`
+	rec := doRequest(router, http.MethodPost, "/v1/accounts", body)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if stub.createInput.Institution != "" || stub.createInput.Last4 != "" {
+		t.Fatalf("institution/last4 = %q/%q, want empty strings", stub.createInput.Institution, stub.createInput.Last4)
+	}
+	if stub.createInput.Color == nil || *stub.createInput.Color != "navy" {
+		t.Fatalf("captured color = %v, want navy", stub.createInput.Color)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	if raw["institution"] != "" || raw["last4"] != "" || raw["color"] != "navy" {
+		t.Fatalf("response shape = %+v, want institution=\"\" last4=\"\" color=\"navy\"", raw)
+	}
+}
+
+func TestCreateAccountAcceptsExplicitNullMetadataAndColor(t *testing.T) {
+	t.Parallel()
+	stub := &stubAccountStore{
+		createResult: store.Account{
+			ID: "acc-null", UserID: "user-1", Name: "Ahorro", Type: "debit",
+			Institution: "", Last4: "", Color: nil, Currency: "MXN", IsActive: true,
+		},
+	}
+	router := newAccountsRouter(stub)
+
+	body := `{"name":"Ahorro","type":"debit","institution":null,"last4":null,"color":null,"currency":"MXN","balance":0}`
+	rec := doRequest(router, http.MethodPost, "/v1/accounts", body)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if stub.createInput.Institution != "" || stub.createInput.Last4 != "" || stub.createInput.Color != nil {
+		t.Fatalf("captured input = %+v", stub.createInput)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw: %v", err)
+	}
+	colorVal, hasColor := raw["color"]
+	if !hasColor || colorVal != nil {
+		t.Fatalf("color field = (%v, exists=%v), want explicit null", colorVal, hasColor)
+	}
+}
+
 func TestCreateAccountRejectsInvalidPayload(t *testing.T) {
 	t.Parallel()
 	stub := &stubAccountStore{}
@@ -180,9 +241,11 @@ func TestCreateAccountRejectsInvalidPayload(t *testing.T) {
 		{"malformed json", `{"name":`},
 		{"missing name", `{"type":"debit","institution":"BBVA","last4":"4521","currency":"MXN"}`},
 		{"bad type", `{"name":"X","type":"savings","institution":"BBVA","last4":"4521","currency":"MXN"}`},
-		{"missing institution", `{"name":"X","type":"debit","last4":"4521","currency":"MXN"}`},
-		{"bad last4 letters", `{"name":"X","type":"debit","institution":"BBVA","last4":"45AB","currency":"MXN"}`},
-		{"bad last4 length", `{"name":"X","type":"debit","institution":"BBVA","last4":"451","currency":"MXN"}`},
+		{"whitespace institution", `{"name":"X","type":"debit","institution":"   ","last4":"4521","currency":"MXN","balance":1000}`},
+		{"bad last4 letters", `{"name":"X","type":"debit","institution":"BBVA","last4":"45AB","currency":"MXN","balance":1000}`},
+		{"bad last4 length", `{"name":"X","type":"debit","institution":"BBVA","last4":"451","currency":"MXN","balance":1000}`},
+		{"bad color", `{"name":"X","type":"debit","currency":"MXN","balance":1000,"color":"purple"}`},
+		{"empty color", `{"name":"X","type":"debit","currency":"MXN","balance":1000,"color":""}`},
 		{"bad currency", `{"name":"X","type":"debit","institution":"BBVA","last4":"4521","currency":"EUR"}`},
 		{"debit without balance", `{"name":"X","type":"debit","institution":"BBVA","last4":"4521","currency":"MXN"}`},
 		{"debit with credit field", `{"name":"X","type":"debit","institution":"BBVA","last4":"4521","currency":"MXN","creditLimit":1000}`},
@@ -217,7 +280,7 @@ func TestUpdateAccountAppliesPatchAndReturnsUpdated(t *testing.T) {
 	}
 	router := newAccountsRouter(stub)
 
-	body := `{"name":"Renamed","isActive":false}`
+	body := `{"name":"  Renamed  ","isActive":false}`
 	rec := doRequest(router, http.MethodPatch, "/v1/accounts/acc-1", body)
 
 	if rec.Code != http.StatusOK {
@@ -227,7 +290,7 @@ func TestUpdateAccountAppliesPatchAndReturnsUpdated(t *testing.T) {
 		t.Fatalf("captured id = %q, want acc-1", stub.updateID)
 	}
 	if stub.updatePatch.Name == nil || *stub.updatePatch.Name != "Renamed" {
-		t.Fatalf("captured name patch = %+v", stub.updatePatch.Name)
+		t.Fatalf("captured name patch = %+v, want trimmed \"Renamed\"", stub.updatePatch.Name)
 	}
 	if stub.updatePatch.IsActive == nil || *stub.updatePatch.IsActive != false {
 		t.Fatalf("captured isActive patch = %+v", stub.updatePatch.IsActive)
@@ -274,6 +337,65 @@ func TestUpdateAccountOmittedFieldLeavesItUnset(t *testing.T) {
 	}
 	if stub.updatePatch.BalanceCents.Set {
 		t.Fatalf("balance patch = %+v, want Set=false when omitted", stub.updatePatch.BalanceCents)
+	}
+	if stub.updatePatch.Color.Set {
+		t.Fatalf("color patch = %+v, want Set=false when omitted", stub.updatePatch.Color)
+	}
+	if stub.updatePatch.Institution.Set || stub.updatePatch.Last4.Set {
+		t.Fatalf("institution/last4 patch = %+v/%+v, want Set=false when omitted", stub.updatePatch.Institution, stub.updatePatch.Last4)
+	}
+}
+
+func TestUpdateAccountColorAndMetadataValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("sets color and clears optional metadata", func(t *testing.T) {
+		t.Parallel()
+		stub := &stubAccountStore{updateResult: store.Account{ID: "acc-1"}}
+		rec := doRequest(newAccountsRouter(stub), http.MethodPatch, "/v1/accounts/acc-1", `{"color":"forest","institution":"","last4":null}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !stub.updatePatch.Color.Set || stub.updatePatch.Color.Value == nil || *stub.updatePatch.Color.Value != "forest" {
+			t.Fatalf("color patch = %+v, want forest", stub.updatePatch.Color)
+		}
+		if !stub.updatePatch.Institution.Set || !stub.updatePatch.Last4.Set {
+			t.Fatalf("institution/last4 patches not marked Set: %+v / %+v", stub.updatePatch.Institution, stub.updatePatch.Last4)
+		}
+	})
+
+	t.Run("clears color with explicit null", func(t *testing.T) {
+		t.Parallel()
+		stub := &stubAccountStore{updateResult: store.Account{ID: "acc-1"}}
+		rec := doRequest(newAccountsRouter(stub), http.MethodPatch, "/v1/accounts/acc-1", `{"color":null}`)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !stub.updatePatch.Color.Set || stub.updatePatch.Color.Value != nil {
+			t.Fatalf("color patch = %+v, want explicit null", stub.updatePatch.Color)
+		}
+	})
+
+	badBodies := []struct {
+		name string
+		body string
+	}{
+		{"invalid color", `{"color":"purple"}`},
+		{"empty color", `{"color":""}`},
+		{"invalid last4", `{"last4":"12"}`},
+		{"whitespace institution", `{"institution":"   "}`},
+		{"blank name", `{"name":"   "}`},
+	}
+	for _, tc := range badBodies {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubAccountStore{}
+			rec := doRequest(newAccountsRouter(stub), http.MethodPatch, "/v1/accounts/acc-1", tc.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 for %s (body=%s)", rec.Code, tc.name, rec.Body.String())
+			}
+		})
 	}
 }
 

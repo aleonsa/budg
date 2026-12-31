@@ -20,7 +20,7 @@ func TestCreateAndUpdateAccountTools(t *testing.T) {
 	registry := mustMutationRegistry(t, data, confirmer)
 
 	// 1) create_account (credit) propose -> confirm.
-	createArgs := `{"name":"Nu Crédito","type":"credit","institution":"Nu","last4":"9012","currency":"MXN","balanceCents":null,"creditLimitCents":3000000,"availableCreditCents":2500000,"statementCutDay":15,"paymentDueDay":5,"annualYieldBps":null}`
+	createArgs := `{"name":"Nu Crédito","type":"credit","institution":"Nu","last4":"9012","color":"navy","currency":"MXN","balanceCents":null,"creditLimitCents":3000000,"availableCreditCents":2500000,"statementCutDay":15,"paymentDueDay":5,"annualYieldBps":null}`
 	propRes := callTool(t, registry, "create_account", createArgs)
 	if propRes.Status != ToolStatusSuccess || data.accountCreateCalls != 0 {
 		t.Fatalf("create_account proposal status=%s calls=%d (%s)", propRes.Status, data.accountCreateCalls, propRes.Summary)
@@ -38,25 +38,45 @@ func TestCreateAndUpdateAccountTools(t *testing.T) {
 		t.Fatalf("create_account confirmed failed: err=%v status=%s calls=%d", err, execRes.Status, data.accountCreateCalls)
 	}
 	if !data.accountCreateInput.TrackBalance || data.accountCreateInput.Type != "credit" ||
-		data.accountCreateInput.CreditLimitCents == nil || *data.accountCreateInput.CreditLimitCents != 3_000_000 {
+		data.accountCreateInput.CreditLimitCents == nil || *data.accountCreateInput.CreditLimitCents != 3_000_000 ||
+		data.accountCreateInput.Color == nil || *data.accountCreateInput.Color != "navy" {
 		t.Fatalf("unexpected accountCreateInput: %+v", data.accountCreateInput)
+	}
+
+	// 1b) create_account (debit) with optional institution, last4, and color omitted/null.
+	optArgs := `{"name":"Ahorro","type":"debit","institution":null,"last4":null,"color":"forest","currency":"MXN","balanceCents":500000,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":900}`
+	optProp := callTool(t, registry, "create_account", optArgs)
+	if optProp.Status != ToolStatusSuccess {
+		t.Fatalf("create_account optional proposal failed: %s", optProp.Summary)
+	}
+	if err := json.Unmarshal(optProp.Data, &prop); err != nil || prop.ConfirmationToken == "" {
+		t.Fatalf("expected confirmation token for optional create_account: %v", err)
+	}
+	optExec, err := createTool.Handler(WithConfirmationToken(context.Background(), prop.ConfirmationToken), json.RawMessage(optArgs))
+	if err != nil || optExec.Status != ToolStatusSuccess || data.accountCreateCalls != 2 {
+		t.Fatalf("create_account optional confirmed failed: err=%v status=%s calls=%d", err, optExec.Status, data.accountCreateCalls)
+	}
+	if data.accountCreateInput.Institution != "" || data.accountCreateInput.Last4 != "" ||
+		data.accountCreateInput.Color == nil || *data.accountCreateInput.Color != "forest" {
+		t.Fatalf("unexpected optional accountCreateInput: %+v", data.accountCreateInput)
 	}
 
 	// Rejections on create_account.
 	for _, bad := range []string{
-		`{"name":"Bad","type":"debit","institution":"Nu","last4":"12","currency":"MXN","balanceCents":100,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
-		`{"name":"Bad","type":"debit","institution":"Nu","last4":"1234","currency":"MXN","balanceCents":null,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
-		`{"name":"Bad","type":"debit","institution":"Nu","last4":"1234","currency":"MXN","balanceCents":100,"creditLimitCents":1000,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
-		`{"name":"Bad","type":"credit","institution":"Nu","last4":"1234","currency":"MXN","balanceCents":100,"creditLimitCents":1000,"availableCreditCents":1000,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
-		`{"name":"Bad","type":"credit","institution":"Nu","last4":"1234","currency":"MXN","balanceCents":null,"creditLimitCents":1000,"availableCreditCents":1000,"statementCutDay":30,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"name":"Bad","type":"debit","institution":"Nu","last4":"12","color":null,"currency":"MXN","balanceCents":100,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"name":"Bad","type":"debit","institution":"Nu","last4":"1234","color":"purple","currency":"MXN","balanceCents":100,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"name":"Bad","type":"debit","institution":"Nu","last4":"1234","color":null,"currency":"MXN","balanceCents":null,"creditLimitCents":null,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"name":"Bad","type":"debit","institution":"Nu","last4":"1234","color":null,"currency":"MXN","balanceCents":100,"creditLimitCents":1000,"availableCreditCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"name":"Bad","type":"credit","institution":"Nu","last4":"1234","color":null,"currency":"MXN","balanceCents":100,"creditLimitCents":1000,"availableCreditCents":1000,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"name":"Bad","type":"credit","institution":"Nu","last4":"1234","color":null,"currency":"MXN","balanceCents":null,"creditLimitCents":1000,"availableCreditCents":1000,"statementCutDay":30,"paymentDueDay":null,"annualYieldBps":null}`,
 	} {
 		if res := callTool(t, registry, "create_account", bad); res.Status != ToolStatusError {
 			t.Fatalf("create_account bad %s: status=%s, want error", bad, res.Status)
 		}
 	}
 
-	// 2) update_account (partial: deactivate only) propose -> confirm.
-	updateArgs := `{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"currency":null,"isActive":false,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`
+	// 2) update_account (partial: deactivate + color) propose -> confirm.
+	updateArgs := `{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"color":"plum","currency":null,"isActive":false,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`
 	updProp := callTool(t, registry, "update_account", updateArgs)
 	if updProp.Status != ToolStatusSuccess || data.accountUpdateCalls != 0 {
 		t.Fatalf("update_account proposal failed: %s", updProp.Summary)
@@ -70,17 +90,20 @@ func TestCreateAndUpdateAccountTools(t *testing.T) {
 		t.Fatalf("update_account confirmed failed: err=%v status=%s calls=%d", err, updExec.Status, data.accountUpdateCalls)
 	}
 	if data.accountUpdatePatch.IsActive == nil || *data.accountUpdatePatch.IsActive != false ||
+		!data.accountUpdatePatch.Color.Set || data.accountUpdatePatch.Color.Value == nil || *data.accountUpdatePatch.Color.Value != "plum" ||
 		data.accountUpdatePatch.Name != nil || data.accountUpdatePatch.CreditLimitCents.Set ||
 		data.accountUpdatePatch.AnnualYieldBps.Set {
 		t.Fatalf("update_account must be partial; got patch=%+v", data.accountUpdatePatch)
 	}
 
-	// Rejections on update_account: all null, credit field on debit, yield on credit, unknown account.
+	// Rejections on update_account: all null, invalid color, bad last4, credit field on debit, yield on credit, unknown account.
 	for _, bad := range []string{
-		`{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
-		`{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"currency":null,"isActive":null,"creditLimitCents":500000,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
-		`{"accountId":"acc-banamex","name":null,"institution":null,"last4":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":900}`,
-		`{"accountId":"missing","name":"X","institution":null,"last4":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"color":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"color":"magenta","currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"accountId":"acc-bbva","name":null,"institution":null,"last4":"12","color":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"accountId":"acc-bbva","name":null,"institution":null,"last4":null,"color":null,"currency":null,"isActive":null,"creditLimitCents":500000,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
+		`{"accountId":"acc-banamex","name":null,"institution":null,"last4":null,"color":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":900}`,
+		`{"accountId":"missing","name":"X","institution":null,"last4":null,"color":null,"currency":null,"isActive":null,"creditLimitCents":null,"statementCutDay":null,"paymentDueDay":null,"annualYieldBps":null}`,
 	} {
 		if res := callTool(t, registry, "update_account", bad); res.Status != ToolStatusError {
 			t.Fatalf("update_account bad %s: status=%s, want error", bad, res.Status)
@@ -235,6 +258,13 @@ func TestSummarizeChangeLogForNewFinanceEntities(t *testing.T) {
 				After:  json.RawMessage(`{"name":"BBVA","type":"debit","last4":"4321"}`),
 			},
 			contains: []string{"Concilió saldo de", "cuenta", "BBVA", "4321"},
+		},
+		{
+			entry: store.AgentChangeLog{
+				Tool: "create_account", EntityType: store.ChangeEntityAccount, EntityID: "acc-2",
+				After: json.RawMessage(`{"name":"Ahorro","type":"debit","last4":""}`),
+			},
+			contains: []string{"Creó", "cuenta", "Ahorro (debit)"},
 		},
 		{
 			entry: store.AgentChangeLog{
