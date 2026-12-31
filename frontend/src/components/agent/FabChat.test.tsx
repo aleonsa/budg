@@ -33,7 +33,7 @@ describe('FabChat', () => {
   it('opens an accessible, enlarged desktop panel with prompt suggestions', () => {
     renderWithProviders()
 
-    const dialog = screen.getByRole('dialog', { name: 'Asistente budg' })
+    const dialog = screen.getByRole('dialog', { name: 'Habla con budg' })
     expect(dialog).toHaveClass('sm:w-[30rem]', 'sm:h-[42.5rem]')
     expect(screen.getByRole('log')).toHaveAttribute('aria-busy', 'false')
     expect(screen.getByRole('button', { name: '¿En qué gasté más este mes?' })).toBeInTheDocument()
@@ -90,7 +90,7 @@ describe('FabChat', () => {
     // fireEvent.click mimics Safari clicking a button while activeElement stays on document.body
     expect(document.activeElement).toBe(document.body)
     fireEvent.click(trigger)
-    expect(screen.getByRole('dialog', { name: 'Asistente budg' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Habla con budg' })).toBeInTheDocument()
 
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -112,11 +112,77 @@ describe('FabChat', () => {
     const assistantButtons = screen.getAllByRole('button', { name: 'Habla con budg' })
     const moreChatBtn = assistantButtons[assistantButtons.length - 1]
     await user.click(moreChatBtn)
-    expect(screen.getByRole('dialog', { name: 'Asistente budg' })).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Habla con budg' })).toBeInTheDocument()
 
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(moreChatBtn).toHaveFocus()
+  })
+
+  it('renders structured proposal card and requires explicit Registrar click to send confirmationToken', async () => {
+    const user = userEvent.setup()
+    const sendSpy = vi.spyOn(useAgentStore.getState(), 'send').mockResolvedValue()
+    useAgentStore.setState({
+      open: true,
+      loading: false,
+      turns: [
+        { id: 'u-1', role: 'user', content: '180 pizza ayer con crédito', status: 'done' },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: '¿Confirmas registrar este gasto?',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            resolution: 'pending',
+            data: {
+              type: 'expense',
+              amountCents: 18_000,
+              accountName: 'Crédito',
+              categoryName: 'Comida',
+              date: '2026-12-17',
+              description: 'Pizza',
+            },
+          },
+        },
+      ],
+      pendingConfirmation: {
+        toolName: 'create_transaction',
+        token: 'signed-tok-1',
+        expiresAt: null,
+        proposal: {
+          type: 'expense',
+          amountCents: 18_000,
+          accountName: 'Crédito',
+          categoryName: 'Comida',
+          date: '2026-12-17',
+          description: 'Pizza',
+        },
+      },
+    })
+
+    renderWithProviders()
+
+    expect(screen.getByText('Voy a registrar esto')).toBeInTheDocument()
+    expect(screen.getByText('Pizza')).toBeInTheDocument()
+    expect(screen.getByText('$180.00')).toBeInTheDocument()
+    expect(screen.getByText(/Comida, Crédito/)).toBeInTheDocument()
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Registrar' }))
+    expect(sendSpy).toHaveBeenCalledWith(
+      'Sí, confirmo.',
+      expect.objectContaining({ route: '/' }),
+      'signed-tok-1',
+    )
+
+    sendSpy.mockClear()
+    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect(sendSpy).toHaveBeenCalledWith(
+      'No, cancela esa acción.',
+      expect.objectContaining({ route: '/' }),
+    )
+    sendSpy.mockRestore()
   })
 
   it('invalidates React Query caches when agent executes a confirmed mutation', () => {

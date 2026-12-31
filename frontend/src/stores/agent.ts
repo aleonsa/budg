@@ -3,9 +3,18 @@ import type {
   AgentCompletedData,
   AgentImage,
   AgentMessage,
+  AgentProposal,
   PendingConfirmation,
   ViewContext,
 } from '@/lib/agent/types'
+
+export type ProposalResolution = 'pending' | 'confirmed' | 'cancelled'
+
+export interface TurnProposalState {
+  toolName: string
+  data: AgentProposal | null
+  resolution: ProposalResolution
+}
 
 export interface ChatTurn {
   id: string
@@ -13,10 +22,19 @@ export interface ChatTurn {
   content: string
   status?: 'sending' | 'done' | 'error' | 'aborted'
   toolActivity?: ToolActivityStep[]
+  proposal?: TurnProposalState
   // Image attachments the user sent with this turn, kept for redisplay and to
   // rebuild the messages array on subsequent turns. UI-only preview URLs are
   // not stored here; only the wire payload is.
   images?: AgentImage[]
+}
+
+/** Validate untrusted SSE `proposal` JSON at the boundary (plain object only). */
+export function parseAgentProposal(raw: unknown): AgentProposal | null {
+  if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+  return raw as AgentProposal
 }
 
 export interface ToolActivityStep {
@@ -131,7 +149,19 @@ export const useAgentStore = create<AgentState>((set, get) => ({
     }
 
     set((state) => ({
-      turns: [...state.turns, userTurn, assistantTurn],
+      turns: [
+        // When user sends a non-confirmation message (e.g. "Cancelar" or a new question),
+        // mark any prior pending proposal as cancelled so its buttons settle cleanly.
+        ...(confirmationToken
+          ? state.turns
+          : state.turns.map((turn) =>
+              turn.proposal?.resolution === 'pending'
+                ? { ...turn, proposal: { ...turn.proposal, resolution: 'cancelled' as const } }
+                : turn,
+            )),
+        userTurn,
+        assistantTurn,
+      ],
       loading: true,
       confirmationInFlight: Boolean(confirmationToken),
       error: null,
@@ -200,17 +230,41 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           onCompleted: (data) => {
             if (!isCurrentRun()) return
             const wasConfirmation = get().confirmationInFlight
-            updateTurn(set, assistantTurn.id, {
-              status: 'done',
-              content: data.message,
-            })
+            const confirmedSuccess = wasConfirmation && data.status === 'completed'
+            const parsedProposal = parseAgentProposal(data.proposal)
+            const hasNewConfirmation = Boolean(data.confirmationToken)
+
             set((state) => ({
+              turns: state.turns.map((turn) => {
+                if (turn.id === assistantTurn.id) {
+                  return {
+                    ...turn,
+                    status: 'done' as const,
+                    content: data.message,
+                    ...(hasNewConfirmation
+                      ? {
+                          proposal: {
+                            toolName: data.confirmationTool ?? '',
+                            data: parsedProposal,
+                            resolution: 'pending' as const,
+                          },
+                        }
+                      : {}),
+                  }
+                }
+                if (confirmedSuccess && turn.proposal?.resolution === 'pending') {
+                  return {
+                    ...turn,
+                    proposal: { ...turn.proposal, resolution: 'confirmed' as const },
+                  }
+                }
+                return turn
+              }),
               loading: false,
               confirmationInFlight: false,
-              mutationExecutionCount:
-                wasConfirmation && data.status === 'completed'
-                  ? state.mutationExecutionCount + 1
-                  : state.mutationExecutionCount,
+              mutationExecutionCount: confirmedSuccess
+                ? state.mutationExecutionCount + 1
+                : state.mutationExecutionCount,
               pendingConfirmation: data.confirmationToken
                 ? {
                     toolName: data.confirmationTool ?? '',
@@ -218,6 +272,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                     expiresAt: data.confirmationExpiresAt
                       ? new Date(data.confirmationExpiresAt)
                       : null,
+                    proposal: parsedProposal,
                   }
                 : null,
             }))
