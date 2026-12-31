@@ -217,6 +217,13 @@ export function CaptureSheet({
   const [showDetails, setShowDetails] = useState(false)
   const [showMsiPanel, setShowMsiPanel] = useState(false)
   const [errors, setErrors] = useState<ValidationErrors>({})
+  const [unresolvedAmbiguous, setUnresolvedAmbiguous] = useState({
+    amount: false,
+    account: false,
+    date: false,
+    msi: false,
+    category: false,
+  })
 
   const effectiveAccountId =
     accountId && selectableAccounts.some((a) => a.id === accountId)
@@ -269,10 +276,11 @@ export function CaptureSheet({
     parsed &&
     freeText.trim().length > 0 &&
     (parsed.amountCents === null ||
-      parsed.ambiguous.amount ||
-      parsed.ambiguous.account ||
-      parsed.ambiguous.category ||
-      parsed.ambiguous.date),
+      unresolvedAmbiguous.amount ||
+      unresolvedAmbiguous.account ||
+      unresolvedAmbiguous.category ||
+      unresolvedAmbiguous.date ||
+      unresolvedAmbiguous.msi),
   )
 
   const amountCents = toCents(rawAmount)
@@ -304,6 +312,7 @@ export function CaptureSheet({
 
   const handleKeypadPress = (key: string) => {
     invalidateAttemptKey()
+    setUnresolvedAmbiguous((prev) => ({ ...prev, amount: false }))
     setErrors((prev) => ({ ...prev, amount: undefined }))
     setRawAmount((current) => {
       if (key === 'del') return current.slice(0, -1)
@@ -354,11 +363,23 @@ export function CaptureSheet({
       referenceDate: todayIso,
     })
 
+    setUnresolvedAmbiguous({
+      amount: result.ambiguous.amount,
+      account: result.ambiguous.account,
+      date: result.ambiguous.date,
+      msi: result.ambiguous.msi,
+      category: result.ambiguous.category,
+    })
+
     if (result.amountCents !== null) {
       setRawAmount(centsToRawKeypad(result.amountCents))
+    } else if (result.ambiguous.amount || !nextText.trim()) {
+      setRawAmount('')
     }
     if (result.dateMatched && result.date) {
       setDate(result.date)
+    } else if (result.ambiguous.date) {
+      setShowDatePicker(true)
     }
     if (result.accountId) {
       setAccountId(result.accountId)
@@ -370,6 +391,9 @@ export function CaptureSheet({
       if (result.msiMonths !== null) {
         setMsiEnabled(true)
         setMsiInput(String(result.msiMonths))
+        setShowMsiPanel(true)
+      } else if (result.ambiguous.msi) {
+        setMsiEnabled(false)
         setShowMsiPanel(true)
       } else if (!nextText.trim()) {
         setMsiEnabled(false)
@@ -462,14 +486,25 @@ export function CaptureSheet({
         : (selectedCategory?.name ?? ''))
 
     const nextErrors: ValidationErrors = {}
-    if (amountCents <= 0) {
+    if (unresolvedAmbiguous.amount) {
+      nextErrors.amount = 'El monto del texto es ambiguo. Captúralo en el teclado numérico.'
+    } else if (amountCents <= 0) {
       nextErrors.amount = 'Ingresa un monto mayor a cero.'
     }
-    if (!date) {
+    if (unresolvedAmbiguous.date) {
+      nextErrors.date = 'No se entendió la fecha del texto. Elige la fecha exacta antes de guardar.'
+      setShowDatePicker(true)
+    } else if (!date) {
       nextErrors.date = 'Selecciona una fecha.'
     }
-    if (!effectiveAccountId) {
+    if (unresolvedAmbiguous.account) {
+      nextErrors.accountId = 'Confirma la cuenta antes de guardar.'
+    } else if (!effectiveAccountId) {
       nextErrors.accountId = 'Selecciona una cuenta.'
+    }
+    if (unresolvedAmbiguous.msi) {
+      nextErrors.installmentCount = 'El plazo de MSI del texto es ambiguo. Confírmalo abajo.'
+      setShowMsiPanel(true)
     }
     if (!resolvedDescription) {
       nextErrors.description = 'Ingresa una descripción o elige una categoría.'
@@ -599,14 +634,18 @@ export function CaptureSheet({
             {parserNeedsAssistant && (
               <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-[var(--bg)] px-3.5 py-2 text-xs text-[var(--mut)]">
                 <span>
-                  {parsed?.ambiguous.amount
-                    ? 'Hay varios montos en el texto; revisa o pregunta a budg.'
-                    : 'No pude entender todo el texto automáticamente.'}
+                  {unresolvedAmbiguous.amount
+                    ? 'El monto no quedó claro; revisa o pregunta a budg.'
+                    : unresolvedAmbiguous.date ||
+                        unresolvedAmbiguous.account ||
+                        unresolvedAmbiguous.msi
+                      ? 'Hay datos ambiguos en el texto; confírmalos antes de guardar.'
+                      : 'No pude entender todo el texto automáticamente.'}
                 </span>
                 <button
                   type="button"
                   onClick={handleOpenInAssistant}
-                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--fg)] px-3 text-xs font-semibold text-[var(--inv)]"
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--fg)] px-3.5 text-xs font-semibold text-[var(--inv)]"
                 >
                   <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
                   Habla con budg
@@ -659,6 +698,7 @@ export function CaptureSheet({
                 onChange={(e) => {
                   invalidateAttemptKey()
                   setAccountId(e.target.value)
+                  setUnresolvedAmbiguous((prev) => ({ ...prev, account: false }))
                   setErrors((prev) => ({ ...prev, accountId: undefined }))
                 }}
                 className="max-w-[140px] appearance-none bg-transparent pr-1 font-semibold text-[var(--fg)] outline-none"
@@ -731,6 +771,7 @@ export function CaptureSheet({
                   onClick={() => {
                     invalidateAttemptKey()
                     setDate(preset.value)
+                    setUnresolvedAmbiguous((prev) => ({ ...prev, date: false }))
                     setErrors((prev) => ({ ...prev, date: undefined }))
                   }}
                   aria-pressed={date === preset.value}
@@ -756,6 +797,7 @@ export function CaptureSheet({
                 onChange={(e) => {
                   invalidateAttemptKey()
                   setDate(e.target.value)
+                  setUnresolvedAmbiguous((prev) => ({ ...prev, date: false }))
                   setErrors((prev) => ({ ...prev, date: undefined }))
                 }}
                 aria-label="Fecha"
@@ -779,6 +821,7 @@ export function CaptureSheet({
                 onClick={() => {
                   invalidateAttemptKey()
                   setMsiEnabled(false)
+                  setUnresolvedAmbiguous((prev) => ({ ...prev, msi: false }))
                   setErrors((prev) => ({ ...prev, installmentCount: undefined }))
                 }}
                 aria-pressed={!msiEnabled}
@@ -800,11 +843,15 @@ export function CaptureSheet({
                     invalidateAttemptKey()
                     setMsiEnabled(true)
                     setMsiInput(String(months))
+                    setUnresolvedAmbiguous((prev) => ({ ...prev, msi: false }))
                     if (
                       selectedAccount?.type !== 'credit' ||
                       !selectedAccount.balanceTrackingEnabled
                     ) {
-                      if (trackedCreditAccounts[0]) setAccountId(trackedCreditAccounts[0].id)
+                      if (trackedCreditAccounts[0]) {
+                        setAccountId(trackedCreditAccounts[0].id)
+                        setUnresolvedAmbiguous((prev) => ({ ...prev, account: false }))
+                      }
                     }
                     setErrors((prev) => ({
                       ...prev,
@@ -846,6 +893,7 @@ export function CaptureSheet({
                     invalidateAttemptKey()
                     setMsiEnabled(true)
                     setMsiInput(e.target.value)
+                    setUnresolvedAmbiguous((prev) => ({ ...prev, msi: false }))
                     setErrors((prev) => ({ ...prev, installmentCount: undefined }))
                   }}
                   className="min-h-[44px] w-24 rounded-xl bg-[var(--surf)]"

@@ -325,4 +325,29 @@ describe('CaptureSheet', () => {
     await user.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalledOnce()
   })
+
+  it('refuses to silently assume defaults when free-text date, account, or MSI is ambiguous', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderSheet()
+
+    await user.type(
+      screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
+      '250 tacos el 15 con santander',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(
+      screen.getByText(
+        'No se entendió la fecha del texto. Elige la fecha exacta antes de guardar.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Confirma la cuenta antes de guardar.')).toBeInTheDocument()
+
+    // Explicitly resolve both date and account -> now Guardar succeeds
+    await user.click(screen.getByRole('button', { name: 'Ayer' }))
+    await user.selectOptions(screen.getByLabelText('Cuenta'), 'acc-credit')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
 })

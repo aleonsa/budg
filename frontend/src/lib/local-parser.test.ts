@@ -154,7 +154,7 @@ describe('parseCaptureText — examples from design spec', () => {
       categoryId: 'cat-food',
       categorySource: 'dictionary',
       description: 'Tacos',
-      ambiguous: { amount: false, account: false, category: false, date: false },
+      ambiguous: { amount: false, account: false, category: false, date: false, msi: false },
     })
   })
 
@@ -629,5 +629,224 @@ describe('parseCaptureText — account matching and ambiguity handling', () => {
       referenceDate: REF_DATE,
     })
     expect(neg.amountCents).toBeNull()
+    expect(neg.ambiguous.amount).toBe(true)
+  })
+})
+
+describe('parseCaptureText — adversarial regression tables (B1-B4 & Minors 1-7)', () => {
+  const ctx = {
+    accounts: ACCOUNTS,
+    categories: CATEGORIES,
+    referenceDate: REF_DATE,
+  }
+
+  it.each([
+    '1,2 mil tacos',
+    '1,2k tacos',
+    '$12,50 cafe',
+    '$1,25 cafe',
+    '$1 250 renta',
+    '$1,2500 renta',
+    '1.250,50 renta',
+    '.50 chicle',
+    '2 mil 500 renta',
+    '2 mil quinientos',
+    'mil 500 renta',
+    '- 250 tacos',
+    '−250 tacos',
+    '–250 tacos',
+    '-250 tacos',
+    '0 tacos',
+    '1.250 tacos',
+    '250.555 tacos',
+    '250tacos',
+    '999999999999 casa',
+  ])(
+    'B1/M3/M7: rejects malformed, compound, negative, zero, or out-of-range amount "%s"',
+    (input) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.amountCents).toBeNull()
+      expect(result.ambiguous.amount).toBe(true)
+    },
+  )
+
+  it.each([
+    'tacos el 15',
+    'el 15 tacos',
+    'tacos hace 3 dias',
+    'gas 20 litros',
+    '3 kg tortilla',
+    '50% descuento',
+    '$20% x',
+    '1 millon casa',
+    '2 millones casa',
+    '20 dolares amazon',
+    '$20 usd amazon',
+    '20 euros',
+    'gasolina 8830',
+    'carrera 10k 450',
+    'iphone 15',
+    'iphone 15 pro',
+    'ipad 10',
+    'playstation 5',
+    'ps 5',
+    'windows 11',
+    '7 eleven',
+    'ruta 100',
+    'iphone 15 18999',
+  ])('B2: never mistakes non-money number in "%s" for an amount', (input) => {
+    const result = parseCaptureText(input, ctx)
+    expect(result.amountCents).toBeNull()
+    expect(result.ambiguous.amount || result.ambiguous.date).toBe(true)
+  })
+
+  it('B2: preserves "uber 95" and explicit currency in "funda iphone 15 $299"', () => {
+    expect(parseCaptureText('uber 95', ctx).amountCents).toBe(9_500)
+    expect(parseCaptureText('funda iphone 15 $299', ctx).amountCents).toBe(29_900)
+  })
+
+  it.each([
+    '3 meses',
+    'netflix 219 2 meses',
+    'renta 2 meses 16000',
+    'gimnasio 3 meses 1500',
+    'ropa bebe 3 meses 450',
+    'bebe 12 meses 300',
+    'seguro 6 meses 4500 con débito',
+    'leche 6 a 12 meses 350',
+  ])('B3: does not treat non-MSI duration "%s" as MSI or credit card', (input) => {
+    const result = parseCaptureText(input, ctx)
+    expect(result.msiMonths).toBeNull()
+    expect(result.accountId).not.toBe('acc-credit-1')
+  })
+
+  it.each(['tele 8999 a 3 o 6 msi', '2.12 msi 500'])(
+    'B3: marks conflicting or malformed MSI "%s" as unresolved with ambiguous.msi',
+    (input) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.msiMonths).toBeNull()
+      expect(result.ambiguous.msi).toBe(true)
+    },
+  )
+
+  it.each(['500 con tarjeta de débito', '500 tarjeta de debito'])(
+    'B4: resolves "%s" to debit, never credit',
+    (input) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.accountId).toBe('acc-debit-1')
+      expect(result.ambiguous.account).toBe(false)
+    },
+  )
+
+  it.each([
+    '300 cena con débito y crédito',
+    '300 cena con bbva y banamex',
+    '500 pago banamex desde bbva',
+    '300 tacos con crédito bbva',
+    '300 cena con credito santander',
+    'tele 8999 a 12 msi con santander',
+    'tele 8999 a 12 msi con débito',
+  ])('B4/M4: marks conflicting or unknown account mention "%s" as null + ambiguous', (input) => {
+    const result = parseCaptureText(input, ctx)
+    expect(result.accountId).toBeNull()
+    expect(result.ambiguous.account).toBe(true)
+  })
+
+  it.each([
+    '300 cena sin tarjeta',
+    '500 tarjeta de regalo',
+    '500 recarga tarjeta metro',
+    '200 pago credito infonavit',
+  ])('B4: does not resolve negated or incidental "%s" to credit card', (input) => {
+    const result = parseCaptureText(input, ctx)
+    expect(result.accountId).toBeNull()
+  })
+
+  it('M1/M2: resolves "antes de ayer" to antier and flags unsupported dates as ambiguous.date', () => {
+    expect(parseCaptureText('250 tacos antes de ayer', ctx)).toMatchObject({
+      date: '2026-12-16',
+      dateMatched: true,
+      ambiguous: expect.objectContaining({ date: false }),
+    })
+
+    for (const input of [
+      '250 tacos el 15',
+      '250 tacos el lunes',
+      '250 tacos anoche',
+      '250 tacos 15/12',
+      '250 tacos hace 3 dias',
+    ]) {
+      const result = parseCaptureText(input, ctx)
+      expect(result.date).toBeNull()
+      expect(result.ambiguous.date).toBe(true)
+    }
+  })
+
+  it('M4: does not auto-select credit card without balanceTrackingEnabled for MSI', () => {
+    const untrackedAccounts: Account[] = [
+      ACCOUNTS[0],
+      { ...ACCOUNTS[1], balanceTrackingEnabled: false },
+    ]
+    const result = parseCaptureText('tele 8999 a 12 msi', {
+      ...ctx,
+      accounts: untrackedAccounts,
+    })
+    expect(result.msiMonths).toBe(12)
+    expect(result.accountId).toBeNull()
+    expect(result.ambiguous.account).toBe(true)
+  })
+
+  it('M5: evaluates rules only against cleaned text (not account name or amount)', () => {
+    const rules: Rule[] = [
+      {
+        id: 'r-bank',
+        field: 'description',
+        operator: 'contains',
+        value: 'banamex',
+        categoryId: 'cat-subs',
+        isActive: true,
+        priority: 1,
+      },
+      {
+        id: 'r-num',
+        field: 'description',
+        operator: 'contains',
+        value: '200',
+        categoryId: 'cat-leisure',
+        isActive: true,
+        priority: 1,
+      },
+    ]
+
+    expect(parseCaptureText('300 cena con banamex', { ...ctx, rules }).categoryId).toBe('cat-food')
+    expect(parseCaptureText('200 cena', { ...ctx, rules }).categoryId).toBe('cat-food')
+  })
+
+  it('M6: cleans currency spacing, punctuation, NFC accents, and avoids hijacking category words as accounts', () => {
+    expect(parseCaptureText('$ 250 tacos', ctx)).toMatchObject({
+      amountCents: 25_000,
+      description: 'Tacos',
+    })
+    expect(parseCaptureText('(250) tacos', ctx)).toMatchObject({
+      amountCents: 25_000,
+      description: 'Tacos',
+    })
+    expect(parseCaptureText('e\u0301 200 cafe\u0301', ctx)).toMatchObject({
+      amountCents: 20_000,
+      description: 'É café',
+    })
+
+    const accountNamedComida: Account = {
+      ...ACCOUNTS[0],
+      id: 'acc-comida',
+      name: 'Comida',
+      institution: 'Vales',
+    }
+    const result = parseCaptureText('200 comida', {
+      ...ctx,
+      accounts: [...ACCOUNTS, accountNamedComida],
+    })
+    expect(result.accountId).toBeNull()
+    expect(result.description).toBe('Comida')
   })
 })
