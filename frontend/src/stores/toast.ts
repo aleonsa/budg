@@ -74,6 +74,7 @@ export const useToastStore = create<ToastState>((set, get) => ({
       await item.onUndo()
       set((state) => (state.current?.id === id ? { current: null } : state))
     } catch {
+      clearTimer()
       set((state) =>
         state.current?.id === id
           ? {
@@ -83,7 +84,14 @@ export const useToastStore = create<ToastState>((set, get) => ({
                 undoError: 'No se pudo deshacer el movimiento.',
               },
             }
-          : state,
+          : {
+              current: {
+                ...item,
+                id: nextToastId++,
+                undoPending: false,
+                undoError: 'No se pudo deshacer el movimiento.',
+              },
+            },
       )
     }
   },

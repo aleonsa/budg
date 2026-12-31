@@ -23,6 +23,7 @@ export type CreateTransactionMutationInput = Omit<
 export function useCreateTransaction() {
   const invalidate = useInvalidateTx()
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({ idempotencyKey, ...input }: CreateTransactionMutationInput) =>
       idempotencyKey
         ? api.createTransaction(input, { idempotencyKey })

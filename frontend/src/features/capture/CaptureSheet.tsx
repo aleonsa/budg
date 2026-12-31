@@ -8,9 +8,20 @@ import { formatMoney, toCents } from '@/lib/format'
 import { MAX_CAPTURE_AMOUNT_CENTS, normalizeText, parseCaptureText } from '@/lib/local-parser'
 import { cn } from '@/lib/utils'
 import { useAgentStore } from '@/stores/agent'
+import {
+  buildPayloadFingerprint,
+  useQuickActionStore,
+  type CaptureNormalizedPayload,
+  type UncertainCaptureAttempt,
+} from '@/stores/quickAction'
 import type { Account, Category, Cents, Rule, Transaction, TransactionType } from '@/types'
 
 export type SubmitErrorKind = 'client' | 'uncertain' | null
+
+export interface RefreshTransactionsResult {
+  matchedExisting: boolean
+  summaryLabel?: string
+}
 
 export interface CaptureSubmitPayload {
   type: TransactionType
@@ -37,7 +48,7 @@ interface CaptureSheetProps {
   submitting: boolean
   submitError: string | null
   submitErrorKind?: SubmitErrorKind
-  onRefreshTransactions?: () => void
+  onRefreshTransactions?: () => Promise<RefreshTransactionsResult | void> | void
   onClose: () => void
   onSubmit: (payload: CaptureSubmitPayload) => void
 }
@@ -187,26 +198,7 @@ function deriveFrequentExpenses(
     .slice(0, 3)
 }
 
-function createIdempotencyKey(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  return `cap-${Date.now()}-${Math.random().toString(36).slice(2)}`
-}
-
-function buildPayloadFingerprint(input: {
-  type: TransactionType
-  amount: Cents
-  date: string
-  description: string
-  accountId: string
-  categoryId: string | null
-  merchant?: string
-  transferToAccountId?: string | null
-  msiInstallmentCount?: number
-}): string {
-  return JSON.stringify(input)
-}
+const SLOW_SUBMIT_ESCAPE_MS = 4_000
 
 export function CaptureSheet({
   open,
@@ -226,12 +218,13 @@ export function CaptureSheet({
   const id = useId()
   const titleId = `${id}-title`
   const dialogRef = useRef<HTMLDivElement>(null)
-  const payloadKeyMapRef = useRef<Map<string, string>>(new Map())
-  const lastSubmittedFingerprintRef = useRef<string | null>(null)
+  const lastSubmittedAttemptRef = useRef<UncertainCaptureAttempt | null>(null)
   const submitLockRef = useRef(false)
-  const submittingRef = useRef(submitting)
-  submittingRef.current = submitting
+  const prevSubmittingRef = useRef(submitting)
+  const prevSubmitErrorRef = useRef(submitError)
   const todayIso = useMemo(() => today(), [])
+
+  const uncertainAttempt = useQuickActionStore((s) => s.uncertainAttempt)
 
   const activeAccounts = useMemo(() => accounts.filter((a) => a.isActive), [accounts])
   const selectableAccounts = activeAccounts.length > 0 ? activeAccounts : accounts
@@ -253,7 +246,10 @@ export function CaptureSheet({
   const [showMsiPanel, setShowMsiPanel] = useState(false)
   const [errors, setErrors] = useState<ValidationErrors>({})
   const [uncertainEditWarning, setUncertainEditWarning] = useState(false)
-  const [uncertainAcknowledged, setUncertainAcknowledged] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [refreshNotice, setRefreshNotice] = useState<string | null>(null)
+  const [slowSubmitEscapable, setSlowSubmitEscapable] = useState(false)
 
   const kindCategories = useMemo(
     () =>
@@ -337,8 +333,9 @@ export function CaptureSheet({
   const effectiveMerchant =
     manual.merchant !== undefined ? manual.merchant : (prefill?.merchant ?? '')
 
+  // Never drop parsed MSI silently when creditAccounts is empty; require explicit "Sin MSI" opt-out
   const effectiveMsiEnabled =
-    type !== 'expense' || creditAccounts.length === 0
+    type !== 'expense'
       ? false
       : manual.msiEnabled !== undefined
         ? manual.msiEnabled
@@ -380,10 +377,18 @@ export function CaptureSheet({
     (ambiguousFieldNames.length > 0 || (parsed.amountCents === null && amountCents === 0)),
   )
 
-  const hasUncertainFailure =
-    submitErrorKind === 'uncertain' &&
-    !uncertainAcknowledged &&
-    lastSubmittedFingerprintRef.current !== null
+  // Sync prop-driven uncertain failure (for isolated CaptureSheet tests without QuickActionModal)
+  useEffect(() => {
+    if (
+      submitErrorKind === 'uncertain' &&
+      lastSubmittedAttemptRef.current &&
+      !useQuickActionStore.getState().uncertainAttempt
+    ) {
+      useQuickActionStore.getState().recordUncertainAttempt(lastSubmittedAttemptRef.current)
+    }
+  }, [submitErrorKind])
+
+  const hasUncertainFailure = uncertainAttempt !== null
 
   // Body scroll lock
   useEffect(() => {
@@ -406,26 +411,57 @@ export function CaptureSheet({
     }
   }, [open])
 
+  // Release submit lock only when mutation finishes or an immediate error arrives while idle
   useEffect(() => {
+    if (prevSubmittingRef.current && !submitting) {
+      submitLockRef.current = false
+    }
+    if (submitError !== prevSubmitErrorRef.current && submitError !== null && !submitting) {
+      submitLockRef.current = false
+    }
+    prevSubmittingRef.current = submitting
+    prevSubmitErrorRef.current = submitError
+  }, [submitting, submitError])
+
+  // B5: Allow closing if a network request hangs beyond SLOW_SUBMIT_ESCAPE_MS
+  useEffect(() => {
+    if (!submitting) {
+      setSlowSubmitEscapable(false)
+      return
+    }
+    const timer = setTimeout(() => {
+      setSlowSubmitEscapable(true)
+    }, SLOW_SUBMIT_ESCAPE_MS)
+    return () => clearTimeout(timer)
+  }, [submitting])
+
+  const releaseSubmitLockIfIdle = () => {
     if (!submitting) {
       submitLockRef.current = false
     }
-  }, [submitting])
+  }
+
+  const canClose = !submitting || slowSubmitEscapable
 
   const safeClose = () => {
-    if (submitting) return
+    if (!canClose) return
     onClose()
   }
 
   const handleKeypadPress = (key: string) => {
     if (submitting) return
+    releaseSubmitLockIfIdle()
     setUncertainEditWarning(false)
+    setRefreshNotice(null)
     setErrors((prev) => ({ ...prev, amount: undefined }))
     setManual((prev) => {
       const current = prev.rawAmount ?? effectiveRawAmount
       let next = current
       if (key === 'del') {
         next = current.slice(0, -1)
+        if (next === '' && (parsed?.amountCents === null || parsed?.amountCents === undefined)) {
+          return { ...prev, rawAmount: undefined }
+        }
       } else if (key === '.') {
         if (!current.includes('.')) next = (current || '0') + '.'
       } else if (current.includes('.')) {
@@ -440,9 +476,11 @@ export function CaptureSheet({
 
   const handleTypeChange = (nextType: TransactionType) => {
     if (submitting) return
+    releaseSubmitLockIfIdle()
     setType(nextType)
     setErrors({})
     setUncertainEditWarning(false)
+    setRefreshNotice(null)
     if (nextType === 'transfer') {
       // B1: Switching to Mover clears free-text and prefill so nothing leaks from previous text
       setFreeText('')
@@ -477,11 +515,26 @@ export function CaptureSheet({
 
   const handleFreeTextChange = (nextText: string) => {
     if (submitting) return
+    releaseSubmitLockIfIdle()
+    const hadText = freeText.trim().length > 0
+    const clearedAllText = hadText && nextText.trim().length === 0
     setFreeText(nextText)
     // B3: Typing free text clears frequent prefill so hidden description/merchant never leak
     setPrefill(null)
+    if (clearedAllText) {
+      // M5: Emptying free text drops amount/category/MSI edits tied to the previous phrase
+      setManual((prev) => ({
+        date: prev.date,
+        accountId: prev.accountId,
+        transferToAccountId: prev.transferToAccountId,
+      }))
+    } else if (manual.rawAmount === '') {
+      // M6: Never let an empty deleted keypad string block newly typed text amounts
+      setManual((prev) => ({ ...prev, rawAmount: undefined }))
+    }
     setErrors({})
     setUncertainEditWarning(false)
+    setRefreshNotice(null)
   }
 
   const handleOpenInAssistant = () => {
@@ -491,11 +544,31 @@ export function CaptureSheet({
     useAgentStore.getState().openWithDraft(draftText)
   }
 
-  const handleRefreshAfterUncertain = () => {
-    setUncertainAcknowledged(true)
-    setUncertainEditWarning(false)
-    lastSubmittedFingerprintRef.current = null
-    onRefreshTransactions?.()
+  const handleRefreshAfterUncertain = async () => {
+    if (refreshing) return
+    setRefreshing(true)
+    setRefreshError(null)
+    setRefreshNotice(null)
+    try {
+      const outcome = await onRefreshTransactions?.()
+      useQuickActionStore.getState().clearUncertainAttempt()
+      lastSubmittedAttemptRef.current = null
+      setUncertainEditWarning(false)
+      releaseSubmitLockIfIdle()
+      if (outcome && typeof outcome === 'object' && 'matchedExisting' in outcome) {
+        setRefreshNotice(
+          outcome.matchedExisting
+            ? `El movimiento anterior${outcome.summaryLabel ? ` (${outcome.summaryLabel})` : ''} ya se había guardado. Revisa antes de guardar otro.`
+            : 'Movimientos actualizados: el intento anterior no se guardó. Ya puedes continuar.',
+        )
+      }
+    } catch {
+      setRefreshError(
+        'No se pudieron actualizar los movimientos. Revisa tu conexión e intenta de nuevo.',
+      )
+    } finally {
+      setRefreshing(false)
+    }
   }
 
   const handleSave = (override?: {
@@ -508,7 +581,7 @@ export function CaptureSheet({
     merchant?: string
     skipMsi?: boolean
   }) => {
-    if (submitting || submitLockRef.current) return
+    if (submitting || submitLockRef.current || refreshing) return
     const targetType = override?.type ?? type
     const isTransfer = targetType === 'transfer'
     const isMsi = !override?.skipMsi && targetType === 'expense' && effectiveMsiEnabled
@@ -516,8 +589,10 @@ export function CaptureSheet({
     const targetAmount = override?.amountCents ?? amountCents
     const targetDate = override?.date ?? effectiveDate
     const targetAccountId = override?.accountId ?? effectiveAccountId
-    const targetCategoryId =
-      override && 'categoryId' in override ? (override.categoryId ?? null) : effectiveCategoryId
+    const hasCategoryOverride = Boolean(override && 'categoryId' in override)
+    const targetCategoryId = hasCategoryOverride
+      ? (override?.categoryId ?? null)
+      : effectiveCategoryId
     const targetDescription = override?.description ?? effectiveDescription
     const targetMerchant = override?.merchant ?? effectiveMerchant
     const targetAccount = selectableAccounts.find((a) => a.id === targetAccountId)
@@ -530,13 +605,13 @@ export function CaptureSheet({
         : (selectedCategory?.name ?? ''))
 
     const nextErrors: ValidationErrors = {}
-    if (!override && activeAmbiguous.amount) {
+    if (override?.amountCents === undefined && activeAmbiguous.amount) {
       nextErrors.amount = 'El monto del texto es ambiguo. Captúralo en el teclado numérico.'
     } else if (targetAmount <= 0 || targetAmount > MAX_CAPTURE_AMOUNT_CENTS) {
       nextErrors.amount = 'Ingresa un monto mayor a cero.'
     }
 
-    if (!override?.date && activeAmbiguous.date) {
+    if (override?.date === undefined && activeAmbiguous.date) {
       nextErrors.date = 'No se entendió la fecha del texto. Elige la fecha exacta antes de guardar.'
       setShowDatePicker(true)
     } else if (!targetDate) {
@@ -544,18 +619,19 @@ export function CaptureSheet({
       setShowDatePicker(true)
     }
 
-    if (!override?.accountId && activeAmbiguous.account) {
+    if (override?.accountId === undefined && activeAmbiguous.account) {
       nextErrors.accountId = 'Confirma la cuenta antes de guardar.'
     } else if (!targetAccountId) {
       nextErrors.accountId = 'Selecciona una cuenta.'
     }
 
     if (!override?.skipMsi && activeAmbiguous.msi) {
-      nextErrors.installmentCount = 'El plazo de MSI del texto es ambiguo. Confírmalo abajo.'
+      nextErrors.installmentCount =
+        'El plazo de MSI del texto es ambiguo. Elige un plazo o "Sin MSI".'
       setShowMsiPanel(true)
     }
 
-    if (!override && activeAmbiguous.category) {
+    if (!hasCategoryOverride && activeAmbiguous.category) {
       nextErrors.categoryId = 'Hay varias categorías posibles en el texto. Elige una.'
     }
 
@@ -571,7 +647,8 @@ export function CaptureSheet({
         !targetAccount.balanceTrackingEnabled
       ) {
         nextErrors.accountId =
-          'Selecciona una tarjeta de crédito con saldo automático activo para registrar MSI.'
+          'Selecciona una tarjeta de crédito con saldo automático activo para registrar MSI, o elige "Sin MSI".'
+        setShowMsiPanel(true)
       }
       if (
         !Number.isInteger(installmentCount) ||
@@ -595,7 +672,7 @@ export function CaptureSheet({
     setErrors(nextErrors)
     if (Object.keys(nextErrors).length > 0) return
 
-    const normalizedPayload = {
+    const normalizedPayload: CaptureNormalizedPayload = {
       type: targetType,
       amount: targetAmount,
       date: targetDate,
@@ -608,32 +685,34 @@ export function CaptureSheet({
     }
 
     const fingerprint = buildPayloadFingerprint(normalizedPayload)
+    const pendingUncertain = useQuickActionStore.getState().uncertainAttempt
 
-    // B4: If prior submit failed with uncertain network/5xx and user changed the payload,
-    // warn and require refreshing transactions before sending a new payload.
-    if (hasUncertainFailure && fingerprint !== lastSubmittedFingerprintRef.current) {
+    // B1/B4: If a prior submit is still uncertain (persisted outside the sheet) and payload changed,
+    // warn and require a confirmed transaction refresh before creating a distinct record.
+    if (pendingUncertain && fingerprint !== pendingUncertain.fingerprint) {
       setUncertainEditWarning(true)
       return
     }
 
-    let idempotencyKey = payloadKeyMapRef.current.get(fingerprint)
-    if (!idempotencyKey) {
-      idempotencyKey = createIdempotencyKey()
-      payloadKeyMapRef.current.set(fingerprint, idempotencyKey)
-    }
-
-    lastSubmittedFingerprintRef.current = fingerprint
-    setUncertainAcknowledged(false)
-    setUncertainEditWarning(false)
-
-    submitLockRef.current = true
-    queueMicrotask(() => {
-      if (!submittingRef.current) submitLockRef.current = false
-    })
+    const idempotencyKey = useQuickActionStore.getState().getOrCreateIdempotencyKey(fingerprint)
 
     const toastLabel = isTransfer
       ? (transferTargetAccount?.name ?? 'tu cuenta')
       : (selectedCategory?.name ?? resolvedDescription)
+
+    lastSubmittedAttemptRef.current = {
+      fingerprint,
+      idempotencyKey,
+      payload: normalizedPayload,
+      toastLabel,
+      priorMatchCount: 0,
+    }
+    setUncertainEditWarning(false)
+    setRefreshError(null)
+    setRefreshNotice(null)
+
+    // M10: Lock stays held until mutation settles or user edits while idle (no microtask unlock gap)
+    submitLockRef.current = true
 
     onSubmit({
       ...normalizedPayload,
@@ -643,10 +722,16 @@ export function CaptureSheet({
   }
 
   const handleFrequentTap = (item: FrequentExpense) => {
-    if (submitting || submitLockRef.current) return
+    if (submitting || submitLockRef.current || refreshing) return
+    // B2: Respect manually chosen date and account (manual > prefill)
+    const targetAccountId = manual.accountId ?? item.accountId
+    const targetDate = manual.date ?? effectiveDate
     setType('expense')
     setFreeText('')
-    setManual({})
+    setManual((prev) => ({
+      date: prev.date,
+      accountId: prev.accountId,
+    }))
     setPrefill({
       rawAmount: centsToRawKeypad(item.amount),
       accountId: item.accountId,
@@ -656,11 +741,12 @@ export function CaptureSheet({
     })
     setShowMsiPanel(false)
     setUncertainEditWarning(false)
+    setRefreshNotice(null)
     handleSave({
       type: 'expense',
       amountCents: item.amount,
-      date: effectiveDate,
-      accountId: item.accountId,
+      date: targetDate,
+      accountId: targetAccountId,
       categoryId: item.categoryId,
       description: item.description,
       merchant: item.merchant ?? '',
@@ -669,14 +755,17 @@ export function CaptureSheet({
   }
 
   const handleCategoryTap = (cat: Category) => {
-    if (submitting || submitLockRef.current) return
-    const hasAnyAmbiguity = ambiguousFieldNames.length > 0
+    if (submitting || submitLockRef.current || refreshing) return
+    // M4: Tapping a category immediately resolves category ambiguity
+    const remainingAmbiguities = ambiguousFieldNames.filter((name) => name !== 'categoría')
 
-    // With MSI, unresolved ambiguity, or zero amount: tap only selects (never auto-saves)
-    if (effectiveMsiEnabled || hasAnyAmbiguity || amountCents <= 0) {
+    if (effectiveMsiEnabled || remainingAmbiguities.length > 0 || amountCents <= 0) {
+      releaseSubmitLockIfIdle()
+      const nextCategoryId =
+        remainingAmbiguities.length > 0 ? cat.id : effectiveCategoryId === cat.id ? null : cat.id
       setManual((prev) => ({
         ...prev,
-        categoryId: effectiveCategoryId === cat.id ? null : cat.id,
+        categoryId: nextCategoryId,
       }))
       setErrors((prev) => ({
         ...prev,
@@ -684,17 +773,19 @@ export function CaptureSheet({
         categoryId: undefined,
       }))
       setUncertainEditWarning(false)
-      if (hasAnyAmbiguity) {
-        // Show exact validation feedback for remaining ambiguous fields
-        handleSave()
+      setRefreshNotice(null)
+      if (remainingAmbiguities.length > 0) {
+        // Show exact validation feedback ONLY for remaining unresolved ambiguous fields
+        handleSave({ categoryId: cat.id })
       }
       return
     }
 
-    // One-tap save on category for non-MSI expense/income with valid amount and no ambiguity
+    // One-tap save on category for non-MSI expense/income with valid amount and no remaining ambiguity
     setManual((prev) => ({ ...prev, categoryId: cat.id }))
     setErrors((prev) => ({ ...prev, description: undefined, categoryId: undefined }))
     setUncertainEditWarning(false)
+    setRefreshNotice(null)
     handleSave({ categoryId: cat.id })
   }
 
@@ -768,6 +859,21 @@ export function CaptureSheet({
     frequentExpenses.length > 0 &&
     manual.categoryId === undefined
 
+  // B3 & M2: Show MSI pill & escape panel whenever credit accounts exist OR text contains MSI / MSI ambiguity
+  const canShowMsiControls =
+    type === 'expense' &&
+    (creditAccounts.length > 0 ||
+      effectiveMsiEnabled ||
+      activeAmbiguous.msi ||
+      Boolean(errors.installmentCount))
+
+  const isMsiPanelOpen =
+    canShowMsiControls &&
+    (showMsiPanel ||
+      activeAmbiguous.msi ||
+      Boolean(errors.installmentCount) ||
+      (effectiveMsiEnabled && trackedCreditAccounts.length === 0))
+
   const amountErrorId = errors.amount ? `${id}-amount-error` : undefined
   const dateErrorId = errors.date ? `${id}-date-error` : undefined
   const accountErrorId = errors.accountId ? `${id}-account-error` : undefined
@@ -794,13 +900,13 @@ export function CaptureSheet({
         aria-labelledby={titleId}
         tabIndex={-1}
         onKeyDown={handleDialogKeyDown}
-        className="budg-anim-sheet relative z-10 flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[28px] bg-[var(--surf)] px-4 pt-3.5 pb-[calc(1rem+env(safe-area-inset-bottom))] text-[var(--fg)] shadow-[0_16px_48px_var(--sh)] outline-none sm:max-h-[88dvh] sm:max-w-[440px] sm:rounded-[28px] sm:p-5"
+        className="budg-anim-sheet relative z-10 flex max-h-[96dvh] w-full flex-col overflow-hidden rounded-t-[28px] bg-[var(--surf)] px-3.5 pt-2.5 pb-[calc(0.5rem+env(safe-area-inset-bottom))] text-[var(--fg)] shadow-[0_16px_48px_var(--sh)] outline-none sm:max-h-[90dvh] sm:max-w-[440px] sm:rounded-[28px] sm:p-5"
       >
         <h2 id={titleId} className="sr-only">
           {titleByType[type]}
         </h2>
 
-        {/* Fixed Top Section: Mode Switcher + Close + Free Text + Hero + Context Pills */}
+        {/* Fixed Top Section: Mode Switcher + Close + Free Text + Hero + Single-Row Context Pills */}
         <div className="shrink-0">
           <div className="flex items-center justify-between gap-2">
             <SegmentedPill
@@ -815,7 +921,7 @@ export function CaptureSheet({
             <button
               type="button"
               onClick={safeClose}
-              disabled={submitting}
+              disabled={!canClose}
               aria-label="Cerrar"
               className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] text-[var(--fg)] transition-transform active:scale-95 disabled:opacity-40 motion-reduce:transition-none"
             >
@@ -824,8 +930,8 @@ export function CaptureSheet({
           </div>
 
           {type !== 'transfer' && (
-            <div className="mt-2.5">
-              <div className="flex min-h-[46px] items-center rounded-full bg-[var(--bg)] pl-4 pr-1 focus-within:ring-2 focus-within:ring-[var(--fg)]">
+            <div className="mt-1.5">
+              <div className="flex min-h-[44px] items-center rounded-full bg-[var(--bg)] pl-4 pr-1 focus-within:ring-2 focus-within:ring-[var(--fg)]">
                 <input
                   type="text"
                   value={freeText}
@@ -851,32 +957,13 @@ export function CaptureSheet({
                   </button>
                 )}
               </div>
-
-              {parserNeedsAttention && (
-                <div className="mt-2 flex items-center justify-between gap-2 rounded-2xl bg-[var(--bg)] px-3.5 py-2 text-xs text-[var(--mut)]">
-                  <span>
-                    {ambiguousFieldNames.length > 0
-                      ? `Revisa antes de guardar: ${ambiguousFieldNames.join(', ')}.`
-                      : 'No pude entender el monto automáticamente.'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={handleOpenInAssistant}
-                    className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--fg)] px-3.5 text-xs font-semibold text-[var(--inv)] disabled:opacity-40"
-                  >
-                    <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                    Habla con budg
-                  </button>
-                </div>
-              )}
             </div>
           )}
 
           {/* Hero Amount Display */}
           <div
             aria-live="polite"
-            className="flex min-h-[60px] flex-col items-center justify-center py-1.5 text-center"
+            className="flex min-h-[48px] flex-col items-center justify-center py-0.5 text-center"
           >
             {effectiveMsiEnabled && (
               <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ciri)]">
@@ -886,7 +973,9 @@ export function CaptureSheet({
             <span
               className={cn(
                 'font-semibold leading-none tracking-[-0.045em] tabular-nums',
-                formatKeypadDisplay(effectiveRawAmount).length > 8 ? 'text-[38px]' : 'text-[46px]',
+                formatKeypadDisplay(effectiveRawAmount).length > 8
+                  ? 'text-[34px] sm:text-[38px]'
+                  : 'text-[40px] sm:text-[46px]',
                 !effectiveRawAmount
                   ? 'text-[var(--mut)]'
                   : type === 'income'
@@ -900,20 +989,27 @@ export function CaptureSheet({
               <p
                 id={amountErrorId}
                 role="alert"
-                className="mt-1 text-xs font-medium text-[var(--neg)]"
+                className="mt-0.5 text-xs font-medium text-[var(--neg)]"
               >
                 {errors.amount}
               </p>
             )}
           </div>
 
-          {/* Context Pills */}
-          <div className="flex flex-wrap items-center justify-center gap-1.5">
+          {/* Single-Row Context Pills (never wraps to 2 rows on 375px) */}
+          <div className="scrollbar-hide flex items-center justify-center gap-1.5 overflow-x-auto">
             {type !== 'transfer' && (
-              <div className="relative inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
+              <div
+                className={cn(
+                  'relative inline-flex min-h-[44px] shrink-0 items-center rounded-full focus-within:ring-2 focus-within:ring-[var(--fg)]',
+                  activeAmbiguous.account || errors.accountId
+                    ? 'bg-[var(--ros)] text-[var(--rosi)]'
+                    : 'bg-[var(--ctrl)] text-[var(--fg)]',
+                )}
+              >
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-3 h-3.5 w-5 rounded-[4px] ring-1 ring-[var(--line)]"
+                  className="pointer-events-none absolute left-2.5 h-3.5 w-4 rounded-[4px] ring-1 ring-[var(--line)]"
                   style={{
                     backgroundColor:
                       selectedAccount?.type === 'credit' ? 'var(--navy)' : 'var(--ink0)',
@@ -926,11 +1022,13 @@ export function CaptureSheet({
                   disabled={submitting}
                   value={effectiveAccountId}
                   onChange={(e) => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, accountId: e.target.value }))
                     setErrors((prev) => ({ ...prev, accountId: undefined }))
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
-                  className="min-h-[44px] max-w-[170px] cursor-pointer appearance-none rounded-full bg-transparent pl-9 pr-8 text-[13px] font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
+                  className="min-h-[44px] max-w-[136px] cursor-pointer appearance-none rounded-full bg-transparent pl-8 pr-7 text-[12px] font-semibold text-current focus-visible:outline-none disabled:opacity-50 sm:max-w-[170px] sm:text-[13px]"
                 >
                   {selectableAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
@@ -939,7 +1037,7 @@ export function CaptureSheet({
                   ))}
                 </select>
                 <ChevronDown
-                  className="pointer-events-none absolute right-2.5 h-4 w-4 text-[var(--mut)]"
+                  className="pointer-events-none absolute right-2 h-3.5 w-3.5 opacity-75"
                   aria-hidden="true"
                 />
               </div>
@@ -951,7 +1049,7 @@ export function CaptureSheet({
               onClick={() => setShowDatePicker((prev) => !prev)}
               aria-expanded={showDatePicker}
               className={cn(
-                'inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-3.5 text-[13px] font-semibold disabled:opacity-50',
+                'inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-full px-3 text-[12px] font-semibold disabled:opacity-50 sm:text-[13px]',
                 activeAmbiguous.date || errors.date
                   ? 'bg-[var(--ros)] text-[var(--rosi)]'
                   : 'bg-[var(--ctrl)] text-[var(--fg)]',
@@ -960,14 +1058,14 @@ export function CaptureSheet({
               <span>{datePillText}</span>
             </button>
 
-            {type === 'expense' && creditAccounts.length > 0 && (
+            {canShowMsiControls && (
               <button
                 type="button"
                 disabled={submitting}
                 onClick={() => setShowMsiPanel((prev) => !prev)}
-                aria-expanded={showMsiPanel}
+                aria-expanded={isMsiPanelOpen}
                 className={cn(
-                  'inline-flex min-h-[44px] items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors disabled:opacity-50',
+                  'inline-flex min-h-[44px] shrink-0 items-center rounded-full px-3 text-[12px] font-semibold transition-colors disabled:opacity-50 sm:text-[13px]',
                   activeAmbiguous.msi || errors.installmentCount
                     ? 'bg-[var(--ros)] text-[var(--rosi)]'
                     : effectiveMsiEnabled
@@ -975,7 +1073,11 @@ export function CaptureSheet({
                       : 'bg-[var(--ctrl)] text-[var(--fg)]',
                 )}
               >
-                {effectiveMsiEnabled ? `${effectiveMsiInput || '?'} MSI` : 'Sin MSI'}
+                {activeAmbiguous.msi
+                  ? '? MSI'
+                  : effectiveMsiEnabled
+                    ? `${effectiveMsiInput || '?'} MSI`
+                    : 'Sin MSI'}
               </button>
             )}
 
@@ -985,7 +1087,7 @@ export function CaptureSheet({
               onClick={() => setShowDetails((prev) => !prev)}
               aria-expanded={showDetails}
               className={cn(
-                'inline-flex min-h-[44px] items-center rounded-full px-3.5 text-[13px] font-semibold transition-colors disabled:opacity-50',
+                'inline-flex min-h-[44px] shrink-0 items-center rounded-full px-3 text-[12px] font-semibold transition-colors disabled:opacity-50 sm:text-[13px]',
                 showDetails || effectiveDescription.trim() || effectiveMerchant.trim()
                   ? 'bg-[var(--fg)] text-[var(--inv)]'
                   : 'bg-[var(--ctrl)] text-[var(--fg)]',
@@ -997,10 +1099,68 @@ export function CaptureSheet({
         </div>
 
         {/* Scrollable Middle Content */}
-        <div className="mt-2.5 min-h-0 flex-1 overflow-y-auto pr-0.5">
+        <div className="mt-1.5 min-h-0 flex-1 overflow-y-auto pr-0.5">
+          {parserNeedsAttention && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-2xl bg-[var(--bg)] px-3 py-1.5 text-xs text-[var(--mut)]">
+              <span>
+                {ambiguousFieldNames.length > 0
+                  ? `Revisa antes de guardar: ${ambiguousFieldNames.join(', ')}.`
+                  : 'No pude entender el monto automáticamente.'}
+              </span>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleOpenInAssistant}
+                className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--fg)] px-3 text-xs font-semibold text-[var(--inv)] disabled:opacity-40"
+              >
+                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Habla con budg
+              </button>
+            </div>
+          )}
+
+          {/* B3: Explicit account confirmation buttons (solves re-selecting already-shown account or single-account dead end) */}
+          {(activeAmbiguous.account || Boolean(errors.accountId)) && type !== 'transfer' && (
+            <div className="mb-2 space-y-1.5 rounded-2xl bg-[var(--bg)] p-2.5">
+              {errors.accountId && (
+                <p
+                  id={accountErrorId}
+                  role="alert"
+                  className="text-xs font-medium text-[var(--neg)]"
+                >
+                  {errors.accountId}
+                </p>
+              )}
+              <div className="flex flex-wrap gap-1.5">
+                {selectableAccounts.map((acc) => (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      releaseSubmitLockIfIdle()
+                      setManual((prev) => ({ ...prev, accountId: acc.id }))
+                      setErrors((prev) => ({ ...prev, accountId: undefined }))
+                      setUncertainEditWarning(false)
+                      setRefreshNotice(null)
+                    }}
+                    className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--surf)] px-3.5 text-xs font-semibold text-[var(--fg)] ring-1 ring-[var(--line)] hover:bg-[var(--ctrl)] disabled:opacity-50"
+                  >
+                    Usar {acc.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Date Picker Panel */}
           {showDatePicker && (
-            <div className="mb-2.5 space-y-2 rounded-2xl bg-[var(--bg)] p-3">
+            <div className="mb-2 space-y-1.5 rounded-2xl bg-[var(--bg)] p-2.5">
+              {errors.date && (
+                <p id={dateErrorId} role="alert" className="text-xs font-medium text-[var(--neg)]">
+                  {errors.date}
+                </p>
+              )}
               <div className="flex gap-1.5">
                 {[
                   { label: 'Hoy', value: todayIso },
@@ -1012,9 +1172,11 @@ export function CaptureSheet({
                     type="button"
                     disabled={submitting}
                     onClick={() => {
+                      releaseSubmitLockIfIdle()
                       setManual((prev) => ({ ...prev, date: preset.value }))
                       setErrors((prev) => ({ ...prev, date: undefined }))
                       setUncertainEditWarning(false)
+                      setRefreshNotice(null)
                     }}
                     aria-pressed={effectiveDate === preset.value}
                     className={cn(
@@ -1028,8 +1190,8 @@ export function CaptureSheet({
                   </button>
                 ))}
               </div>
-              <div className="space-y-1">
-                <Label htmlFor={`${id}-date`}>
+              <div className="flex items-center gap-2">
+                <Label htmlFor={`${id}-date`} className="shrink-0 text-xs">
                   {effectiveMsiEnabled ? 'Primera mensualidad' : 'Fecha exacta'}
                 </Label>
                 <Input
@@ -1041,87 +1203,100 @@ export function CaptureSheet({
                   aria-invalid={Boolean(errors.date)}
                   aria-describedby={dateErrorId}
                   onChange={(e) => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, date: e.target.value }))
                     setErrors((prev) => ({ ...prev, date: undefined }))
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
-                  className="min-h-[44px] rounded-xl bg-[var(--surf)]"
+                  className="min-h-[44px] flex-1 rounded-xl bg-[var(--surf)]"
                 />
-                {errors.date && (
-                  <p id={dateErrorId} role="alert" className="text-xs text-[var(--neg)]">
-                    {errors.date}
-                  </p>
-                )}
               </div>
             </div>
           )}
 
-          {/* MSI Panel */}
-          {showMsiPanel && type === 'expense' && creditAccounts.length > 0 && (
-            <div className="mb-2.5 space-y-2.5 rounded-2xl bg-[var(--bg)] p-3">
+          {/* MSI Panel (also visible when text asks for MSI without a credit card so user has "Sin MSI" escape) */}
+          {isMsiPanelOpen && (
+            <div className="mb-2 space-y-2 rounded-2xl bg-[var(--bg)] p-2.5">
+              {errors.installmentCount && (
+                <p id={msiErrorId} role="alert" className="text-xs font-medium text-[var(--neg)]">
+                  {errors.installmentCount}
+                </p>
+              )}
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={() => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, msiEnabled: false }))
-                    setErrors((prev) => ({ ...prev, installmentCount: undefined }))
+                    setErrors((prev) => ({
+                      ...prev,
+                      installmentCount: undefined,
+                      accountId: activeAmbiguous.account ? prev.accountId : undefined,
+                    }))
+                    setShowMsiPanel(false)
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
-                  aria-pressed={!effectiveMsiEnabled}
+                  aria-pressed={!effectiveMsiEnabled && !activeAmbiguous.msi}
                   className={cn(
                     'min-h-[44px] rounded-full px-3.5 text-xs font-semibold disabled:opacity-40',
-                    !effectiveMsiEnabled
+                    !effectiveMsiEnabled && !activeAmbiguous.msi
                       ? 'bg-[var(--fg)] text-[var(--inv)]'
-                      : 'bg-[var(--surf)] text-[var(--fg)]',
+                      : 'bg-[var(--surf)] text-[var(--fg)] ring-1 ring-[var(--line)]',
                   )}
                 >
                   Sin MSI
                 </button>
-                {MSI_PRESETS.map((months) => (
-                  <button
-                    key={months}
-                    type="button"
-                    disabled={submitting || trackedCreditAccounts.length === 0}
-                    onClick={() => {
-                      setManual((prev) => ({
-                        ...prev,
-                        msiEnabled: true,
-                        msiInput: String(months),
-                        ...(selectedAccount?.type !== 'credit' ||
-                        !selectedAccount.balanceTrackingEnabled
-                          ? trackedCreditAccounts[0]
-                            ? { accountId: trackedCreditAccounts[0].id }
-                            : {}
-                          : {}),
-                      }))
-                      setErrors((prev) => ({
-                        ...prev,
-                        installmentCount: undefined,
-                        accountId: undefined,
-                      }))
-                      setUncertainEditWarning(false)
-                    }}
-                    aria-pressed={effectiveMsiEnabled && Number(effectiveMsiInput) === months}
-                    className={cn(
-                      'min-h-[44px] rounded-full px-3.5 text-xs font-semibold disabled:opacity-40',
-                      effectiveMsiEnabled && Number(effectiveMsiInput) === months
-                        ? 'bg-[var(--cir)] text-[var(--ciri)]'
-                        : 'bg-[var(--surf)] text-[var(--fg)]',
-                    )}
-                  >
-                    {months} MSI
-                  </button>
-                ))}
+                {trackedCreditAccounts.length > 0 &&
+                  MSI_PRESETS.map((months) => (
+                    <button
+                      key={months}
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => {
+                        releaseSubmitLockIfIdle()
+                        setManual((prev) => ({
+                          ...prev,
+                          msiEnabled: true,
+                          msiInput: String(months),
+                          ...(selectedAccount?.type !== 'credit' ||
+                          !selectedAccount.balanceTrackingEnabled
+                            ? trackedCreditAccounts[0]
+                              ? { accountId: trackedCreditAccounts[0].id }
+                              : {}
+                            : {}),
+                        }))
+                        setErrors((prev) => ({
+                          ...prev,
+                          installmentCount: undefined,
+                          accountId: undefined,
+                        }))
+                        setUncertainEditWarning(false)
+                        setRefreshNotice(null)
+                      }}
+                      aria-pressed={effectiveMsiEnabled && Number(effectiveMsiInput) === months}
+                      className={cn(
+                        'min-h-[44px] rounded-full px-3.5 text-xs font-semibold disabled:opacity-40',
+                        effectiveMsiEnabled && Number(effectiveMsiInput) === months
+                          ? 'bg-[var(--cir)] text-[var(--ciri)]'
+                          : 'bg-[var(--surf)] text-[var(--fg)]',
+                      )}
+                    >
+                      {months} MSI
+                    </button>
+                  ))}
               </div>
 
               {trackedCreditAccounts.length === 0 ? (
                 <p className="text-xs text-[var(--mut)]">
-                  Activa el saldo automático de una tarjeta para registrar MSI.
+                  No tienes una tarjeta de crédito con saldo automático activo para registrar MSI.
+                  Toca &ldquo;Sin MSI&rdquo; para guardarlo como gasto normal.
                 </p>
               ) : (
                 <div className="flex items-center gap-2">
-                  <Label htmlFor={`${id}-msi-months`} className="shrink-0">
+                  <Label htmlFor={`${id}-msi-months`} className="shrink-0 text-xs">
                     Meses (2 a 60)
                   </Label>
                   <Input
@@ -1136,6 +1311,7 @@ export function CaptureSheet({
                     aria-describedby={msiErrorId}
                     value={effectiveMsiInput}
                     onChange={(e) => {
+                      releaseSubmitLockIfIdle()
                       setManual((prev) => ({
                         ...prev,
                         msiEnabled: true,
@@ -1143,22 +1319,18 @@ export function CaptureSheet({
                       }))
                       setErrors((prev) => ({ ...prev, installmentCount: undefined }))
                       setUncertainEditWarning(false)
+                      setRefreshNotice(null)
                     }}
                     className="min-h-[44px] w-24 rounded-xl bg-[var(--surf)]"
                   />
                 </div>
-              )}
-              {errors.installmentCount && (
-                <p id={msiErrorId} role="alert" className="text-xs text-[var(--neg)]">
-                  {errors.installmentCount}
-                </p>
               )}
             </div>
           )}
 
           {/* Optional Description & Merchant */}
           {(showDetails || Boolean(errors.description)) && (
-            <div className="mb-2.5 grid grid-cols-1 gap-2 rounded-2xl bg-[var(--bg)] p-3 sm:grid-cols-2">
+            <div className="mb-2 grid grid-cols-1 gap-2 rounded-2xl bg-[var(--bg)] p-2.5 sm:grid-cols-2">
               <div className="space-y-1">
                 <Label htmlFor={`${id}-description`}>Descripción (opcional)</Label>
                 <Input
@@ -1169,9 +1341,11 @@ export function CaptureSheet({
                   aria-invalid={Boolean(errors.description)}
                   aria-describedby={descriptionErrorId}
                   onChange={(e) => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, description: e.target.value }))
                     setErrors((prev) => ({ ...prev, description: undefined }))
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
                   className="min-h-[44px] rounded-xl bg-[var(--surf)]"
                 />
@@ -1184,8 +1358,10 @@ export function CaptureSheet({
                   value={effectiveMerchant}
                   placeholder="Ej. Uber, OXXO"
                   onChange={(e) => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, merchant: e.target.value }))
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
                   className="min-h-[44px] rounded-xl bg-[var(--surf)]"
                 />
@@ -1193,20 +1369,20 @@ export function CaptureSheet({
             </div>
           )}
 
-          {errors.accountId && (
+          {errors.date && !showDatePicker && (
             <p
-              id={accountErrorId}
+              id={dateErrorId}
               role="alert"
-              className="mb-2 text-center text-xs font-medium text-[var(--neg)]"
+              className="mb-1.5 text-center text-xs font-medium text-[var(--neg)]"
             >
-              {errors.accountId}
+              {errors.date}
             </p>
           )}
           {errors.description && (
             <p
               id={descriptionErrorId}
               role="alert"
-              className="mb-2 text-center text-xs font-medium text-[var(--neg)]"
+              className="mb-1.5 text-center text-xs font-medium text-[var(--neg)]"
             >
               {errors.description}
             </p>
@@ -1215,7 +1391,7 @@ export function CaptureSheet({
             <p
               id={categoryErrorId}
               role="alert"
-              className="mb-2 text-center text-xs font-medium text-[var(--neg)]"
+              className="mb-1.5 text-center text-xs font-medium text-[var(--neg)]"
             >
               {errors.categoryId}
             </p>
@@ -1227,7 +1403,16 @@ export function CaptureSheet({
               <p className="text-center text-xs text-[var(--mut)]">
                 Entre tus cuentas, sin contar como gasto
               </p>
-              <div className="relative flex min-h-[52px] items-center rounded-2xl bg-[var(--bg)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
+              {errors.accountId && (
+                <p
+                  id={accountErrorId}
+                  role="alert"
+                  className="text-center text-xs font-medium text-[var(--neg)]"
+                >
+                  {errors.accountId}
+                </p>
+              )}
+              <div className="relative flex min-h-[50px] items-center rounded-2xl bg-[var(--bg)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute left-4 h-5 w-7 rounded-[5px] ring-1 ring-[var(--line)]"
@@ -1246,6 +1431,7 @@ export function CaptureSheet({
                   disabled={submitting}
                   value={effectiveAccountId}
                   onChange={(e) => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, accountId: e.target.value }))
                     setErrors((prev) => ({
                       ...prev,
@@ -1253,8 +1439,9 @@ export function CaptureSheet({
                       transferToAccountId: undefined,
                     }))
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
-                  className="min-h-[52px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
+                  className="min-h-[50px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
                 >
                   {selectableAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
@@ -1264,7 +1451,7 @@ export function CaptureSheet({
                 </select>
               </div>
 
-              <div className="relative flex min-h-[52px] items-center rounded-2xl bg-[var(--bg)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
+              <div className="relative flex min-h-[50px] items-center rounded-2xl bg-[var(--bg)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute left-4 h-5 w-7 rounded-[5px] ring-1 ring-[var(--line)]"
@@ -1283,11 +1470,13 @@ export function CaptureSheet({
                   disabled={submitting}
                   value={effectiveTransferToId}
                   onChange={(e) => {
+                    releaseSubmitLockIfIdle()
                     setManual((prev) => ({ ...prev, transferToAccountId: e.target.value }))
                     setErrors((prev) => ({ ...prev, transferToAccountId: undefined }))
                     setUncertainEditWarning(false)
+                    setRefreshNotice(null)
                   }}
-                  className="min-h-[52px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
+                  className="min-h-[50px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
                 >
                   {selectableAccounts.length < 2 && <option value="">Sin destino</option>}
                   {selectableAccounts.map((acc) => (
@@ -1322,7 +1511,7 @@ export function CaptureSheet({
                       type="button"
                       disabled={submitting}
                       onClick={() => handleFrequentTap(item)}
-                      className="flex min-h-[48px] w-full items-center gap-3 rounded-full bg-[var(--bg)] pl-2 pr-4 text-left transition-colors hover:bg-[var(--ctrl)] disabled:opacity-50"
+                      className="flex min-h-[46px] w-full items-center gap-3 rounded-full bg-[var(--bg)] pl-2 pr-4 text-left transition-colors hover:bg-[var(--ctrl)] disabled:opacity-50"
                     >
                       <CategoryAvatar
                         name={cat?.icon ?? 'Tag'}
@@ -1342,7 +1531,7 @@ export function CaptureSheet({
             </div>
           ) : (
             kindCategories.length > 0 && (
-              <div className="space-y-1.5 pb-1">
+              <div className="space-y-1 pb-1">
                 <p className="text-center text-xs text-[var(--mut)]">
                   {effectiveMsiEnabled
                     ? effectiveCategoryId
@@ -1355,7 +1544,7 @@ export function CaptureSheet({
                         : 'Elige una categoría'}
                 </p>
                 <div
-                  className="grid grid-cols-4 gap-x-1 gap-y-2"
+                  className="grid grid-cols-4 gap-x-1 gap-y-1.5"
                   aria-describedby={categoryErrorId}
                 >
                   {kindCategories.map((cat) => {
@@ -1367,17 +1556,17 @@ export function CaptureSheet({
                         disabled={submitting}
                         aria-pressed={selected}
                         onClick={() => handleCategoryTap(cat)}
-                        className="flex min-h-[72px] flex-col items-center justify-start gap-1.5 rounded-2xl p-1 text-center transition-transform active:scale-95 disabled:opacity-50 motion-reduce:transition-none"
+                        className="flex min-h-[60px] flex-col items-center justify-start gap-1 rounded-2xl p-1 text-center transition-transform active:scale-95 disabled:opacity-50 motion-reduce:transition-none"
                       >
                         <CategoryAvatar
                           name={cat.icon}
                           color={cat.color}
-                          size="lg"
+                          size="md"
                           highlighted={selected}
                         />
                         <span
                           className={cn(
-                            'w-full truncate text-[12px] leading-tight',
+                            'w-full truncate text-[11px] leading-tight sm:text-[12px]',
                             selected
                               ? 'font-semibold text-[var(--fg)]'
                               : 'font-medium text-[var(--mut)]',
@@ -1395,41 +1584,66 @@ export function CaptureSheet({
         </div>
 
         {/* Fixed Bottom Footer: Error/Warning + Explicit Guardar + Numeric Keypad */}
-        <div className="mt-2 shrink-0 border-t border-[var(--line)]/50 pt-2.5">
+        <div className="mt-1.5 shrink-0 border-t border-[var(--line)]/50 pt-2">
           {uncertainEditWarning && (
             <div
               role="alert"
-              className="mb-2 flex flex-col gap-2 rounded-2xl bg-[var(--ros)] px-3.5 py-2.5 text-xs text-[var(--rosi)]"
+              className="mb-1.5 flex flex-col gap-1.5 rounded-2xl bg-[var(--ros)] px-3 py-2 text-xs text-[var(--rosi)]"
             >
               <span>
                 El intento anterior pudo haberse guardado. Actualiza movimientos antes de crear uno
                 con datos distintos.
               </span>
+              {refreshError && (
+                <span className="font-semibold text-[var(--neg)]">{refreshError}</span>
+              )}
               <button
                 type="button"
-                onClick={handleRefreshAfterUncertain}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 self-start rounded-full bg-[var(--fg)] px-4 text-xs font-semibold text-[var(--inv)]"
+                disabled={refreshing}
+                onClick={() => void handleRefreshAfterUncertain()}
+                className="inline-flex min-h-[44px] items-center justify-center gap-1.5 self-start rounded-full bg-[var(--fg)] px-4 text-xs font-semibold text-[var(--inv)] disabled:opacity-50"
               >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                Actualizar movimientos y continuar
+                <RefreshCw
+                  className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')}
+                  aria-hidden="true"
+                />
+                {refreshing ? 'Actualizando…' : 'Actualizar movimientos y continuar'}
               </button>
             </div>
+          )}
+
+          {refreshNotice && !uncertainEditWarning && (
+            <p role="status" className="mb-1.5 text-center text-xs font-medium text-[var(--fg)]">
+              {refreshNotice}
+            </p>
+          )}
+
+          {submitting && slowSubmitEscapable && (
+            <p role="status" className="mb-1.5 text-center text-xs text-[var(--mut)]">
+              Tarda más de lo esperado. Puedes cerrar; conservaremos la protección contra
+              duplicados.
+            </p>
           )}
 
           {submitError && !uncertainEditWarning && (
             <div
               role="alert"
-              className="mb-2 flex flex-col items-center gap-1.5 text-center text-xs font-medium text-[var(--neg)]"
+              className="mb-1.5 flex flex-col items-center gap-1 text-center text-xs font-medium text-[var(--neg)]"
             >
               <span>{submitError}</span>
+              {refreshError && <span>{refreshError}</span>}
               {hasUncertainFailure && onRefreshTransactions && (
                 <button
                   type="button"
-                  onClick={handleRefreshAfterUncertain}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)]"
+                  disabled={refreshing}
+                  onClick={() => void handleRefreshAfterUncertain()}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)] disabled:opacity-50"
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Actualizar movimientos
+                  <RefreshCw
+                    className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')}
+                    aria-hidden="true"
+                  />
+                  {refreshing ? 'Actualizando…' : 'Actualizar movimientos'}
                 </button>
               )}
             </div>
@@ -1438,8 +1652,8 @@ export function CaptureSheet({
           <button
             type="button"
             onClick={() => handleSave()}
-            disabled={submitting}
-            className="flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--fg)] px-5 text-[15px] font-semibold text-[var(--inv)] transition-opacity hover:opacity-90 disabled:opacity-45"
+            disabled={submitting || refreshing}
+            className="flex min-h-[44px] w-full items-center justify-center rounded-full bg-[var(--fg)] px-5 text-[15px] font-semibold text-[var(--inv)] transition-opacity hover:opacity-90 disabled:opacity-45 sm:min-h-[48px]"
           >
             {submitting
               ? 'Guardando…'
@@ -1450,7 +1664,7 @@ export function CaptureSheet({
                 : 'Guardar'}
           </button>
 
-          <div className="mt-2 grid grid-cols-3 gap-1.5" role="group" aria-label="Teclado numérico">
+          <div className="mt-1.5 grid grid-cols-3 gap-1" role="group" aria-label="Teclado numérico">
             {KEYPAD_KEYS.map((item) => (
               <button
                 key={item.key}
@@ -1458,7 +1672,7 @@ export function CaptureSheet({
                 disabled={submitting}
                 aria-label={item.aria}
                 onClick={() => handleKeypadPress(item.key)}
-                className="flex min-h-[44px] items-center justify-center rounded-[14px] bg-[var(--bg)] text-[21px] font-medium tabular-nums text-[var(--fg)] transition-transform hover:bg-[var(--ctrl)] active:scale-95 disabled:opacity-45 motion-reduce:transition-none"
+                className="flex min-h-[44px] items-center justify-center rounded-[14px] bg-[var(--bg)] text-[20px] font-medium tabular-nums text-[var(--fg)] transition-transform hover:bg-[var(--ctrl)] active:scale-95 disabled:opacity-45 motion-reduce:transition-none sm:text-[21px]"
               >
                 {item.label}
               </button>

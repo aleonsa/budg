@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CaptureSheet } from './CaptureSheet'
 import { useAgentStore } from '@/stores/agent'
+import { useQuickActionStore } from '@/stores/quickAction'
 import type { Account, Category, Rule, Transaction } from '@/types'
 
 const ACCOUNTS: Account[] = [
@@ -107,6 +108,7 @@ describe('CaptureSheet', () => {
     document.body.style.overflow = ''
     useAgentStore.getState().setOpen(false)
     useAgentStore.getState().clearDraft()
+    useQuickActionStore.getState().resetCaptureAttempts()
   })
 
   function renderSheet(overrides: Partial<React.ComponentProps<typeof CaptureSheet>> = {}) {
@@ -438,5 +440,186 @@ describe('CaptureSheet', () => {
     await user.click(screen.getByRole('button', { name: 'Guardar' }))
     expect(screen.getByText('Elige entre 2 y 60 meses.')).toBeInTheDocument()
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('P3r2 B2: frequent expense respects manually chosen account and date, and keeps them on retry', async () => {
+    const user = userEvent.setup()
+    const { onSubmit, rerender } = renderSheet()
+
+    // Select Crédito and Ayer BEFORE tapping frequent "Cafetería" (whose history is on acc-debit)
+    await user.selectOptions(screen.getByLabelText('Cuenta'), 'acc-credit')
+    await user.click(screen.getByRole('button', { name: 'Hoy' }))
+    await user.click(screen.getByRole('button', { name: 'Ayer' }))
+
+    await user.click(screen.getByRole('button', { name: /Cafetería/ }))
+    expect(onSubmit).toHaveBeenCalledOnce()
+    const firstPayload = onSubmit.mock.calls[0][0]
+    expect(firstPayload.accountId).toBe('acc-credit')
+    expect(firstPayload.date).not.toBe(
+      new Date().toISOString().slice(0, 10), // must be Ayer, not reset to Hoy
+    )
+
+    // Simulate 400/error retry: pressing Guardar must still send the exact same Ayer date, account, and key
+    rerender(
+      <CaptureSheet
+        open
+        initialType="expense"
+        accounts={ACCOUNTS}
+        categories={CATEGORIES}
+        rules={RULES}
+        transactions={TRANSACTIONS}
+        submitting={false}
+        submitError="No se pudo guardar el movimiento."
+        submitErrorKind="client"
+        onClose={vi.fn()}
+        onSubmit={onSubmit}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({
+      accountId: 'acc-credit',
+      date: firstPayload.date,
+      idempotencyKey: firstPayload.idempotencyKey,
+    })
+  })
+
+  it('P3r2 B3: allows confirming the already-displayed account (even with only 1 account)', async () => {
+    const user = userEvent.setup()
+    const singleAccount = [ACCOUNTS[0]]
+    const { onSubmit } = renderSheet({ accounts: singleAccount })
+
+    await user.type(
+      screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
+      '300 comida con santander',
+    )
+
+    // Even with a single account where <select> cannot fire onChange, user has an explicit button to confirm it
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Confirma la cuenta antes de guardar.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Usar Débito BBVA/i }))
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      amount: 30_000,
+      accountId: 'acc-debit',
+    })
+  })
+
+  it('P3r2 B3 & M2: never drops MSI silently without credit card and provides "Sin MSI" escape for ambiguous MSI', async () => {
+    const user = userEvent.setup()
+    const debitOnly = [ACCOUNTS[0]]
+    const { onSubmit } = renderSheet({ accounts: debitOnly })
+    const input = screen.getByRole('textbox', { name: 'Escribe tu movimiento' })
+
+    // Case 1: Ambiguous MSI ("a 3 o 6 msi") without credit card shows error and "Sin MSI" escape
+    await user.type(input, 'tele 8999 a 3 o 6 msi')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText(/plazo de MSI/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Sin MSI' }))
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0][0].msiInstallmentCount).toBeUndefined()
+
+    // Case 2: Valid MSI in text ("tele 8999 a 12 msi") without credit card must NOT save without MSI silently
+    await user.clear(input)
+    await user.type(input, 'tele 8999 a 12 msi')
+    await user.click(screen.getByRole('button', { name: /Usar Débito BBVA/i }))
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(screen.getAllByText(/tarjeta de crédito/i).length).toBeGreaterThan(0)
+
+    // Explicit opt-out via "Sin MSI" lets user save as regular expense
+    await user.click(screen.getByRole('button', { name: 'Sin MSI' }))
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledTimes(2)
+    expect(onSubmit.mock.calls[1][0]).toMatchObject({
+      amount: 899_900,
+      accountId: 'acc-debit',
+    })
+    expect(onSubmit.mock.calls[1][0].msiInstallmentCount).toBeUndefined()
+  })
+
+  it('P3r2 M4: tapping a category when category is the only ambiguity saves in one tap without stale error', async () => {
+    const user = userEvent.setup()
+    const categoriesWithLeisure: Category[] = [
+      ...CATEGORIES,
+      {
+        id: 'cat-leisure',
+        name: 'Ocio',
+        kind: 'expense',
+        color: 'cyan',
+        icon: 'Film',
+        parentId: null,
+        isSystem: true,
+        order: 4,
+      },
+    ]
+    const { onSubmit } = renderSheet({ categories: categoriesWithLeisure, rules: [] })
+
+    await user.type(
+      screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
+      '250 cine con tacos',
+    )
+    await user.click(screen.getByRole('button', { name: 'Comida' }))
+
+    expect(
+      screen.queryByText('Hay varias categorías posibles en el texto. Elige una.'),
+    ).not.toBeInTheDocument()
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onSubmit.mock.calls[0][0]).toMatchObject({
+      amount: 25_000,
+      categoryId: 'cat-food',
+    })
+  })
+
+  it('P3r2 M5 & M6: clearing keypad does not lock $0 over new text, and clearing all text drops stale manual amount', async () => {
+    const user = userEvent.setup()
+    const { onSubmit } = renderSheet({ transactions: [] })
+    const input = screen.getByRole('textbox', { name: 'Escribe tu movimiento' })
+
+    // M6: press 5, delete it on keypad, then type "250 tacos" -> must parse $250, not stay at $0
+    await user.click(screen.getByRole('button', { name: '5' }))
+    await user.click(screen.getByRole('button', { name: 'Borrar' }))
+    await user.type(input, '250 tacos')
+    expect(screen.getByText('$250')).toBeInTheDocument()
+
+    // M5: manually tweak to $259, clear all text, and type "95 casa" -> must show $95, not $259
+    await user.click(screen.getByRole('button', { name: 'Borrar' }))
+    await user.click(screen.getByRole('button', { name: '9' }))
+    expect(screen.getByText('$259')).toBeInTheDocument()
+
+    await user.clear(input)
+    await user.type(input, '95 casa')
+    expect(screen.getByText('$95')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Casa' }))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 9_500,
+        categoryId: 'cat-home',
+      }),
+    )
+  })
+
+  it('P3r2 M10 & M11: holds submit lock across microtasks on two different categories and enforces >=44px mode pills', async () => {
+    const { onSubmit } = renderSheet({ transactions: [] })
+
+    for (const label of ['Gasto', 'Ingreso', 'Mover']) {
+      expect(screen.getByRole('button', { name: label }).className).toContain('min-h-[44px]')
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: '5' }))
+    fireEvent.click(screen.getByRole('button', { name: '0' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Comida' }))
+    await Promise.resolve()
+    fireEvent.click(screen.getByRole('button', { name: 'Casa' }))
+
+    expect(onSubmit).toHaveBeenCalledOnce()
   })
 })

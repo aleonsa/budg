@@ -16,6 +16,7 @@ function useInvalidateMSI() {
 export function useCreateMSIPurchase() {
   const invalidate = useInvalidateMSI()
   return useMutation({
+    networkMode: 'always',
     mutationFn: ({
       idempotencyKey,
       ...input
