@@ -95,6 +95,64 @@ function CardWatermark() {
   )
 }
 
+// ── Alert banner for non-selected credit cards ───────────────
+
+function NonSelectedCardAlert({
+  account,
+  onSelect,
+}: {
+  account: AccountWithSummary
+  onSelect: () => void
+}) {
+  const statementsQ = useCreditCardStatements(account.id)
+  if (statementsQ.isLoading || typeof account.statementCutDay !== 'number') return null
+
+  const refToday = today()
+  const cycles = getCreditCardCycles(account.statementCutDay, account.paymentDueDay ?? 28, refToday)
+  const statements = statementsQ.data ?? []
+  const overdueStatement = statements.find((statement) => statement.status === 'overdue')
+  const previousConfirmed = statements.some(
+    (statement) => statement.cycleEndDate === cycles.previous.endDate,
+  )
+
+  if (overdueStatement) {
+    return (
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex min-h-[44px] w-full items-center gap-2 rounded-2xl bg-[var(--ros)] px-3.5 py-2.5 text-left text-[12px] font-medium text-[var(--rosi)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+      >
+        <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          {account.name}: Pago vencido ·{' '}
+          {formatMoney(
+            Math.max(0, overdueStatement.statementBalance - overdueStatement.paidAmount),
+            account.currency,
+          )}{' '}
+          restantes
+        </span>
+      </button>
+    )
+  }
+
+  if (!previousConfirmed) {
+    return (
+      <button
+        type="button"
+        onClick={onSelect}
+        className="flex min-h-[44px] w-full items-center gap-2 rounded-2xl bg-[var(--ocr)] px-3.5 py-2.5 text-left text-[12px] font-medium text-[var(--ocri)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+      >
+        <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>
+          {account.name}: Corte del {formatDateShortDay(cycles.previous.endDate)} sin confirmar
+        </span>
+      </button>
+    )
+  }
+
+  return null
+}
+
 // ── Selected credit card cycle & MSI details ─────────────────
 
 function CreditCardSelectedDetails({
@@ -176,7 +234,8 @@ function CreditCardSelectedDetails({
           <div className="flex items-center gap-1.5">
             <Badge accent={health.accent}>{health.label}</Badge>
             <span className="text-[12px] tabular-nums text-[var(--mut)]">
-              {Math.round(usedRate * 100)}% usado · Disp. {formatMoney(available, account.currency)}
+              {Math.round(usedRate * 100)}% usado · Disp. {formatMoney(available, account.currency)}{' '}
+              / {formatMoney(limit, account.currency)}
             </span>
           </div>
           {(account.statementCutDay !== undefined || account.paymentDueDay !== undefined) && (
@@ -784,12 +843,17 @@ export default function AccountsPage() {
   const recentForSelected = transactions
     .filter(
       (tx) =>
-        tx.accountId === selected.id ||
-        (tx.type === 'transfer' && tx.transferToAccountId === selected.id),
+        tx.date <= refToday &&
+        (tx.accountId === selected.id ||
+          (tx.type === 'transfer' && tx.transferToAccountId === selected.id)),
     )
     .slice()
     .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id))
     .slice(0, 4)
+
+  const otherCreditAccounts = accountSummary.filter(
+    (acc) => acc.type === 'credit' && acc.id !== selected.id,
+  )
 
   return (
     <div className="mx-auto max-w-2xl space-y-5 pb-8">
@@ -813,6 +877,19 @@ export default function AccountsPage() {
         </p>
       </header>
 
+      {/* Alerts for non-selected credit cards so overdue/unconfirmed cuts are never hidden */}
+      {otherCreditAccounts.length > 0 && (
+        <div className="space-y-2">
+          {otherCreditAccounts.map((acc) => (
+            <NonSelectedCardAlert
+              key={acc.id}
+              account={acc}
+              onSelect={() => setSelectedAccountId(acc.id)}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Interactive Wallet Stack */}
       <div
         className="relative overflow-hidden rounded-[22px]"
@@ -830,8 +907,10 @@ export default function AccountsPage() {
             limit > 0 ? Math.min(100, Math.max(0, Math.round((1 - available / limit) * 100))) : 0
           const sharePct = totalDebit > 0 ? Math.round((acc.balanceOrDebt / totalDebit) * 100) : 0
           const cycles =
-            isCredit && typeof acc.statementCutDay === 'number'
-              ? getCreditCardCycles(acc.statementCutDay, acc.paymentDueDay ?? 28, refToday)
+            isCredit &&
+            typeof acc.statementCutDay === 'number' &&
+            typeof acc.paymentDueDay === 'number'
+              ? getCreditCardCycles(acc.statementCutDay, acc.paymentDueDay, refToday)
               : null
           const nextDueDate = cycles
             ? cycles.previous.paymentDueDate >= refToday

@@ -180,13 +180,16 @@ function AccountFormBody({
     if (!colorTouched) {
       setColor(nextKind === 'credit' ? 'navy' : nextKind === 'savings' ? 'forest' : 'black')
     }
+    if (nextKind === 'credit' && !editingAccount && cutDay.trim() === '') {
+      setCutDay('12')
+      if (!dueTouched && dueDay.trim() === '') {
+        setDueDay(String(computeDefaultDueDay(12)))
+      }
+    }
     if (nextKind === 'savings' && yieldTiers.length === 1 && yieldTiers[0].rate.trim() === '') {
       setYieldTiers([{ rate: '9', cap: '' }])
     }
-    if (nextKind === 'debit') {
-      setYieldTiers([{ rate: '', cap: '' }])
-      setShowTiers(false)
-    }
+    // Preserve yieldTiers in state when toggling away from Ahorro so switching back does not lose them.
   }
 
   const handleCutSliderChange = (value: number) => {
@@ -203,14 +206,25 @@ function AccountFormBody({
       ? Math.round((previewCents * flatRateNumber) / 1200)
       : 0
 
-  const cutSliderValue = (() => {
-    const n = Number(cutDay)
-    return Number.isInteger(n) && n >= 1 && n <= 28 ? n : 12
-  })()
-  const displayDueDay = (() => {
-    const n = Number(dueDay)
-    return Number.isInteger(n) && n >= 1 && n <= 28 ? n : computeDefaultDueDay(cutSliderValue)
-  })()
+  const parsedCutForDisplay = Number(cutDay)
+  const hasDefinedCut =
+    cutDay.trim() !== '' &&
+    Number.isInteger(parsedCutForDisplay) &&
+    parsedCutForDisplay >= 1 &&
+    parsedCutForDisplay <= 28
+  const cutSliderValue = hasDefinedCut ? parsedCutForDisplay : 12
+
+  const parsedDueForDisplay = Number(dueDay)
+  const hasDefinedDue =
+    dueDay.trim() !== '' &&
+    Number.isInteger(parsedDueForDisplay) &&
+    parsedDueForDisplay >= 1 &&
+    parsedDueForDisplay <= 28
+  const displayDueDay = hasDefinedDue
+    ? parsedDueForDisplay
+    : hasDefinedCut
+      ? computeDefaultDueDay(cutSliderValue)
+      : null
 
   const handleSubmit = () => {
     if (!name.trim()) {
@@ -241,13 +255,13 @@ function AccountFormBody({
         : {}),
     }
 
-    let yieldConfig: YieldFormConfig = isCredit ? 'none' : parseYieldTiers(yieldTiers)
+    let yieldConfig: YieldFormConfig = isSavings ? parseYieldTiers(yieldTiers) : 'none'
     if (yieldConfig === 'invalid') {
       setYieldError(true)
       return
     }
     setYieldError(false)
-    if (isCredit) yieldConfig = 'none'
+    if (!isSavings) yieldConfig = 'none'
     const annualYieldBps = yieldConfig === 'none' ? null : yieldConfig.flatBps
     const annualYieldTiers = yieldConfig === 'none' ? null : yieldConfig.tiers
 
@@ -258,7 +272,7 @@ function AccountFormBody({
         name: name.trim(),
         institution: trimmedInstitution,
         last4: trimmedLast4,
-        color,
+        ...(colorTouched ? { color } : {}),
         ...(!editingAccount.balanceTrackingEnabled
           ? isCredit
             ? { creditLimit: amountCents, availableCredit }
@@ -464,9 +478,11 @@ function AccountFormBody({
             )}
             <div className="flex items-baseline justify-between">
               <span className="text-[14px] font-semibold text-[var(--fg)]">
-                Corta el día {cutSliderValue}
+                {hasDefinedCut ? `Corta el día ${cutSliderValue}` : 'Día de corte sin definir'}
               </span>
-              <span className="text-[13px] text-[var(--mut)]">pagas el {displayDueDay}</span>
+              <span className="text-[13px] text-[var(--mut)]">
+                {displayDueDay !== null ? `pagas el ${displayDueDay}` : 'sin definir'}
+              </span>
             </div>
             <input
               type="range"

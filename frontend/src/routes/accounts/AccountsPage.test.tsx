@@ -360,7 +360,249 @@ describe('AccountsPage', () => {
       currency: 'MXN',
       creditLimit: 1_000_000,
       availableCredit: 750_000,
+      statementCutDay: 12,
+      paymentDueDay: 2,
     })
+  })
+
+  it('A2-1: does not show fake cut/due days when editing a credit card without schedule', async () => {
+    state.accounts.data = [credit({ statementCutDay: undefined, paymentDueDay: undefined })]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar Tarjeta Oro' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    expect(within(dialog).getByText('Día de corte sin definir')).toBeInTheDocument()
+    expect(within(dialog).queryByText('Corta el día 12')).not.toBeInTheDocument()
+  })
+
+  it('A2-2: excludes future MSI installments from Lo último en so today spending stays visible', () => {
+    state.accounts.data = [credit()]
+    state.transactions.data = [
+      tx({ id: 'today-1', date: '2026-07-22', description: 'Café de hoy', amount: 6_800 }),
+      tx({ id: 'fut-1', date: '2026-08-15', description: 'MSI cuota 2', msiPurchaseId: 'msi-1' }),
+      tx({ id: 'fut-2', date: '2026-09-15', description: 'MSI cuota 3', msiPurchaseId: 'msi-1' }),
+      tx({ id: 'fut-3', date: '2026-10-15', description: 'MSI cuota 4', msiPurchaseId: 'msi-1' }),
+      tx({ id: 'fut-4', date: '2026-11-15', description: 'MSI cuota 5', msiPurchaseId: 'msi-1' }),
+    ]
+
+    renderPage()
+
+    const recent = screen.getByRole('region', { name: 'Lo último en Tarjeta Oro' })
+    expect(within(recent).getByText('Café de hoy')).toBeInTheDocument()
+    expect(within(recent).queryByText('MSI cuota 2')).not.toBeInTheDocument()
+  })
+
+  it('A2-3: surfaces overdue and unconfirmed alerts for non-selected credit cards and lets user jump to them', async () => {
+    const card1 = credit({ id: 'credit-1', name: 'Tarjeta Uno' })
+    const card2 = credit({ id: 'credit-2', name: 'Tarjeta Dos' })
+    state.accounts.data = [card1, card2]
+    state.statements['credit-1'] = {
+      data: [statement({ accountId: 'credit-1', status: 'paid', paidAmount: 40_000 })],
+      isLoading: false,
+      isError: false,
+    }
+    state.statements['credit-2'] = {
+      data: [
+        statement({
+          id: 'st-2',
+          accountId: 'credit-2',
+          status: 'overdue',
+          statementBalance: 50_000,
+          paidAmount: 0,
+        }),
+      ],
+      isLoading: false,
+      isError: false,
+    }
+    const user = userEvent.setup()
+    renderPage()
+
+    // Card 1 is selected by default, yet Card 2's overdue alert is visible and clickable
+    const jumpAlert = screen.getByRole('button', { name: /Tarjeta Dos.*Pago vencido/i })
+    expect(jumpAlert).toBeInTheDocument()
+
+    await user.click(jumpAlert)
+    expect(screen.getByRole('heading', { name: 'Lo último en Tarjeta Dos' })).toBeInTheDocument()
+  })
+
+  it('A2-4: preserves yield tiers when toggling Ahorro -> Débito -> Ahorro during edit', async () => {
+    state.accounts.data = [
+      debit({
+        annualYieldBps: null,
+        annualYieldTiers: [
+          { upToCents: 2_500_000, annualYieldBps: 1500 },
+          { upToCents: null, annualYieldBps: 700 },
+        ],
+      }),
+    ]
+    vi.mocked(api.updateAccount).mockResolvedValue()
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    await user.click(within(dialog).getByRole('button', { name: 'Débito' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Ahorro' }))
+
+    expect(within(dialog).getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' })).toHaveValue(
+      '15',
+    )
+    expect(within(dialog).getByRole('textbox', { name: 'Tasa anual tramo 2 (%)' })).toHaveValue('7')
+
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+    expect(api.updateAccount).toHaveBeenCalledWith(
+      'debit-1',
+      expect.objectContaining({
+        annualYieldTiers: [
+          { upToCents: 2_500_000, annualYieldBps: 1500 },
+          { upToCents: null, annualYieldBps: 700 },
+        ],
+      }),
+    )
+  })
+
+  it('A2-11: displays total credit limit alongside available credit on selected credit card', () => {
+    state.accounts.data = [credit({ creditLimit: 3_000_000, availableCredit: 2_315_970 })]
+
+    renderPage()
+
+    expect(screen.getByText(/Disp\. \$23,159\.70 \/ \$30,000\.00/)).toBeInTheDocument()
+  })
+
+  it('edits credit debt, keeps panel open on API failure without invalidating, and resets before retry', async () => {
+    state.accounts.data = [credit()]
+    vi.mocked(api.updateAccount).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce()
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar Tarjeta Oro' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    const debtInput = within(dialog).getByRole('textbox', { name: 'Deuda actual' })
+    expect(debtInput).toHaveValue('800.00')
+    await user.clear(debtInput)
+    await user.type(debtInput, '350.50')
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('No se pudo actualizar la cuenta')
+    expect(state.invalidate).not.toHaveBeenCalled()
+
+    const resetsBeforeRetry = state.reset.mock.calls.length
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+
+    expect(state.reset.mock.calls.length).toBeGreaterThan(resetsBeforeRetry)
+    expect(api.updateAccount).toHaveBeenLastCalledWith(
+      'credit-1',
+      expect.objectContaining({ creditLimit: 100_000, availableCredit: 64_950 }),
+    )
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'] })
+  })
+
+  it('handles zero credit limit, credit health boundaries, unconfirmed cut, and unallocated payment in next statement estimate', () => {
+    state.accounts.data = [
+      credit({
+        id: 'zero',
+        name: 'Cero',
+        creditLimit: 0,
+        availableCredit: 0,
+        statementCutDay: undefined,
+      }),
+    ]
+    const { rerender } = renderPage()
+    expect(screen.getByText('Saludable')).toBeInTheDocument()
+
+    state.accounts.data = [
+      credit({ id: 'mod', name: 'Moderada', creditLimit: 100_000, availableCredit: 50_000 }),
+    ]
+    state.transactions.data = [
+      tx({ id: 'buy', accountId: 'mod', amount: 15_000, date: '2026-07-15' }),
+      tx({
+        id: 'pay',
+        accountId: 'debit-1',
+        transferToAccountId: 'mod',
+        type: 'transfer',
+        amount: 5_000,
+        date: '2026-07-18',
+      }),
+    ]
+    state.statements['mod'] = { data: [], isLoading: false, isError: false }
+    rerender(
+      <MemoryRouter>
+        <AccountsPage />
+      </MemoryRouter>,
+    )
+    expect(screen.getByText('Moderado')).toBeInTheDocument()
+    expect(screen.getByText(/Corte del 12 jul sin confirmar/)).toBeInTheDocument()
+    expect(screen.getByText('$100.00')).toBeInTheDocument()
+
+    state.accounts.data = [
+      credit({ id: 'high', name: 'Alta', creditLimit: 100_000, availableCredit: 20_000 }),
+    ]
+    rerender(
+      <MemoryRouter>
+        <AccountsPage />
+      </MemoryRouter>,
+    )
+    expect(screen.getByText('Alto')).toBeInTheDocument()
+  })
+
+  it('removes last yield tier back to flat rate and clears yield when switched to Débito on edit', async () => {
+    state.accounts.data = [
+      debit({
+        annualYieldBps: null,
+        annualYieldTiers: [
+          { upToCents: 2_500_000, annualYieldBps: 1500 },
+          { upToCents: null, annualYieldBps: 700 },
+        ],
+      }),
+    ]
+    vi.mocked(api.updateAccount).mockResolvedValue()
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    await user.click(within(dialog).getByRole('button', { name: 'Quitar tramo 2' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+
+    expect(api.updateAccount).toHaveBeenCalledWith(
+      'debit-1',
+      expect.objectContaining({ annualYieldBps: 1500, annualYieldTiers: null }),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
+    const dialog2 = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    await user.click(within(dialog2).getByRole('button', { name: 'Débito' }))
+    await user.click(within(dialog2).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+
+    expect(api.updateAccount).toHaveBeenLastCalledWith(
+      'debit-1',
+      expect.objectContaining({ annualYieldBps: null, annualYieldTiers: null }),
+    )
+  })
+
+  it('renders MSI rows without optional merchant or next installment date', async () => {
+    state.accounts.data = [credit()]
+    state.msi.data = [
+      msi({
+        description: 'Curso',
+        merchant: undefined,
+        installmentCount: 4,
+        installmentsPaid: 4,
+        nextInstallmentDate: undefined,
+      }),
+    ]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: /1 MSI activo/ }))
+    expect(screen.getByText('Curso')).toBeInTheDocument()
+    expect(screen.getByText('4/4')).toBeInTheDocument()
   })
 
   it('edits and deletes an MSI purchase from its credit card', async () => {
