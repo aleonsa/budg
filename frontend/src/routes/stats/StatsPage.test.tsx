@@ -652,7 +652,7 @@ describe('StatsPage', () => {
     expect(metric('Gastos')).toHaveTextContent('$600.00')
   })
 
-  it('ranks top merchants by expense volume inside the range', () => {
+  it('ranks top shops in Dónde más compras with visit count and falls back to description', () => {
     setQueries({
       transactionData: [
         tx('oxxo-1', {
@@ -681,16 +681,61 @@ describe('StatsPage', () => {
     })
     renderPage()
 
-    const section = screen.getByRole('heading', { name: 'Top comercios' }).parentElement!
-    expect(within(section).getByText('OXXO')).toBeInTheDocument()
+    const section = screen.getByRole('heading', { name: 'Dónde más compras' }).parentElement!
+    expect(within(section).getByText(/OXXO/)).toBeInTheDocument()
+    expect(within(section).getByText('2 veces')).toBeInTheDocument()
     expect(within(section).getByText('$80.00')).toBeInTheDocument()
-    expect(within(section).getByText('80%')).toBeInTheDocument()
-    expect(within(section).getByText('Uber')).toBeInTheDocument()
+    expect(within(section).getByText(/Uber/)).toBeInTheDocument()
+    expect(within(section).getByText('1 vez')).toBeInTheDocument()
   })
 
-  it('hides the merchants section when no expenses carry a merchant', () => {
+  it('hides Dónde más compras when there are no expenses in the range', () => {
+    setQueries({
+      transactionData: [
+        tx('salary-only', {
+          type: 'income',
+          amount: 50000,
+          date: '2026-07-15',
+          categoryId: 'salary',
+        }),
+      ],
+      budgetData: [],
+    })
     renderPage()
-    expect(screen.queryByText('Top comercios')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dónde más compras' })).not.toBeInTheDocument()
+  })
+
+  it('selects any of the last 12 months from the paired bar chart and scrubs Saldo que viene', () => {
+    const recurringData: RecurringTransaction[] = [
+      {
+        id: 'rec-1',
+        accountId: 'checking',
+        categoryId: null,
+        description: 'Internet Fibra',
+        amount: 50000,
+        frequency: 'monthly',
+        startDate: '2026-07-01',
+        nextDate: '2026-07-25',
+        isActive: true,
+      },
+    ]
+    setQueries({ recurringData })
+    renderPage()
+
+    expect(screen.getByText('Te sobró en julio, hasta hoy')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Lo que cambió' })).toBeInTheDocument()
+
+    // Tap June bar in the 12-month bar chart
+    const juneBtn = screen.getByRole('button', { name: 'junio' })
+    fireEvent.click(juneBtn)
+    expect(juneBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Te faltó en junio')).toBeInTheDocument()
+
+    // Scrub Saldo que viene to day 5 (2026-07-25 -> Internet Fibra)
+    const scrubber = screen.getByRole('slider', { name: 'Día proyectado' })
+    fireEvent.change(scrubber, { target: { value: '5' } })
+    expect(screen.getByText('25 jul')).toBeInTheDocument()
+    expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(2)
   })
 
   it('renders the cash flow forecast section with horizon controls and schedule', () => {
