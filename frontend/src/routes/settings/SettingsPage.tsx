@@ -1,174 +1,69 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { Header } from '@/components/layout/Header'
-import { Card, Badge, Button, Separator, Input, Label } from '@/components/ui'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
-import {
-  Mail,
-  User,
-  Coins,
-  Palette,
-  Languages,
-  Calendar,
-  Tags,
-  Wallet,
-  PieChart,
-  Zap,
-  ShieldCheck,
-  LogOut,
-  Download,
-  Upload,
-  Terminal,
-  Code,
-  ChevronRight,
-} from 'lucide-react'
-import { useCategories, useAccounts, useBudgets } from '@/hooks/useQueries'
+import { Input, Label } from '@/components/ui'
+import { useAccounts, useCategories, useTransactions } from '@/hooks/useQueries'
+import { today } from '@/lib/date'
 import { useAuth } from '@/stores/auth'
+import { resolveDefaultAccountId, usePreferences } from '@/stores/preferences'
 import { useTheme, type ThemeChoice } from '@/stores/theme'
+import { useToastStore } from '@/stores/toast'
+import { buildTransactionsCsv, type ExportRange } from './csv-export'
 
-type IconType = React.ComponentType<{ className?: string }>
-
-// ── Sub-components ───────────────────────────────────────────
-
-function SectionHeader({ title, description }: { title: string; description?: string }) {
-  return (
-    <div className="space-y-0.5 px-1">
-      <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-        {title}
-      </h2>
-      {description && <p className="text-[11px] text-muted-foreground">{description}</p>}
-    </div>
-  )
-}
-
-function SettingsRow({
-  icon: Icon,
-  label,
-  children,
-}: {
-  icon: IconType
+const THEME_OPTIONS: Array<{
+  value: ThemeChoice
   label: string
-  children: React.ReactNode
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3 py-2.5">
-      <div className="flex min-w-0 items-center gap-2">
-        <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span className="truncate text-sm text-foreground">{label}</span>
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  )
+  previewBg: string
+}> = [
+  {
+    value: 'system',
+    label: 'Automático',
+    previewBg: 'linear-gradient(105deg, #f4f4f4 50%, #171717 50%)',
+  },
+  { value: 'light', label: 'Claro', previewBg: '#f4f4f4' },
+  { value: 'dark', label: 'Oscuro', previewBg: '#171717' },
+]
+
+function downloadCsvFile(csv: string, filename: string): void {
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  document.body.removeChild(anchor)
+  URL.revokeObjectURL(url)
 }
-
-function NavRow({
-  icon: Icon,
-  label,
-  badge,
-  badgeErrorLabel,
-  to,
-  disabled,
-}: {
-  icon: IconType
-  label: string
-  badge?: string
-  badgeErrorLabel?: string
-  to?: string
-  disabled?: boolean
-}) {
-  const content = (
-    <>
-      <div className="flex min-w-0 items-center gap-2">
-        <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
-        <span className="truncate text-sm text-foreground">{label}</span>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {badge && (
-          <Badge variant="muted">
-            <span role={badgeErrorLabel ? 'alert' : undefined} aria-label={badgeErrorLabel}>
-              {badge}
-            </span>
-          </Badge>
-        )}
-        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-      </div>
-    </>
-  )
-
-  const className = `flex items-center justify-between gap-3 py-2.5 ${
-    disabled ? 'opacity-50' : 'hover:bg-accent'
-  }`
-
-  if (to && !disabled) {
-    return (
-      <Link to={to} className={className}>
-        {content}
-      </Link>
-    )
-  }
-  return <div className={className}>{content}</div>
-}
-
-/** Segmented control for theme selection — writes to the theme store. */
-function ThemeSelector() {
-  const theme = useTheme((s) => s.theme)
-  const setTheme = useTheme((s) => s.setTheme)
-  const options: { value: ThemeChoice; label: string }[] = [
-    { value: 'system', label: 'Sistema' },
-    { value: 'light', label: 'Claro' },
-    { value: 'dark', label: 'Oscuro' },
-  ]
-  return (
-    <div className="flex items-center rounded-md border border-border p-0.5">
-      {options.map((opt) => (
-        <button
-          key={opt.value}
-          type="button"
-          onClick={() => setTheme(opt.value)}
-          className={`rounded px-2 py-0.5 text-[11px] transition-colors ${
-            theme === opt.value
-              ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          {opt.label}
-        </button>
-      ))}
-    </div>
-  )
-}
-
-// ── Page ─────────────────────────────────────────────────────
 
 export default function SettingsPage() {
-  const [panel, setPanel] = useState<'profile' | 'export' | 'import' | null>(null)
+  const [panel, setPanel] = useState<'profile' | 'export' | null>(null)
   const [profileName, setProfileName] = useState('')
+  const [exportRange, setExportRange] = useState<ExportRange>('all')
   const navigate = useNavigate()
-  const categoriesQ = useCategories()
+
   const accountsQ = useAccounts()
-  const budgetsQ = useBudgets()
+  const categoriesQ = useCategories()
+  const transactionsQ = useTransactions()
+
   const user = useAuth((s) => s.user)
   const signOut = useAuth((s) => s.signOut)
   const updateProfile = useAuth((s) => s.updateProfile)
 
-  const categoryCount = categoriesQ.isLoading
-    ? 'Cargando…'
-    : categoriesQ.isError
-      ? 'Error'
-      : `${categoriesQ.data?.length ?? 0}`
-  const accountCount = accountsQ.isLoading
-    ? 'Cargando…'
-    : accountsQ.isError
-      ? 'Error'
-      : `${accountsQ.data?.length ?? 0}`
-  const budgetCount = budgetsQ.isLoading
-    ? 'Cargando…'
-    : budgetsQ.isError
-      ? 'Error'
-      : `${budgetsQ.data?.length ?? 0}`
+  const theme = useTheme((s) => s.theme)
+  const setTheme = useTheme((s) => s.setTheme)
 
-  const displayName = profileName || user?.name || 'Usuario Demo'
-  const displayEmail = user?.email ?? 'demo@budg.app'
+  const defaultAccountId = usePreferences((s) => s.defaultAccountId)
+  const setDefaultAccountId = usePreferences((s) => s.setDefaultAccountId)
+  const showToast = useToastStore((s) => s.show)
+
+  const accounts = useMemo(() => accountsQ.data ?? [], [accountsQ.data])
+  const activeAccounts = useMemo(() => accounts.filter((account) => account.isActive), [accounts])
+  const resolvedDefaultAccountId = resolveDefaultAccountId(accounts, defaultAccountId)
+
+  const displayName = user?.name?.trim() || 'Tu cuenta'
+  const displayEmail = user?.email ?? ''
   const initial = displayName.charAt(0).toUpperCase()
 
   const openProfilePanel = () => {
@@ -181,161 +76,187 @@ export default function SettingsPage() {
     navigate('/login', { replace: true })
   }
 
+  const handleExportCsv = () => {
+    const currentDate = today()
+    const { csv, count } = buildTransactionsCsv(
+      transactionsQ.data ?? [],
+      accounts,
+      categoriesQ.data ?? [],
+      exportRange,
+      currentDate,
+    )
+    downloadCsvFile(csv, `budg-movimientos-${currentDate}.csv`)
+    setPanel(null)
+    showToast(
+      count === 0
+        ? 'Archivo CSV descargado (sin movimientos en el rango)'
+        : `Exportaste ${count} ${count === 1 ? 'movimiento' : 'movimientos'}`,
+    )
+  }
+
   return (
-    <>
-      <Header
-        title="Ajustes"
-        subtitle="Configuración"
-        showSettings={false}
-        action={
-          <Button size="sm" onClick={openProfilePanel}>
-            Editar perfil
-          </Button>
-        }
-      />
-      <div className="space-y-3.5 py-3">
-        {/* Perfil */}
-        <div className="space-y-2">
-          <SectionHeader title="Perfil" description="Información de usuario y sesión" />
-          <Card className="overflow-hidden">
-            {/* Avatar + email block */}
-            <div className="flex items-center gap-3 p-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary">
-                {initial}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{displayName}</p>
-                <p className="truncate text-[11px] text-muted-foreground">{displayEmail}</p>
-              </div>
-              <Badge variant="muted">Demo</Badge>
+    <div className="space-y-6 pb-8">
+      {/* Header */}
+      <header className="flex min-h-[44px] items-center gap-1 pt-2">
+        <Link
+          to="/more"
+          aria-label="Volver"
+          className="-ml-2.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--fg)] transition-transform active:scale-95 motion-reduce:transition-none sm:hidden"
+        >
+          <ChevronLeft className="h-6 w-6" aria-hidden="true" />
+        </Link>
+        <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold tracking-[-0.02em] text-[var(--fg)]">
+          Ajustes
+        </h1>
+      </header>
+
+      {/* Profile Card (tappable to edit display name) */}
+      <button
+        type="button"
+        aria-label="Editar perfil"
+        onClick={openProfilePanel}
+        className="flex w-full items-center gap-3 rounded-[20px] bg-[var(--surf)] p-[18px] text-left transition-transform active:scale-[0.99] motion-reduce:transition-none"
+      >
+        <span
+          aria-hidden="true"
+          className="grid h-[52px] w-[52px] shrink-0 place-items-center rounded-full bg-[var(--cir)] text-[20px] font-semibold text-[var(--ciri)]"
+        >
+          {initial}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[16px] font-semibold text-[var(--fg)]">
+            {displayName}
+          </span>
+          {displayEmail && (
+            <span className="block truncate text-[13px] text-[var(--mut)]">{displayEmail}</span>
+          )}
+        </span>
+        <ChevronRight className="h-[18px] w-[18px] shrink-0 text-[var(--mut)]" aria-hidden="true" />
+      </button>
+
+      {/* Apariencia */}
+      <section className="space-y-2.5">
+        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+          Apariencia
+        </h2>
+        <div className="grid grid-cols-3 gap-2">
+          {THEME_OPTIONS.map((opt) => {
+            const selected = theme === opt.value
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => setTheme(opt.value)}
+                className="rounded-[20px] bg-[var(--surf)] px-2 pb-3 pt-2 text-center text-[13px] font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
+                style={{
+                  boxShadow: selected ? 'inset 0 0 0 2px var(--fg)' : 'inset 0 0 0 2px transparent',
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="mb-2 flex h-[84px] items-end justify-center gap-1 rounded-[13px] p-3.5"
+                  style={{ background: opt.previewBg }}
+                >
+                  <span className="h-[40%] w-2 rounded-[3px] bg-[var(--pizv)]" />
+                  <span className="h-[90%] w-2 rounded-[3px] bg-[var(--salv)]" />
+                  <span className="h-[60%] w-2 rounded-[3px] bg-[var(--ocrv)]" />
+                  <span className="h-[75%] w-2 rounded-[3px] bg-[var(--terrv)]" />
+                </span>
+                {opt.label}
+              </button>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* Al registrar */}
+      <section className="space-y-2.5">
+        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+          Al registrar
+        </h2>
+        <div className="rounded-[20px] bg-[var(--surf)] px-[18px] pb-4 pt-3">
+          <p className="mb-2.5 text-[13px] text-[var(--mut)]">Cuenta que ya viene elegida</p>
+          {accountsQ.isLoading ? (
+            <p className="text-xs text-[var(--mut)]">Cargando cuentas…</p>
+          ) : accountsQ.isError ? (
+            <p role="alert" className="text-xs text-[var(--neg)]">
+              No se pudieron cargar las cuentas.
+            </p>
+          ) : activeAccounts.length === 0 ? (
+            <p className="text-xs text-[var(--mut)]">Aún no tienes cuentas activas.</p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Cuenta predeterminada">
+              {activeAccounts.map((account) => {
+                const selected = resolvedDefaultAccountId === account.id
+                return (
+                  <button
+                    key={account.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setDefaultAccountId(account.id)}
+                    className={`min-h-[44px] max-w-full truncate rounded-full px-4 text-[13px] font-semibold transition-colors ${
+                      selected
+                        ? 'bg-[var(--fg)] text-[var(--inv)]'
+                        : 'bg-[var(--ctrl)] text-[var(--fg)] hover:bg-[var(--line)]/60'
+                    }`}
+                  >
+                    {account.name}
+                  </button>
+                )
+              })}
             </div>
-            <Separator />
-            <div className="px-3">
-              <SettingsRow icon={User} label="Estado de sesión">
-                <Badge variant="muted">Sesión local</Badge>
-              </SettingsRow>
-              <SettingsRow icon={ShieldCheck} label="Supabase Auth">
-                <Badge accent="yellow">Próximamente</Badge>
-              </SettingsRow>
-            </div>
-          </Card>
+          )}
         </div>
+      </section>
 
-        {/* Preferencias */}
-        <div className="space-y-2">
-          <SectionHeader title="Preferencias" description="Personalización de la experiencia" />
-          <Card className="divide-y divide-border px-3">
-            <SettingsRow icon={Coins} label="Moneda principal">
-              <Badge accent="green">MXN</Badge>
-            </SettingsRow>
-            <SettingsRow icon={Palette} label="Tema">
-              <ThemeSelector />
-            </SettingsRow>
-            <SettingsRow icon={Languages} label="Idioma">
-              <Badge variant="muted">Español</Badge>
-            </SettingsRow>
-            <SettingsRow icon={Calendar} label="Formato de fecha">
-              <Badge variant="outline">DD/MM/AAAA</Badge>
-            </SettingsRow>
-          </Card>
+      {/* General */}
+      <section className="space-y-2.5">
+        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">General</h2>
+        <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1">
+          <div className="flex min-h-[54px] items-center justify-between gap-3">
+            <span className="font-medium text-[var(--fg)]">Moneda</span>
+            <span className="text-[var(--mut)]">Peso mexicano</span>
+          </div>
+          <div className="flex min-h-[54px] items-center justify-between gap-3">
+            <span className="font-medium text-[var(--fg)]">Idioma</span>
+            <span className="text-[var(--mut)]">Español</span>
+          </div>
+          <div className="flex min-h-[54px] items-center justify-between gap-3">
+            <span className="font-medium text-[var(--fg)]">Formato de fecha</span>
+            <span className="text-[var(--mut)]">DD/MM/AAAA</span>
+          </div>
         </div>
+      </section>
 
-        {/* Categorías */}
-        <div className="space-y-2">
-          <SectionHeader title="Categorías" description="Clasificación de transacciones" />
-          <Card className="divide-y divide-border px-3">
-            <NavRow
-              icon={Tags}
-              label="Gestionar categorías"
-              badge={categoryCount}
-              badgeErrorLabel={categoriesQ.isError ? 'Error al cargar categorías' : undefined}
-              to="/categories"
-            />
-            <NavRow
-              icon={PieChart}
-              label="Gestionar presupuestos"
-              badge={budgetCount}
-              badgeErrorLabel={budgetsQ.isError ? 'Error al cargar presupuestos' : undefined}
-              to="/budgets"
-            />
-          </Card>
-        </div>
+      {/* Tus datos */}
+      <section className="space-y-2.5">
+        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">Tus datos</h2>
+        <button
+          type="button"
+          onClick={() => setPanel('export')}
+          className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--fg)] transition-transform hover:bg-[var(--line)]/60 active:scale-[0.98] motion-reduce:transition-none"
+        >
+          Exportar CSV
+        </button>
+      </section>
 
-        {/* Reglas automáticas */}
-        <div className="space-y-2">
-          <SectionHeader
-            title="Reglas automáticas"
-            description="Automatiza la categorización de transacciones"
-          />
-          <Card className="divide-y divide-border px-3">
-            <NavRow icon={Zap} label="Reglas de categorización" to="/rules" />
-            <SettingsRow icon={Tags} label="Categorías automáticas">
-              <Badge accent="yellow">Próximamente</Badge>
-            </SettingsRow>
-          </Card>
-        </div>
-
-        {/* Datos */}
-        <div className="space-y-2">
-          <SectionHeader title="Datos" description="Gestión y respaldo de información" />
-          <Card className="divide-y divide-border px-3">
-            <NavRow
-              icon={Wallet}
-              label="Cuentas registradas"
-              badge={accountCount}
-              badgeErrorLabel={accountsQ.isError ? 'Error al cargar cuentas' : undefined}
-              to="/accounts"
-            />
-            <SettingsRow icon={Download} label="Exportar datos">
-              <Button variant="outline" size="sm" onClick={() => setPanel('export')}>
-                CSV
-              </Button>
-            </SettingsRow>
-            <SettingsRow icon={Upload} label="Importar datos">
-              <Button variant="outline" size="sm" onClick={() => setPanel('import')}>
-                Importar
-              </Button>
-            </SettingsRow>
-          </Card>
-        </div>
-
-        {/* Seguridad */}
-        <div className="space-y-2">
-          <SectionHeader title="Seguridad" description="Autenticación y acceso" />
-          <Card className="divide-y divide-border px-3">
-            <SettingsRow icon={ShieldCheck} label="Autenticación">
-              <Badge accent="yellow">Supabase Auth</Badge>
-            </SettingsRow>
-            <SettingsRow icon={Mail} label="Verificación de email">
-              <Badge variant="muted">Pendiente</Badge>
-            </SettingsRow>
-            <div className="py-2.5">
-              <Button variant="outline" size="sm" className="w-full" onClick={handleSignOut}>
-                <LogOut className="h-3.5 w-3.5" />
-                Cerrar sesión
-              </Button>
-            </div>
-          </Card>
-        </div>
-
-        {/* Información técnica */}
-        <div className="space-y-2">
-          <SectionHeader title="Información técnica" description="Detalles del sistema" />
-          <Card className="divide-y divide-border px-3">
-            <SettingsRow icon={Terminal} label="Modo de API">
-              <Badge variant="muted">Mock API</Badge>
-            </SettingsRow>
-            <SettingsRow icon={Code} label="Arquitectura">
-              <Badge variant="muted">Frontend only</Badge>
-            </SettingsRow>
-          </Card>
-        </div>
+      {/* Cerrar sesión */}
+      <div className="pt-2">
+        <button
+          type="button"
+          onClick={handleSignOut}
+          className="flex h-12 w-full items-center justify-center rounded-full text-[15px] font-semibold text-[var(--neg)] transition-colors hover:bg-[var(--ros)]/50 active:scale-[0.98] motion-reduce:transition-none"
+        >
+          Cerrar sesión
+        </button>
       </div>
 
+      {/* Edit Profile Modal */}
       <MockActionPanel
         open={panel === 'profile'}
         title="Editar perfil"
-        description="Actualiza tu nombre de usuario (se guarda en el navegador)."
+        description="Actualiza tu nombre visible."
         submitLabel="Guardar"
         submitting={false}
         onClose={() => setPanel(null)}
@@ -345,65 +266,43 @@ export default function SettingsPage() {
         }}
       >
         <div className="space-y-1.5">
-          <Label>Nombre</Label>
+          <Label htmlFor="settings-profile-name">Nombre</Label>
           <Input
-            placeholder="Usuario Demo"
+            id="settings-profile-name"
+            placeholder="Tu nombre"
             value={profileName}
             onChange={(e) => setProfileName(e.target.value)}
           />
         </div>
         <div className="space-y-1.5">
-          <Label>Email</Label>
-          <Input defaultValue={displayEmail} type="email" disabled />
+          <Label htmlFor="settings-profile-email">Correo</Label>
+          <Input id="settings-profile-email" defaultValue={displayEmail} type="email" disabled />
         </div>
       </MockActionPanel>
 
+      {/* Export CSV Modal */}
       <MockActionPanel
         open={panel === 'export'}
-        title="Exportar datos"
-        description="Prepara una exportación CSV/JSON de tus movimientos."
-        submitLabel="Preparar CSV"
+        title="Exportar CSV"
+        description="Descarga tus movimientos en formato CSV UTF-8 compatible con hojas de cálculo."
+        submitLabel="Descargar CSV"
         onClose={() => setPanel(null)}
-        onSubmit={() => setPanel(null)}
+        onSubmit={handleExportCsv}
       >
         <div className="space-y-1.5">
-          <Label>Rango</Label>
-          <select className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35">
-            <option>Mes actual</option>
-            <option>Últimos 3 meses</option>
-            <option>Todo el historial</option>
-          </select>
-        </div>
-        <div className="space-y-1.5">
-          <Label>Formato</Label>
-          <select className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35">
-            <option>CSV</option>
-            <option>JSON</option>
+          <Label htmlFor="export-range">Rango</Label>
+          <select
+            id="export-range"
+            value={exportRange}
+            onChange={(e) => setExportRange(e.target.value as ExportRange)}
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+          >
+            <option value="month">Mes actual</option>
+            <option value="3m">Últimos 3 meses</option>
+            <option value="all">Todo el historial</option>
           </select>
         </div>
       </MockActionPanel>
-
-      <MockActionPanel
-        open={panel === 'import'}
-        title="Importar datos"
-        description="Carga un archivo para validar el flujo de importación."
-        submitLabel="Validar archivo"
-        onClose={() => setPanel(null)}
-        onSubmit={() => setPanel(null)}
-      >
-        <div className="space-y-1.5">
-          <Label>Archivo</Label>
-          <Input type="file" />
-        </div>
-        <div className="space-y-1.5">
-          <Label>Tipo de datos</Label>
-          <select className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35">
-            <option>Movimientos</option>
-            <option>Cuentas</option>
-            <option>Presupuestos</option>
-          </select>
-        </div>
-      </MockActionPanel>
-    </>
+    </div>
   )
 }

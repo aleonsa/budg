@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import type { OAuthAuthorizationDetails, SupabaseClient } from '@supabase/supabase-js'
-import { Badge, Button, Card, Separator } from '@/components/ui'
+import { BudgLogo } from '@/components/common/BudgLogo'
 import { getSupabase } from '@/lib/supabase/client'
 import { useAuth } from '@/stores/auth'
 
@@ -22,13 +22,15 @@ function isSafeOAuthRedirectUrl(value: unknown): value is string {
 
 function ConsentShell({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--sidebar-bg))] p-4">
-      <div className="w-full max-w-[380px] space-y-3.5">
-        <div className="text-center">
-          <p className="text-xl font-semibold tracking-[-0.045em] text-foreground">budg</p>
-          <p className="mt-1 text-xs text-muted-foreground">Autorización de acceso</p>
+    <div className="flex min-h-screen items-center justify-center bg-[var(--bg)] p-4 text-[var(--fg)]">
+      <div className="w-full max-w-[380px] space-y-4">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <BudgLogo size={36} />
+          <p className="text-xs font-medium text-[var(--mut)]">Autorización de acceso</p>
         </div>
-        <Card className="p-4 shadow-[0_8px_28px_rgba(0,0,0,0.05)]">{children}</Card>
+        <div className="rounded-[22px] bg-[var(--surf)] p-5 shadow-[0_8px_28px_var(--sh)]">
+          {children}
+        </div>
       </div>
     </div>
   )
@@ -36,17 +38,18 @@ function ConsentShell({ children }: { children: ReactNode }) {
 
 function ConsentError({ message }: { message: string }) {
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <div className="space-y-1">
-        <h1 className="text-sm font-semibold text-foreground">No se pudo continuar</h1>
-        <p role="alert" className="text-xs leading-relaxed text-destructive">
+        <h1 className="text-base font-semibold text-[var(--fg)]">No se pudo continuar</h1>
+        <p role="alert" className="text-xs leading-relaxed text-[var(--neg)]">
           {message}
         </p>
       </div>
-      <Link to="/" className="block">
-        <Button variant="outline" className="w-full" asChild>
-          Volver al inicio
-        </Button>
+      <Link
+        to="/"
+        className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-sm font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
+      >
+        Volver al inicio
       </Link>
     </div>
   )
@@ -146,7 +149,7 @@ function ConsentFlow({
 
   if (state.kind === 'loading') {
     return (
-      <p role="status" className="py-4 text-center text-xs text-muted-foreground">
+      <p role="status" className="py-4 text-center text-xs text-[var(--mut)]">
         Cargando solicitud de autorización…
       </p>
     )
@@ -154,7 +157,7 @@ function ConsentFlow({
 
   if (state.kind === 'redirecting') {
     return (
-      <p role="status" className="py-4 text-center text-xs text-muted-foreground">
+      <p role="status" className="py-4 text-center text-xs text-[var(--mut)]">
         Redirigiendo…
       </p>
     )
@@ -170,36 +173,37 @@ function ConsentFlow({
   const scopes = details.scope.split(/\s+/).filter(Boolean)
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <div className="space-y-1">
-        <h1 className="text-sm font-semibold text-foreground">Autorizar a {clientName}</h1>
+        <h1 className="text-base font-semibold text-[var(--fg)]">Autorizar a {clientName}</h1>
         {details.client.uri && (
-          <p className="truncate text-[11px] text-muted-foreground">{details.client.uri}</p>
+          <p className="truncate text-xs text-[var(--mut)]">{details.client.uri}</p>
         )}
       </div>
 
       {userEmail && (
-        <div className="rounded-md bg-muted/50 px-2.5 py-2 text-xs">
-          <span className="text-muted-foreground">Cuenta: </span>
-          <span className="font-medium text-foreground">{userEmail}</span>
+        <div className="rounded-[14px] bg-[var(--bg)] px-3 py-2.5 text-xs">
+          <span className="text-[var(--mut)]">Cuenta: </span>
+          <span className="font-semibold text-[var(--fg)]">{userEmail}</span>
         </div>
       )}
 
-      <Separator />
-
-      <div className="space-y-2">
-        <p className="text-xs leading-relaxed text-foreground">
+      <div className="border-t border-[var(--line)]/60 pt-3.5">
+        <p className="text-xs leading-relaxed text-[var(--fg)]">
           Podrá leer tus finanzas y, con tu confirmación, modificarlas.
         </p>
 
         {scopes.length > 0 && (
-          <div className="space-y-1.5 pt-1">
-            <p className="text-[11px] font-medium text-muted-foreground">Permisos solicitados</p>
+          <div className="mt-3 space-y-1.5">
+            <p className="text-[11px] font-medium text-[var(--mut)]">Permisos solicitados</p>
             <div className="flex flex-wrap gap-1.5">
               {scopes.map((scope) => (
-                <Badge key={scope} variant="secondary">
+                <span
+                  key={scope}
+                  className="rounded-full bg-[var(--ctrl)] px-2.5 py-1 text-[11px] font-medium text-[var(--fg)]"
+                >
                   {scope}
-                </Badge>
+                </span>
               ))}
             </div>
           </div>
@@ -207,29 +211,28 @@ function ConsentFlow({
       </div>
 
       {actionError && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-xs text-[var(--neg)]">
           {actionError}
         </p>
       )}
 
-      <div className="flex gap-2 pt-1">
-        <Button
+      <div className="grid grid-cols-2 gap-2 pt-1">
+        <button
           type="button"
-          variant="outline"
-          className="flex-1"
           disabled={submitting !== null}
           onClick={() => void handleDecision('deny')}
+          className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-sm font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] disabled:opacity-50 motion-reduce:transition-none"
         >
           {submitting === 'deny' ? 'Rechazando…' : 'Rechazar'}
-        </Button>
-        <Button
+        </button>
+        <button
           type="button"
-          className="flex-1"
           disabled={submitting !== null}
           onClick={() => void handleDecision('approve')}
+          className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--fg)] text-sm font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-50 motion-reduce:transition-none"
         >
           {submitting === 'approve' ? 'Autorizando…' : 'Autorizar'}
-        </Button>
+        </button>
       </div>
     </div>
   )

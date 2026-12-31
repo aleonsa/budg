@@ -29,7 +29,7 @@ describe('Providers', () => {
 
     render(<Providers />)
 
-    expect(await screen.findByRole('textbox', { name: 'Email' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Iniciar sesión' })).toBeEnabled()
+    expect(await screen.findByRole('textbox', { name: 'Correo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Entrar' })).toBeEnabled()
   })
 })

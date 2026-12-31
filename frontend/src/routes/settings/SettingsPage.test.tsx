@@ -2,9 +2,11 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAccounts, useBudgets, useCategories } from '@/hooks/useQueries'
-import type { Account, Budget, Category } from '@/types'
+import { useAccounts, useCategories, useTransactions } from '@/hooks/useQueries'
+import { usePreferences } from '@/stores/preferences'
+import type { Account, Category, Transaction } from '@/types'
 import SettingsPage from './SettingsPage'
+import { buildTransactionsCsv } from './csv-export'
 
 const authState = vi.hoisted(() => ({
   user: { name: 'Ada Lovelace', email: 'ada@budg.test' } as { name: string; email: string } | null,
@@ -19,8 +21,8 @@ const themeState = vi.hoisted(() => ({
 
 vi.mock('@/hooks/useQueries', () => ({
   useAccounts: vi.fn(),
-  useBudgets: vi.fn(),
   useCategories: vi.fn(),
+  useTransactions: vi.fn(),
 }))
 
 vi.mock('@/stores/auth', () => ({
@@ -31,47 +33,54 @@ vi.mock('@/stores/theme', () => ({
   useTheme: (selector: (state: typeof themeState) => unknown) => selector(themeState),
 }))
 
-const categories: Category[] = Array.from({ length: 3 }, (_, index) => ({
-  id: `category-${index}`,
-  name: `Category ${index}`,
-  kind: 'expense' as const,
-  color: 'blue' as const,
-  icon: 'Tag',
-  parentId: null,
-  isSystem: false,
-  order: index,
-}))
+const categories: Category[] = [
+  {
+    id: 'cat-food',
+    name: 'Comida',
+    kind: 'expense',
+    color: 'orange',
+    icon: 'Utensils',
+    parentId: null,
+    isSystem: true,
+    order: 0,
+  },
+]
 
 const accounts: Account[] = [
   {
-    id: 'one',
-    name: 'One',
+    id: 'acc-debit',
+    name: 'Débito',
     type: 'debit',
-    institution: 'Bank',
+    institution: 'BBVA',
     last4: '1111',
     currency: 'MXN',
-    balance: 0,
+    balance: 100_000,
     isActive: true,
   },
   {
-    id: 'two',
-    name: 'Two',
-    type: 'debit',
-    institution: 'Bank',
+    id: 'acc-credit',
+    name: 'Crédito',
+    type: 'credit',
+    institution: 'Banamex',
     last4: '2222',
     currency: 'MXN',
-    balance: 0,
+    balance: 50_000,
     isActive: true,
   },
 ]
 
-const budgets: Budget[] = [
+const sampleTransactions: Transaction[] = [
   {
-    id: 'one',
-    categoryId: 'category-0',
-    amount: 10000,
-    period: 'monthly',
-    startDate: '2026-01-01',
+    id: 'tx-1',
+    accountId: 'acc-credit',
+    type: 'expense',
+    amount: 18_550,
+    categoryId: 'cat-food',
+    date: '2026-12-10',
+    description: '=SUM(A1), "Tacos"',
+    merchant: 'El Güero',
+    isReconciled: false,
+    createdAt: '2026-12-10',
   },
 ]
 
@@ -82,9 +91,10 @@ function setQueries() {
   vi.mocked(useAccounts).mockReturnValue({ data: accounts, isLoading: false } as ReturnType<
     typeof useAccounts
   >)
-  vi.mocked(useBudgets).mockReturnValue({ data: budgets, isLoading: false } as ReturnType<
-    typeof useBudgets
-  >)
+  vi.mocked(useTransactions).mockReturnValue({
+    data: sampleTransactions,
+    isLoading: false,
+  } as ReturnType<typeof useTransactions>)
 }
 
 function Location() {
@@ -112,105 +122,49 @@ function renderPage() {
 describe('SettingsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    window.localStorage.clear()
+    usePreferences.setState({ defaultAccountId: null })
     authState.user = { name: 'Ada Lovelace', email: 'ada@budg.test' }
     themeState.theme = 'system'
     setQueries()
   })
 
-  it('shows profile identity and live resource counts', () => {
+  it('shows clean profile identity without legacy demo badges and hides Importar', () => {
     renderPage()
 
     expect(screen.getByText('Ada Lovelace')).toBeInTheDocument()
     expect(screen.getByText('ada@budg.test')).toBeInTheDocument()
-    expect(screen.getByText('A', { selector: 'div' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Gestionar categorías 3/ })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Gestionar presupuestos 1/ })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Cuentas registradas 2/ })).toBeInTheDocument()
+    expect(screen.queryByText('Demo')).not.toBeInTheDocument()
+    expect(screen.queryByText('Mock API')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Importar' })).not.toBeInTheDocument()
   })
 
-  it('shows loading count badges while query data is pending', () => {
-    vi.mocked(useCategories).mockReturnValue({ data: undefined, isLoading: true } as ReturnType<
-      typeof useCategories
-    >)
-    vi.mocked(useAccounts).mockReturnValue({ data: undefined, isLoading: true } as ReturnType<
-      typeof useAccounts
-    >)
-    vi.mocked(useBudgets).mockReturnValue({ data: undefined, isLoading: true } as ReturnType<
-      typeof useBudgets
-    >)
+  it('lets the user choose and persist the default capture account', async () => {
+    const user = userEvent.setup()
     renderPage()
 
-    expect(screen.getByRole('link', { name: /Gestionar categorías Cargando…/ })).toBeInTheDocument()
-    expect(
-      screen.getByRole('link', { name: /Gestionar presupuestos Cargando…/ }),
-    ).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Cuentas registradas Cargando…/ })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Gestionar categorías 0/ })).not.toBeInTheDocument()
+    const debitBtn = screen.getByRole('button', { name: 'Débito' })
+    const creditBtn = screen.getByRole('button', { name: 'Crédito' })
+    expect(debitBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(creditBtn).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(creditBtn)
+    expect(usePreferences.getState().defaultAccountId).toBe('acc-credit')
+    expect(creditBtn).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('shows accessible dependency errors instead of zero counts while preserving local settings', async () => {
+  it('handles accounts error gracefully without breaking theme or profile actions', async () => {
     const user = userEvent.setup()
-    vi.mocked(useCategories).mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isError: true,
-      error: new Error('categories unavailable'),
-    } as ReturnType<typeof useCategories>)
     vi.mocked(useAccounts).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
-      error: new Error('accounts unavailable'),
     } as ReturnType<typeof useAccounts>)
-    vi.mocked(useBudgets).mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isError: true,
-      error: new Error('budgets unavailable'),
-    } as ReturnType<typeof useBudgets>)
     renderPage()
 
-    expect(screen.getByRole('alert', { name: 'Error al cargar categorías' })).toBeInTheDocument()
-    expect(screen.getByRole('alert', { name: 'Error al cargar cuentas' })).toBeInTheDocument()
-    expect(screen.getByRole('alert', { name: 'Error al cargar presupuestos' })).toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Gestionar categorías 0/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Gestionar presupuestos 0/ })).not.toBeInTheDocument()
-    expect(screen.queryByRole('link', { name: /Cuentas registradas 0/ })).not.toBeInTheDocument()
-    expect(screen.getByText('Ada Lovelace')).toBeInTheDocument()
-
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las cuentas.')
     await user.click(screen.getByRole('button', { name: 'Oscuro' }))
     expect(themeState.setTheme).toHaveBeenCalledWith('dark')
-    await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
-    expect(screen.getByRole('dialog', { name: 'Editar perfil' })).toBeInTheDocument()
-  })
-
-  it('shows anonymous defaults and zero counts after successful empty queries', async () => {
-    const user = userEvent.setup()
-    authState.user = null
-    vi.mocked(useCategories).mockReturnValue({
-      data: [] as Category[],
-      isLoading: false,
-    } as ReturnType<typeof useCategories>)
-    vi.mocked(useAccounts).mockReturnValue({
-      data: [] as Account[],
-      isLoading: false,
-    } as ReturnType<typeof useAccounts>)
-    vi.mocked(useBudgets).mockReturnValue({
-      data: [] as Budget[],
-      isLoading: false,
-    } as ReturnType<typeof useBudgets>)
-    renderPage()
-
-    expect(screen.getByText('Usuario Demo')).toBeInTheDocument()
-    expect(screen.getByText('demo@budg.app')).toBeInTheDocument()
-    expect(screen.getByText('U', { selector: 'div' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Gestionar categorías 0/ })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Gestionar presupuestos 0/ })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /Cuentas registradas 0/ })).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
-    expect(screen.getByPlaceholderText('Usuario Demo')).toHaveValue('')
-    expect(screen.getByDisplayValue('demo@budg.app')).toBeDisabled()
   })
 
   it('edits and trims the profile name while keeping email read-only', async () => {
@@ -218,47 +172,33 @@ describe('SettingsPage', () => {
     renderPage()
 
     await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
-    const nameInput = screen.getByPlaceholderText('Usuario Demo')
+    const nameInput = screen.getByRole('textbox', { name: 'Nombre' })
     expect(nameInput).toHaveValue('Ada Lovelace')
     expect(screen.getByDisplayValue('ada@budg.test')).toBeDisabled()
+
     await user.clear(nameInput)
     await user.type(nameInput, '  Grace Hopper  ')
     await user.click(screen.getByRole('button', { name: 'Guardar' }))
 
     expect(authState.updateProfile).toHaveBeenCalledWith({ name: 'Grace Hopper' })
-    expect(
-      screen.queryByText('Actualiza tu nombre de usuario (se guarda en el navegador).'),
-    ).not.toBeInTheDocument()
   })
 
-  it('closes a blank profile edit without updating the store', async () => {
+  it('ignores blank profile edits and discards cancelled edits', async () => {
     const user = userEvent.setup()
     renderPage()
 
     await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
-    await user.clear(screen.getByPlaceholderText('Usuario Demo'))
-    await user.type(screen.getByPlaceholderText('Usuario Demo'), '   ')
+    const nameInput = screen.getByRole('textbox', { name: 'Nombre' })
+    await user.clear(nameInput)
+    await user.type(nameInput, '   ')
     await user.click(screen.getByRole('button', { name: 'Guardar' }))
-
     expect(authState.updateProfile).not.toHaveBeenCalled()
-    expect(
-      screen.queryByText('Actualiza tu nombre de usuario (se guarda en el navegador).'),
-    ).not.toBeInTheDocument()
-  })
-
-  it('discards an edited profile when the user cancels', async () => {
-    const user = userEvent.setup()
-    renderPage()
 
     await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
-    await user.clear(screen.getByPlaceholderText('Usuario Demo'))
-    await user.type(screen.getByPlaceholderText('Usuario Demo'), 'New name')
+    await user.clear(screen.getByRole('textbox', { name: 'Nombre' }))
+    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Descartado')
     await user.click(screen.getByRole('button', { name: 'Cancelar' }))
-
     expect(authState.updateProfile).not.toHaveBeenCalled()
-    expect(
-      screen.queryByText('Actualiza tu nombre de usuario (se guarda en el navegador).'),
-    ).not.toBeInTheDocument()
   })
 
   it('sends each theme choice to the theme store', async () => {
@@ -267,51 +207,44 @@ describe('SettingsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Claro' }))
     await user.click(screen.getByRole('button', { name: 'Oscuro' }))
-    await user.click(screen.getByRole('button', { name: 'Sistema' }))
+    await user.click(screen.getByRole('button', { name: 'Automático' }))
 
     expect(themeState.setTheme).toHaveBeenNthCalledWith(1, 'light')
     expect(themeState.setTheme).toHaveBeenNthCalledWith(2, 'dark')
     expect(themeState.setTheme).toHaveBeenNthCalledWith(3, 'system')
   })
 
-  it('opens and completes export and import flows', async () => {
+  it('exports a real UTF-8 CSV from integer cents with formula-injection protection', async () => {
     const user = userEvent.setup()
+    const createObjectURL = vi.fn(() => 'blob:mock-csv')
+    const revokeObjectURL = vi.fn()
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+
+    const { csv, count } = buildTransactionsCsv(
+      sampleTransactions,
+      accounts,
+      categories,
+      'all',
+      '2026-12-18',
+    )
+    expect(count).toBe(1)
+    expect(csv.startsWith('\uFEFFFecha,Tipo,Descripción')).toBe(true)
+    expect(csv).toContain(
+      `2026-12-10,Gasto,"'=SUM(A1), ""Tacos""",El Güero,Comida,Crédito,185.50,MXN`,
+    )
+
     renderPage()
+    await user.click(screen.getByRole('button', { name: 'Exportar CSV' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Rango' }), 'month')
+    await user.click(screen.getByRole('button', { name: 'Descargar CSV' }))
 
-    await user.click(screen.getByRole('button', { name: 'CSV' }))
-    expect(
-      screen.getByText('Prepara una exportación CSV/JSON de tus movimientos.'),
-    ).toBeInTheDocument()
-    expect(screen.getAllByRole('combobox')).toHaveLength(2)
-    await user.selectOptions(screen.getAllByRole('combobox')[0], 'Todo el historial')
-    await user.selectOptions(screen.getAllByRole('combobox')[1], 'JSON')
-    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
-    expect(
-      screen.queryByText('Prepara una exportación CSV/JSON de tus movimientos.'),
-    ).not.toBeInTheDocument()
+    expect(createObjectURL).toHaveBeenCalledOnce()
+    expect(clickSpy).toHaveBeenCalledOnce()
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-csv')
 
-    await user.click(screen.getByRole('button', { name: 'CSV' }))
-    await user.click(screen.getByRole('button', { name: 'Preparar CSV' }))
-    expect(
-      screen.queryByText('Prepara una exportación CSV/JSON de tus movimientos.'),
-    ).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Importar' }))
-    expect(
-      screen.getByText('Carga un archivo para validar el flujo de importación.'),
-    ).toBeInTheDocument()
-    expect(document.querySelector('input[type="file"]')).toBeInTheDocument()
-    await user.selectOptions(screen.getByRole('combobox'), 'Presupuestos')
-    await user.click(screen.getByRole('button', { name: 'Cancelar' }))
-    expect(
-      screen.queryByText('Carga un archivo para validar el flujo de importación.'),
-    ).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Importar' }))
-    await user.click(screen.getByRole('button', { name: 'Validar archivo' }))
-    expect(
-      screen.queryByText('Carga un archivo para validar el flujo de importación.'),
-    ).not.toBeInTheDocument()
+    clickSpy.mockRestore()
+    vi.unstubAllGlobals()
   })
 
   it('signs out before replacing the current route with login', async () => {
@@ -322,19 +255,5 @@ describe('SettingsPage', () => {
 
     expect(authState.signOut).toHaveBeenCalledOnce()
     expect(screen.getByRole('status', { name: 'current path' })).toHaveTextContent('/login')
-  })
-
-  it.each([
-    ['Gestionar categorías', '/categories'],
-    ['Gestionar presupuestos', '/budgets'],
-    ['Reglas de categorización', '/rules'],
-    ['Cuentas registradas', '/accounts'],
-  ])('navigates from %s to %s', async (label, path) => {
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('link', { name: new RegExp(label) }))
-
-    expect(screen.getByRole('status', { name: 'current path' })).toHaveTextContent(path)
   })
 })
