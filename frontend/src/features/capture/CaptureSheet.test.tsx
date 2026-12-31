@@ -525,16 +525,17 @@ describe('CaptureSheet', () => {
     expect(onSubmit).toHaveBeenCalledOnce()
     expect(onSubmit.mock.calls[0][0].msiInstallmentCount).toBeUndefined()
 
-    // Case 2: Valid MSI in text ("tele 8999 a 12 msi") without credit card must NOT save without MSI silently
+    // Case 2: Valid MSI in text ("tele 8999 a 12 msi") without credit card must NOT offer debit for MSI nor save silently
     await user.clear(input)
     await user.type(input, 'tele 8999 a 12 msi')
-    await user.click(screen.getByRole('button', { name: /Usar Débito BBVA/i }))
+    expect(screen.queryByRole('button', { name: /Usar Débito BBVA/i })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Guardar' }))
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(screen.getAllByText(/tarjeta de crédito/i).length).toBeGreaterThan(0)
 
-    // Explicit opt-out via "Sin MSI" lets user save as regular expense
+    // Explicit opt-out via "Sin MSI" restores debit account confirmation and lets user save as regular expense
     await user.click(screen.getByRole('button', { name: 'Sin MSI' }))
+    await user.click(screen.getByRole('button', { name: /Usar Débito BBVA/i }))
     await user.click(screen.getByRole('button', { name: 'Guardar' }))
     expect(onSubmit).toHaveBeenCalledTimes(2)
     expect(onSubmit.mock.calls[1][0]).toMatchObject({
@@ -621,5 +622,111 @@ describe('CaptureSheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Casa' }))
 
     expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
+  it('Visual V1-V3: with MSI and 2 credit cards, never preselects or offers debit accounts and uses non-clipping flex-wrap pills', async () => {
+    const user = userEvent.setup()
+    const realAppAccounts: Account[] = [
+      {
+        id: 'acc-ahorro',
+        name: 'Ahorro',
+        type: 'debit',
+        institution: 'Nu',
+        last4: '1111',
+        currency: 'MXN',
+        balance: 500_000,
+        annualYieldBps: 900,
+        isActive: true,
+      },
+      {
+        id: 'acc-efectivo',
+        name: 'Efectivo',
+        type: 'debit',
+        institution: 'Banco',
+        last4: '0000',
+        currency: 'MXN',
+        balance: 100_000,
+        isActive: true,
+      },
+      {
+        id: 'acc-nomina',
+        name: 'Nómina',
+        type: 'debit',
+        institution: 'BBVA',
+        last4: '4021',
+        currency: 'MXN',
+        balance: 900_000,
+        isActive: true,
+      },
+      {
+        id: 'acc-tdc-1',
+        name: 'Crédito Oro',
+        type: 'credit',
+        institution: 'Banamex',
+        last4: '8830',
+        currency: 'MXN',
+        creditLimit: 3_000_000,
+        availableCredit: 2_500_000,
+        balanceTrackingEnabled: true,
+        isActive: true,
+      },
+      {
+        id: 'acc-tdc-2',
+        name: 'Nu Crédito',
+        type: 'credit',
+        institution: 'Nu',
+        last4: '9911',
+        currency: 'MXN',
+        creditLimit: 2_000_000,
+        availableCredit: 1_800_000,
+        balanceTrackingEnabled: true,
+        isActive: true,
+      },
+      {
+        id: 'acc-tdc-untracked',
+        name: 'Vieja TDC',
+        type: 'credit',
+        institution: 'HSBC',
+        last4: '7777',
+        currency: 'MXN',
+        creditLimit: 1_000_000,
+        availableCredit: 1_000_000,
+        balanceTrackingEnabled: false,
+        isActive: true,
+      },
+    ]
+
+    const { onSubmit } = renderSheet({ accounts: realAppAccounts, transactions: [] })
+    await user.type(
+      screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
+      'tele 8999 a 12 msi',
+    )
+
+    // V1: Account pill must NOT preselect "Ahorro" or any debit account, and "Usar ..." buttons offer ONLY tracked credit cards
+    const accountSelect = screen.getByLabelText('Cuenta') as HTMLSelectElement
+    expect(accountSelect.value).toBe('')
+    expect(screen.queryByRole('button', { name: /Usar Ahorro/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Usar Efectivo/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Usar Nómina/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Usar Vieja TDC/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Usar Crédito Oro' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Usar Nu Crédito' })).toBeInTheDocument()
+
+    // V2: Context pills row uses flex-wrap instead of clipping overflow-x-auto + justify-center
+    const pillsRow = accountSelect.closest('div')?.parentElement
+    expect(pillsRow?.className).toContain('flex-wrap')
+    expect(pillsRow?.className).not.toContain('overflow-x-auto')
+
+    // Picking one of the tracked credit cards resolves account ambiguity and allows saving MSI
+    await user.click(screen.getByRole('button', { name: 'Usar Nu Crédito' }))
+    expect(accountSelect.value).toBe('acc-tdc-2')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        amount: 899_900,
+        accountId: 'acc-tdc-2',
+        msiInstallmentCount: 12,
+      }),
+    )
   })
 })
