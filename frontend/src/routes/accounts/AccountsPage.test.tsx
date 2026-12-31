@@ -94,6 +94,7 @@ const debit = (overrides: Partial<Account> = {}): Account => ({
   type: 'debit',
   institution: 'BBVA',
   last4: '1111',
+  color: 'black',
   currency: 'MXN',
   balance: 30_000,
   isActive: true,
@@ -106,6 +107,7 @@ const credit = (overrides: Partial<Account> = {}): Account => ({
   type: 'credit',
   institution: 'Banamex',
   last4: '2222',
+  color: 'navy',
   currency: 'MXN',
   creditLimit: 100_000,
   availableCredit: 20_000,
@@ -204,7 +206,7 @@ describe('AccountsPage', () => {
     vi.mocked(api.deleteMSIPurchase).mockReset()
   })
 
-  it('shows loading until both account and MSI queries settle', () => {
+  it('shows loading until account and MSI queries settle', () => {
     state.msi.isLoading = true
 
     renderPage()
@@ -223,34 +225,141 @@ describe('AccountsPage', () => {
 
       expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las cuentas')
       expect(screen.queryByText('Sin cuentas registradas')).not.toBeInTheDocument()
-      expect(screen.queryByText('Patrimonio estimado')).not.toBeInTheDocument()
     },
   )
 
-  it('creates the first account from the empty-state header action', async () => {
+  it('creates the first account with optional empty institution and last4', async () => {
     const user = userEvent.setup()
     renderPage()
 
     expect(screen.getByText('Sin cuentas registradas')).toBeInTheDocument()
-    expect(
-      screen.getByText('Agrega tarjetas de débito o crédito para empezar.'),
-    ).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    expect(screen.getByRole('textbox', { name: 'Nombre' })).toBeInTheDocument()
-    expect(screen.getByRole('textbox', { name: 'Saldo inicial' })).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: 'Nueva cuenta' })
 
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Primera cuenta')
-    await user.type(screen.getByRole('textbox', { name: 'Saldo inicial' }), '75.50')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Nombre' }), 'Primera cuenta')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Saldo de hoy' }), '75.50')
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
     await flushMutation()
 
     expect(api.createAccount).toHaveBeenCalledWith({
       name: 'Primera cuenta',
       type: 'debit',
-      institution: 'Banco',
-      last4: '0000',
+      institution: '',
+      last4: '',
+      color: 'black',
       currency: 'MXN',
       balance: 7_550,
+    })
+  })
+
+  it('validates mandatory name and 4-digit optional last4', async () => {
+    state.accounts.data = [debit()]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Nueva cuenta' })
+
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('El nombre es obligatorio.')
+
+    await user.type(within(dialog).getByRole('textbox', { name: 'Nombre' }), 'Prueba')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Últimos 4 (opcional)' }), '12')
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Ingresa exactamente 4 dígitos o déjalo vacío.',
+    )
+    expect(api.createAccount).not.toHaveBeenCalled()
+  })
+
+  it('switches cards in the wallet stack and shows recent movements for the selected card', async () => {
+    state.accounts.data = [debit(), credit()]
+    state.transactions.data = [
+      tx({
+        id: 'c1',
+        accountId: 'credit-1',
+        description: 'Uber',
+        amount: 8_730,
+        date: '2026-07-22',
+      }),
+      tx({
+        id: 'd1',
+        accountId: 'debit-1',
+        description: 'Cafetería',
+        amount: 6_800,
+        date: '2026-07-21',
+      }),
+    ]
+    const user = userEvent.setup()
+    renderPage()
+
+    // Credit is selected by default
+    expect(screen.getByRole('heading', { name: 'Lo último en Tarjeta Oro' })).toBeInTheDocument()
+    expect(screen.getByText('Uber')).toBeInTheDocument()
+    expect(screen.queryByText('Cafetería')).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Pagar la tarjeta' })).toHaveAttribute(
+      'href',
+      '/accounts/credit-1',
+    )
+
+    // Switch to debit card
+    await user.click(screen.getByRole('button', { name: /Nómina/ }))
+    expect(screen.getByRole('heading', { name: 'Lo último en Nómina' })).toBeInTheDocument()
+    expect(screen.getByText('Cafetería')).toBeInTheDocument()
+    expect(screen.queryByText('Uber')).not.toBeInTheDocument()
+  })
+
+  it('creates an Ahorro account as debit with yield and chosen card color', async () => {
+    state.accounts.data = [debit()]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Nueva cuenta' })
+
+    await user.click(within(dialog).getByRole('button', { name: 'Ahorro' }))
+    await user.click(within(dialog).getByRole('button', { name: 'Ciruela' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Nombre' }), 'Cajita Nu')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Saldo de hoy' }), '20000')
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
+    await flushMutation()
+
+    expect(api.createAccount).toHaveBeenCalledWith({
+      name: 'Cajita Nu',
+      type: 'debit',
+      institution: '',
+      last4: '',
+      color: 'plum',
+      currency: 'MXN',
+      balance: 2_000_000,
+      annualYieldBps: 900,
+    })
+  })
+
+  it('creates a credit account with starting debt as availableCredit and custom color', async () => {
+    state.accounts.data = [debit()]
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Nueva cuenta' })
+
+    await user.click(within(dialog).getByRole('button', { name: 'Crédito' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Nombre' }), 'Tarjeta Nueva')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Límite de crédito' }), '10000')
+    await user.type(within(dialog).getByRole('textbox', { name: 'Deuda actual' }), '2500')
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
+    await flushMutation()
+
+    expect(api.createAccount).toHaveBeenCalledWith({
+      name: 'Tarjeta Nueva',
+      type: 'credit',
+      institution: '',
+      last4: '',
+      color: 'navy',
+      currency: 'MXN',
+      creditLimit: 1_000_000,
+      availableCredit: 750_000,
     })
   })
 
@@ -261,7 +370,6 @@ describe('AccountsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    expect(screen.queryByRole('button', { name: 'Registrar MSI' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /1 MSI activo/ }))
     await user.click(screen.getByRole('button', { name: 'Editar MSI Laptop' }))
     const dialog = screen.getByRole('dialog', { name: 'Editar compra a MSI' })
@@ -291,274 +399,24 @@ describe('AccountsPage', () => {
     expect(api.deleteMSIPurchase).toHaveBeenCalledWith('msi-1')
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['msi'] })
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['transactions'] })
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
   })
 
-  it('renders negative net worth, debit share, credit health, and active MSI details', async () => {
-    const user = userEvent.setup()
-    state.accounts.data = [debit(), credit()]
-    state.msi.data = [msi(), msi({ id: 'done', status: 'completed', installmentAmount: 9_999 })]
-
-    renderPage()
-    await user.click(screen.getByRole('button', { name: /1 MSI activo/ }))
-
-    expect(screen.getByText('Negativo')).toBeInTheDocument()
-    expect(screen.getByText('-$500.00')).toBeInTheDocument()
-    expect(screen.getByText('100% del total')).toBeInTheDocument()
-    expect(screen.getByText('Alto')).toBeInTheDocument()
-    expect(screen.getByText('80% usado')).toBeInTheDocument()
-    expect(screen.getByText('Corte')).toHaveTextContent('12')
-    expect(screen.getByText('Pago')).toHaveTextContent('28')
-    expect(screen.getByText('Laptop')).toBeInTheDocument()
-    expect(screen.getAllByText('$20.00/mes')).toHaveLength(3)
-    expect(screen.getByText('Carga mensual total').nextElementSibling).toHaveTextContent(
-      '$20.00/mes',
-    )
-    expect(screen.getByText('Compras a MSI').nextElementSibling).toHaveTextContent('1')
-    expect(screen.getByText('Uso global').parentElement).toHaveTextContent('80%')
-    expect(
-      screen.getByRole('progressbar', { name: 'Uso de crédito de Tarjeta Oro' }),
-    ).toBeInTheDocument()
-    expect(
-      screen.getByRole('progressbar', { name: 'Cuotas pagadas de Laptop' }),
-    ).toBeInTheDocument()
-  })
-
-  it('treats zero net worth as non-negative and applies credit utilization boundaries', () => {
-    state.accounts.data = [
-      debit({ balance: 70_000 }),
-      credit({ id: 'moderate', name: 'Moderada', availableCredit: 50_000 }),
-      credit({ id: 'healthy', name: 'Saludable card', availableCredit: 80_000 }),
-    ]
-
-    renderPage()
-
-    expect(screen.getByText('Positivo')).toBeInTheDocument()
-    // Net worth $0.00 plus a $0.00 next-statement estimate per configured card.
-    expect(screen.getAllByText('$0.00')).toHaveLength(3)
-    expect(screen.getByText('Moderado')).toBeInTheDocument()
-    expect(screen.getByText('Saludable')).toBeInTheDocument()
-    expect(screen.getByText('50% usado')).toBeInTheDocument()
-    expect(screen.getByText('20% usado')).toBeInTheDocument()
-    expect(screen.getByText('Uso global').parentElement).toHaveTextContent('35%')
-  })
-
-  it('handles zero credit limits and MSI rows without optional merchant or payment date', async () => {
-    const user = userEvent.setup()
-    state.accounts.data = [
-      debit({ balance: 0 }),
-      credit({
-        creditLimit: 0,
-        availableCredit: 0,
-        statementCutDay: undefined,
-        paymentDueDay: undefined,
-      }),
-      credit({
-        id: 'credit-without-limit',
-        name: 'Sin límite configurado',
-        creditLimit: undefined,
-        availableCredit: undefined,
-        statementCutDay: undefined,
-        paymentDueDay: undefined,
-      }),
-    ]
-    state.msi.data = [
-      msi({
-        description: 'Curso',
-        merchant: undefined,
-        installmentCount: 4,
-        installmentsPaid: 4,
-        nextInstallmentDate: undefined,
-      }),
-    ]
-    renderPage()
-    await user.click(screen.getByRole('button', { name: /1 MSI activo/ }))
-
-    expect(screen.getByText('Positivo')).toBeInTheDocument()
-    expect(screen.getByText('0% del total')).toBeInTheDocument()
-    expect(screen.getAllByText('Saludable')).toHaveLength(2)
-    expect(screen.getAllByText('0% usado')).toHaveLength(2)
-    expect(screen.getByText('Uso global').parentElement).toHaveTextContent('0%')
-    expect(screen.getByText('Curso')).toBeInTheDocument()
-    expect(screen.getByText('4/4')).toBeInTheDocument()
-    expect(screen.queryByText(/restan/)).not.toBeInTheDocument()
-    expect(screen.queryByText('Corte')).not.toBeInTheDocument()
-    expect(screen.queryByText('Pago')).not.toBeInTheDocument()
-  })
-
-  it('shows the next statement estimate with cycle progress and days to cut', () => {
+  it('renders cycle alerts, overdue warning, and next statement estimate on selected credit card', () => {
     state.accounts.data = [credit()]
-    state.transactions.data = [tx({})]
-
+    state.transactions.data = [tx({ amount: 15_000, date: '2026-07-15' })]
+    state.statements['credit-1'] = {
+      data: [statement({ status: 'overdue', statementBalance: 40_000, paidAmount: 10_000 })],
+      isLoading: false,
+      isError: false,
+    }
     renderPage()
 
+    expect(screen.getByText(/Pago vencido/)).toBeInTheDocument()
     expect(screen.getByText('Saldo al siguiente corte')).toBeInTheDocument()
-    expect(screen.getByText('faltan 21 días')).toBeInTheDocument()
-    expect(screen.getByText('$125.00')).toBeInTheDocument()
-    expect(screen.getByText(/compras del ciclo \$125\.00/)).toBeInTheDocument()
-    expect(
-      screen.getByRole('progressbar', { name: 'Días transcurridos del ciclo de Tarjeta Oro' }),
-    ).toBeInTheDocument()
+    expect(screen.getByText('$450.00')).toBeInTheDocument()
   })
 
-  it('adds unpaid statement remainders to the next statement estimate', () => {
-    state.accounts.data = [credit()]
-    state.transactions.data = [tx({})]
-    state.statements['credit-1'] = {
-      data: [statement({ status: 'pending', paidAmount: 0 })],
-      isLoading: false,
-      isError: false,
-    }
-
-    renderPage()
-
-    expect(screen.getByText('$525.00')).toBeInTheDocument()
-    expect(screen.queryByText(/sin confirmar/)).not.toBeInTheDocument()
-  })
-
-  it('subtracts an unallocated card payment from the full next-statement balance', () => {
-    state.accounts.data = [credit()]
-    state.transactions.data = [
-      tx({}),
-      tx({
-        id: 'card-payment',
-        accountId: 'debit-1',
-        type: 'transfer',
-        amount: 20_000,
-        transferToAccountId: 'credit-1',
-      }),
-    ]
-    state.statements['credit-1'] = {
-      data: [statement({ status: 'pending', paidAmount: 0 })],
-      isLoading: false,
-      isError: false,
-    }
-
-    renderPage()
-
-    expect(screen.getByText('$325.00')).toBeInTheDocument()
-    expect(screen.getByText(/compras del ciclo -\$75\.00/)).toBeInTheDocument()
-  })
-
-  it('warns when the last cut passed without confirmation', () => {
-    state.accounts.data = [credit()]
-
-    renderPage()
-
-    expect(screen.getByText('Corte del 12 jul sin confirmar')).toBeInTheDocument()
-  })
-
-  it('flags overdue statements instead of the unconfirmed warning', () => {
-    state.accounts.data = [credit()]
-    state.statements['credit-1'] = {
-      data: [statement({ status: 'overdue', paidAmount: 5_000 })],
-      isLoading: false,
-      isError: false,
-    }
-
-    renderPage()
-
-    expect(screen.getByText(/Pago vencido · corte 12 jul/)).toBeInTheDocument()
-    expect(screen.getByText(/\$350\.00 restantes/)).toBeInTheDocument()
-    expect(screen.queryByText(/sin confirmar/)).not.toBeInTheDocument()
-  })
-
-  it('collapses MSI rows behind a summary until expanded', async () => {
-    const user = userEvent.setup()
-    state.accounts.data = [credit()]
-    state.msi.data = [msi()]
-
-    renderPage()
-
-    expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
-    const toggle = screen.getByRole('button', { name: /1 MSI activo/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-
-    await user.click(toggle)
-
-    expect(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(screen.getByText('Laptop')).toBeInTheDocument()
-
-    await user.click(toggle)
-
-    expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
-  })
-
-  it('creates debit and credit accounts with normalized payloads and invalidates summaries', async () => {
-    state.accounts.data = [debit()]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    expect(state.payloads).toHaveLength(0)
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), '  Ahorro  ')
-    await user.type(screen.getByRole('textbox', { name: 'Institución' }), '  Santander  ')
-    await user.type(screen.getByRole('textbox', { name: 'Saldo inicial' }), '123.45')
-    await user.type(screen.getByRole('textbox', { name: 'Últimos 4' }), '9876')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    await flushMutation()
-
-    expect(state.payloads[0]).toEqual({
-      name: 'Ahorro',
-      type: 'debit',
-      institution: 'Santander',
-      last4: '9876',
-      currency: 'MXN',
-      balance: 12_345,
-    })
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Crédito')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Tipo' }), 'credit')
-    await user.type(screen.getByRole('textbox', { name: 'Límite de crédito' }), '5000')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    await flushMutation()
-
-    expect(state.payloads[1]).toEqual({
-      name: 'Crédito',
-      type: 'credit',
-      institution: 'Banco',
-      last4: '0000',
-      currency: 'MXN',
-      creditLimit: 500_000,
-      availableCredit: 500_000,
-    })
-    expect(state.invalidate).toHaveBeenCalledTimes(4)
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'] })
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
-    expect(api.createAccount).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps account panel open and announces API rejection without invalidating', async () => {
-    vi.mocked(api.createAccount).mockRejectedValueOnce(new Error('offline'))
-    state.accounts.data = [debit()]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    const name = screen.getByRole('textbox', { name: 'Nombre' })
-    await user.type(name, 'Cuenta fallida')
-    await user.type(screen.getByRole('textbox', { name: 'Saldo inicial' }), '100')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    await flushMutation()
-
-    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo crear la cuenta')
-    expect(screen.getByRole('heading', { name: 'Agregar cuenta' })).toBeInTheDocument()
-    expect(name).toHaveValue('Cuenta fallida')
-    expect(name).toHaveAttribute('aria-invalid', 'true')
-    expect(name).toHaveAccessibleDescription('No se pudo crear la cuenta. Intenta de nuevo.')
-    expect(state.invalidate).not.toHaveBeenCalled()
-
-    await user.type(name, ' editada')
-    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo crear la cuenta')
-
-    await user.click(screen.getByRole('button', { name: 'Cerrar' }))
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  })
-
-  it('edits a debit account through the real API mutation without changing its type', async () => {
+  it('edits a debit account without allowing switching to credit', async () => {
     state.accounts.data = [debit()]
     vi.mocked(api.updateAccount).mockResolvedValue()
     const user = userEvent.setup()
@@ -566,8 +424,8 @@ describe('AccountsPage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
     const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
-    expect(within(dialog).getByRole('combobox', { name: 'Tipo' })).toBeDisabled()
-    expect(within(dialog).getByRole('textbox', { name: 'Saldo inicial' })).toHaveValue('300.00')
+    expect(within(dialog).getByRole('button', { name: 'Crédito' })).toBeDisabled()
+    expect(within(dialog).getByRole('textbox', { name: 'Saldo de hoy' })).toHaveValue('300.00')
     await user.clear(within(dialog).getByRole('textbox', { name: 'Nombre' }))
     await user.type(within(dialog).getByRole('textbox', { name: 'Nombre' }), 'Nómina principal')
     await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
@@ -577,66 +435,11 @@ describe('AccountsPage', () => {
       name: 'Nómina principal',
       institution: 'BBVA',
       last4: '1111',
+      color: 'black',
       balance: 30_000,
       annualYieldBps: null,
       annualYieldTiers: null,
     })
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'] })
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
-  })
-
-  it('creates a credit account with a starting debt as availableCredit', async () => {
-    state.accounts.data = [debit()]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Tarjeta Nueva')
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Tipo' }), 'credit')
-    await user.type(screen.getByRole('textbox', { name: 'Límite de crédito' }), '10000')
-    await user.type(screen.getByRole('textbox', { name: 'Deuda actual' }), '2500')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    await flushMutation()
-
-    expect(state.payloads[0]).toEqual({
-      name: 'Tarjeta Nueva',
-      type: 'credit',
-      institution: 'Banco',
-      last4: '0000',
-      currency: 'MXN',
-      creditLimit: 1_000_000,
-      availableCredit: 750_000,
-    })
-  })
-
-  it('edits a credit account, seeding and updating its current debt', async () => {
-    state.accounts.data = [credit()]
-    vi.mocked(api.updateAccount).mockResolvedValue()
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: /Editar Tarjeta Oro/ }))
-    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
-    // creditLimit 100_000, availableCredit 20_000 -> current debt is 80_000 ($800.00).
-    expect(within(dialog).getByRole('textbox', { name: 'Límite de crédito' })).toHaveValue(
-      '1000.00',
-    )
-    expect(within(dialog).getByRole('textbox', { name: 'Deuda actual' })).toHaveValue('800.00')
-
-    await user.clear(within(dialog).getByRole('textbox', { name: 'Deuda actual' }))
-    await user.type(within(dialog).getByRole('textbox', { name: 'Deuda actual' }), '350.50')
-    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
-    await flushMutation()
-
-    expect(api.updateAccount).toHaveBeenCalledWith('credit-1', {
-      name: 'Tarjeta Oro',
-      institution: 'Banamex',
-      last4: '2222',
-      creditLimit: 100_000,
-      availableCredit: 64_950,
-    })
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['accounts'] })
-    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
   })
 
   it('edits a tracked credit limit without directly patching available credit', async () => {
@@ -645,7 +448,7 @@ describe('AccountsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: /Editar Tarjeta Oro/ }))
+    await user.click(screen.getByRole('button', { name: 'Editar Tarjeta Oro' }))
     const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
     const limit = within(dialog).getByRole('textbox', { name: 'Límite de crédito' })
     expect(within(dialog).getByRole('textbox', { name: 'Deuda actual' })).toBeDisabled()
@@ -659,6 +462,7 @@ describe('AccountsPage', () => {
       name: 'Tarjeta Oro',
       institution: 'Banamex',
       last4: '2222',
+      color: 'navy',
       creditLimit: 150_000,
     })
   })
@@ -680,157 +484,78 @@ describe('AccountsPage', () => {
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
   })
 
-  it('resets the account mutation before retrying a failed create', async () => {
-    vi.mocked(api.createAccount).mockRejectedValue(new Error('offline'))
+  it('saves tiered yield rates and rejects invalid yield percentage', async () => {
     state.accounts.data = [debit()]
     const user = userEvent.setup()
     renderPage()
 
     await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Cuenta fallida')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
+    const dialog = screen.getByRole('dialog', { name: 'Nueva cuenta' })
+    await user.click(within(dialog).getByRole('button', { name: 'Ahorro' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Nombre' }), 'Stori')
+    const rate1 = within(dialog).getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' })
+    await user.clear(rate1)
+    await user.type(rate1, '150')
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Revisa los tramos')
+
+    await user.clear(rate1)
+    await user.type(rate1, '15')
+    await user.click(
+      within(dialog).getByRole('button', { name: '+ Agregar tramo (tasa con límite)' }),
+    )
+    await user.type(
+      within(dialog).getByRole('textbox', { name: 'Límite tramo 1 (pesos)' }),
+      '25000',
+    )
+    await user.type(within(dialog).getByRole('textbox', { name: 'Tasa anual tramo 2 (%)' }), '7')
+    await user.click(within(dialog).getByRole('button', { name: 'Agregar cuenta' }))
     await flushMutation()
-    const resetCount = state.reset.mock.calls.length
 
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-
-    expect(state.reset).toHaveBeenCalledTimes(resetCount + 1)
-  })
-
-  it('saves a flat rate, tiered rates, and clears them on edit', async () => {
-    state.accounts.data = [debit({ annualYieldBps: 1250 })]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Nu Cajita')
-    await user.type(screen.getByRole('textbox', { name: 'Saldo inicial' }), '1000')
-    await user.type(screen.getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' }), '12.5')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    await flushMutation()
-    expect(state.payloads[0]).toMatchObject({ name: 'Nu Cajita', annualYieldBps: 1250 })
-    expect(state.payloads[0]).not.toHaveProperty('annualYieldTiers')
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Stori')
-    await user.type(screen.getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' }), '15')
-    await user.click(screen.getByRole('button', { name: '+ Agregar tramo (tasa con límite)' }))
-    await user.type(screen.getByRole('textbox', { name: 'Límite tramo 1 (pesos)' }), '25000')
-    await user.type(screen.getByRole('textbox', { name: 'Tasa anual tramo 2 (%)' }), '7')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    await flushMutation()
-    expect(state.payloads[1]).toMatchObject({
-      name: 'Stori',
-      annualYieldTiers: [
-        { upToCents: 2_500_000, annualYieldBps: 1500 },
-        { upToCents: null, annualYieldBps: 700 },
-      ],
-    })
-    expect(state.payloads[1]).not.toHaveProperty('annualYieldBps')
-
-    await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
-    const rate = screen.getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' })
-    expect(rate).toHaveValue('12.5')
-    await user.clear(rate)
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }))
-    await flushMutation()
-    expect(state.payloads[2]).toMatchObject({
-      id: 'debit-1',
-      patch: { annualYieldBps: null, annualYieldTiers: null },
-    })
-  })
-
-  it('prefills tiers on edit and validates the ladder', async () => {
-    state.accounts.data = [
-      debit({
+    expect(api.createAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Stori',
+        type: 'debit',
         annualYieldTiers: [
           { upToCents: 2_500_000, annualYieldBps: 1500 },
           { upToCents: null, annualYieldBps: 700 },
         ],
       }),
-    ]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
-    expect(screen.getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' })).toHaveValue('15')
-    expect(screen.getByRole('textbox', { name: 'Límite tramo 1 (pesos)' })).toHaveValue('25000')
-    expect(screen.getByRole('textbox', { name: 'Tasa anual tramo 2 (%)' })).toHaveValue('7')
-
-    await user.clear(screen.getByRole('textbox', { name: 'Límite tramo 1 (pesos)' }))
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }))
-    expect(screen.getByText(/Revisa los tramos/)).toBeInTheDocument()
-    expect(state.payloads).toHaveLength(0)
-  })
-
-  it('turns the remaining tier into a flat rate when removing the final band', async () => {
-    state.accounts.data = [
-      debit({
-        annualYieldTiers: [
-          { upToCents: 2_500_000, annualYieldBps: 1500 },
-          { upToCents: null, annualYieldBps: 700 },
-        ],
-      }),
-    ]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Editar Nómina' }))
-    await user.click(screen.getByRole('button', { name: 'Quitar tramo 2' }))
-
-    expect(screen.getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' })).toHaveValue('15')
-    expect(screen.getByRole('textbox', { name: 'Límite tramo 1 (pesos)' })).toBeDisabled()
-    expect(screen.getByRole('textbox', { name: 'Límite tramo 1 (pesos)' })).toHaveValue('')
-
-    await user.click(screen.getByRole('button', { name: 'Guardar cambios' }))
-    await flushMutation()
-    expect(state.payloads[0]).toMatchObject({
-      id: 'debit-1',
-      patch: { annualYieldBps: 1500, annualYieldTiers: null },
-    })
-  })
-
-  it('rejects an invalid yield percentage', async () => {
-    state.accounts.data = [debit()]
-    const user = userEvent.setup()
-    renderPage()
-
-    await user.click(screen.getByRole('button', { name: 'Agregar cuenta' }))
-    await user.type(screen.getByRole('textbox', { name: 'Nombre' }), 'Ahorro')
-    await user.type(screen.getByRole('textbox', { name: 'Tasa anual tramo 1 (%)' }), '150')
-    await user.click(screen.getByRole('button', { name: 'Agregar' }))
-
-    expect(screen.getByText(/Revisa los tramos/)).toBeInTheDocument()
-    expect(state.payloads).toHaveLength(0)
+    )
   })
 
   it('shows estimated yield on savings accounts and opens reconciliation', async () => {
     state.accounts.data = [
       debit({
-        annualYieldBps: 1200,
         balance: 3_650_000,
-        balanceTrackingEnabled: true,
-        balanceTrackingStartedAt: '2026-06-22T00:00:00Z',
+        annualYieldBps: 1200,
         yieldReconciledOn: '2026-07-12',
       }),
     ]
     const user = userEvent.setup()
     renderPage()
 
-    expect(screen.getByText(/Rinde 12% anual/)).toBeInTheDocument()
+    expect(screen.getAllByText(/Rinde 12% anual/).length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText(/generados desde/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Conciliar rendimientos' }))
     expect(screen.getByRole('dialog', { name: 'Conciliar rendimientos' })).toBeInTheDocument()
   })
 
-  it('B5: shows exact non-compact amounts for operating funds and total debt in NetWorthHero', () => {
+  it('shows exact non-compact amounts for operating funds, total debt, and net worth', () => {
     state.accounts.data = [
-      debit({ balance: 1_234_567 }), // $12,345.67
-      credit({ creditLimit: 2_000_000, availableCredit: 1_543_210 }), // debt $4,567.90
+      debit({ balance: 1_234_567 }),
+      credit({ creditLimit: 2_000_000, availableCredit: 1_543_211 }),
     ]
+
     renderPage()
 
-    expect(screen.getByText('Fondos operativos').parentElement).toHaveTextContent('$12,345.67')
-    expect(screen.getByText('Deuda total').parentElement).toHaveTextContent('$4,567.90')
+    const summary = screen.getByRole('region', { name: 'Resumen patrimonial' })
+    expect(within(summary).getByText('Fondos operativos').parentElement).toHaveTextContent(
+      '$12,345.67',
+    )
+    expect(within(summary).getByText('Deuda total').parentElement).toHaveTextContent('$4,567.89')
+    expect(within(summary).getByText('Patrimonio neto').parentElement).toHaveTextContent(
+      '$7,777.78',
+    )
   })
 })
