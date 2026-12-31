@@ -281,6 +281,60 @@ describe('StatementReconciliationPanel', () => {
     expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeEnabled()
   })
 
+  it('explains missing last4 clearly when account.last4 is empty and still blocks until confirmed', async () => {
+    const mismatched = reconciliation()
+    mismatched.statement.warnings = ['card_last4_mismatch']
+    vi.mocked(api.reconcileStatement).mockResolvedValue(mismatched)
+
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <StatementReconciliationPanel
+          open
+          onClose={vi.fn()}
+          account={{ ...card, last4: '' }}
+          debitAccounts={[debit]}
+          categories={categories}
+        />
+      </QueryClientProvider>,
+    )
+
+    const { user } = await uploadPdf()
+    await screen.findByText('2 faltantes')
+
+    expect(
+      screen.getByText(/no tiene últimos 4 dígitos guardados \(el PDF termina en 4321\)/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/••\)/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Registrar \d/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeDisabled()
+
+    await user.click(
+      screen.getByLabelText('Confirmo que este estado de cuenta (••4321) es de Joy.'),
+    )
+    expect(screen.getByRole('button', { name: 'Registrar 1 movimiento(s)' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeEnabled()
+  })
+
+  it('updates live bank difference to Todo cuadra and notes post-cut transactions', async () => {
+    const data = reconciliation()
+    data.onlyInBudg = [
+      { id: 'tx-post', date: '2026-07-10', type: 'expense', description: 'Uber', amount: 8_730 },
+    ]
+    vi.mocked(api.reconcileStatement).mockResolvedValue(data)
+    renderPanel()
+    const { user } = await uploadPdf()
+    await screen.findByText('2 faltantes')
+
+    expect(screen.getByText('Diferencia con el banco')).toBeInTheDocument()
+    expect(screen.getByText('Marca lo que falta para llegar a cero')).toBeInTheDocument()
+    expect(screen.getByText(/entra en el siguiente corte/)).toBeInTheDocument()
+
+    // Check the remaining unchecked payment movement
+    await user.click(screen.getByLabelText('Registrar SU ABONO...GRACIAS'))
+    expect(screen.getByText('Todo cuadra')).toBeInTheDocument()
+  })
+
   it('shows readable upload errors', async () => {
     vi.mocked(api.reconcileStatement).mockRejectedValue(
       new Error('Por ahora solo se soportan estados de cuenta de tarjeta Banamex.'),

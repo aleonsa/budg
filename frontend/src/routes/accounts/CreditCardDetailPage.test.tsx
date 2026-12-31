@@ -60,6 +60,7 @@ vi.mock('@/lib/api', () => ({
     enableBalanceTracking: vi.fn(),
     reconcileBalance: vi.fn(),
     createTransaction: vi.fn(),
+    updateAccount: vi.fn(),
   },
 }))
 
@@ -179,20 +180,19 @@ describe('CreditCardDetailPage', () => {
     vi.mocked(api.createTransaction)
       .mockReset()
       .mockResolvedValue(transaction({ type: 'transfer' }))
+    vi.mocked(api.updateAccount).mockReset().mockResolvedValue()
   })
 
   it('shows debt, open-cycle purchases, and Budg estimate for last cut', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Tarjeta Oro' })).toBeInTheDocument()
-    expect(screen.getByText('Deuda actual').nextElementSibling).toHaveTextContent('$800.00')
+    expect(screen.getByText('Debes hoy').nextElementSibling).toHaveTextContent('$800.00')
     expect(screen.getByText('Saldo estimado al corte').previousElementSibling).toHaveTextContent(
       '$175.00',
     )
     expect(screen.getByText('Compras netas al momento: $175.00')).toBeInTheDocument()
-    expect(screen.getByText('Estimación de Budg').previousElementSibling).toHaveTextContent(
-      '$300.00',
-    )
+    expect(screen.getByText(/Estimación de budg · \$300\.00/)).toBeInTheDocument()
     expect(screen.getByText('Saldo automático pendiente')).toBeInTheDocument()
     expect(screen.queryByText('Compra futura')).not.toBeInTheDocument()
     expect(
@@ -260,7 +260,7 @@ describe('CreditCardDetailPage', () => {
     expect(screen.getByRole('dialog', { name: 'Pagar tarjeta' })).toBeInTheDocument()
   })
 
-  it('collapses MSI purchases behind a summary until expanded', async () => {
+  it('shows MSI purchases with segmented progress and allows collapsing', async () => {
     state.msi = [
       msiPurchase({}),
       msiPurchase({ id: 'msi-2', description: 'Celular', installmentAmount: 8_000 }),
@@ -269,14 +269,13 @@ describe('CreditCardDetailPage', () => {
     renderPage()
 
     const toggle = screen.getByRole('button', { name: /Mostrar MSI de Tarjeta Oro/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
-
-    await user.click(toggle)
-
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Laptop')).toBeInTheDocument()
     expect(screen.getByText('Celular')).toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
   })
 
   it('confirms previous statement against bank amount', async () => {
@@ -342,7 +341,7 @@ describe('CreditCardDetailPage', () => {
     expect(api.enableBalanceTracking).toHaveBeenCalledWith('credit-1', 20_000)
   })
 
-  it('sends one idempotent payment transfer linked to statement', async () => {
+  it('lets user pick Mínimo, Sin intereses, or Todo and sends idempotent payment transfer', async () => {
     state.statements = [statement]
     state.accounts = [
       { ...credit, balanceTrackingEnabled: true },
@@ -351,7 +350,16 @@ describe('CreditCardDetailPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Pagar tarjeta' }))
+    // Switch to Mínimo and verify explanation + button label
+    await user.click(screen.getByRole('button', { name: /Mínimo/ }))
+    expect(
+      screen.getByText('Evitas el recargo, pero el resto genera intereses.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Registrar pago de $40.00' })).toBeInTheDocument()
+
+    // Switch back to Sin intereses ($300.00) and pay
+    await user.click(screen.getByRole('button', { name: /Sin intereses/ }))
+    await user.click(screen.getByRole('button', { name: 'Registrar pago de $300.00' }))
     const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
     expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('300')
     await user.click(within(dialog).getByRole('button', { name: 'Registrar pago' }))
@@ -397,8 +405,28 @@ describe('CreditCardDetailPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Conciliar con PDF' }))
-    const dialog = screen.getByRole('dialog', { name: 'Conciliar estado de cuenta' })
+    await user.click(screen.getByRole('button', { name: /Comparar con el PDF del banco/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Comparar con el banco' })
     expect(within(dialog).getByLabelText('Estado de cuenta (PDF)')).toBeInTheDocument()
+  })
+
+  it('omits empty last4 cleanly in header and edits card from Editar tarjeta button', async () => {
+    state.accounts = [{ ...credit, last4: '', institution: 'Banamex' }, debit]
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(screen.getByText('Banamex')).toBeInTheDocument()
+    expect(screen.queryByText(/••/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Editar tarjeta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    await user.type(within(dialog).getByRole('textbox', { name: 'Últimos 4 (opcional)' }), '9988')
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+
+    expect(api.updateAccount).toHaveBeenCalledWith(
+      'credit-1',
+      expect.objectContaining({ last4: '9988' }),
+    )
   })
 })

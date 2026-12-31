@@ -1,11 +1,14 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Check, TriangleAlert } from 'lucide-react'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
 import { Badge, Button, Label } from '@/components/ui'
 import { api } from '@/lib/api'
 import { formatDate } from '@/lib/date'
 import { formatMoney } from '@/lib/format'
+import { parseCaptureText } from '@/lib/local-parser'
 import { queryKeys } from '@/lib/query-keys'
+import { cn } from '@/lib/utils'
 import type { Account, Category, StatementMovement, StatementReconciliation } from '@/types'
 
 const WARNING_MESSAGES: Record<string, string> = {
@@ -14,12 +17,11 @@ const WARNING_MESSAGES: Record<string, string> = {
   credits_total_mismatch:
     'La suma de abonos leídos no cuadra con el total del PDF. Revisa la lista antes de registrar.',
   missing_totals: 'El PDF no trae totales de cargos y abonos para validar la lectura.',
-  card_last4_mismatch: 'La terminación de la tarjeta del PDF no coincide con esta cuenta.',
 }
 
 const INCOME_MODE = 'income'
 const selectClass =
-  'h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] disabled:opacity-50'
+  'h-11 w-full rounded-xl border border-input bg-[var(--surf)] px-3 text-[13px] text-[var(--fg)] disabled:opacity-50'
 
 interface Selection {
   include: boolean
@@ -40,6 +42,16 @@ function looksLikePayment(description: string): boolean {
   return /ABONO|PAGO|GRACIAS/i.test(description)
 }
 
+function suggestCategoryId(description: string, categories: Category[]): string {
+  if (categories.length === 0) return ''
+  const parsed = parseCaptureText(description, {
+    accounts: [],
+    categories,
+    kind: 'expense',
+  })
+  return parsed.categoryId ?? ''
+}
+
 /**
  * Builds selections for the missing movements, keeping any choice the user
  * already made for a line that is still missing after a re-run. Payments are
@@ -49,6 +61,7 @@ function looksLikePayment(description: string): boolean {
 function mergeSelections(
   result: StatementReconciliation,
   debitAccounts: Account[],
+  categories: Category[],
   previous: Record<number, Selection>,
 ): Record<number, Selection> {
   const selections: Record<number, Selection> = {}
@@ -59,9 +72,11 @@ function mergeSelections(
       continue
     }
     const isPayment = movement.direction === 'credit' && looksLikePayment(movement.description)
+    const suggestedCategory =
+      movement.direction === 'charge' ? suggestCategoryId(movement.description, categories) : ''
     selections[movement.line] = {
       include: !isPayment,
-      categoryId: '',
+      categoryId: suggestedCategory,
       creditMode: isPayment && debitAccounts[0] ? debitAccounts[0].id : INCOME_MODE,
     }
   }
@@ -79,6 +94,35 @@ function idempotencyKeyFor(
   movement: StatementMovement,
 ): string {
   return `stmt-${session}-${periodEnd}-${movement.line}-${movement.amount}`
+}
+
+function formatDayMonth(iso: string): string {
+  return new Date(`${iso}T00:00:00`).toLocaleDateString('es-MX', {
+    day: 'numeric',
+    month: 'short',
+  })
+}
+
+function cardMismatchWarningText(account: Account, pdfLast4: string): string {
+  const savedLast4 = account.last4.trim()
+  if (!savedLast4) {
+    return pdfLast4
+      ? `Esta cuenta no tiene últimos 4 dígitos guardados (el PDF termina en ${pdfLast4}). Confirma que corresponde a esta tarjeta.`
+      : 'Esta cuenta no tiene últimos 4 dígitos guardados. Confirma que el PDF corresponde a esta tarjeta.'
+  }
+  return pdfLast4
+    ? `La terminación de la tarjeta del PDF (••${pdfLast4}) no coincide con esta cuenta (••${savedLast4}).`
+    : `La terminación de la tarjeta del PDF no coincide con esta cuenta (••${savedLast4}).`
+}
+
+function cardMismatchConfirmLabel(account: Account, pdfLast4: string): string {
+  const savedLast4 = account.last4.trim()
+  if (!savedLast4) {
+    return pdfLast4
+      ? `Confirmo que este estado de cuenta (••${pdfLast4}) es de ${account.name}.`
+      : `Confirmo que este estado de cuenta es de ${account.name}.`
+  }
+  return `Confirmo que este estado de cuenta es de ${account.name} (••${savedLast4}).`
 }
 
 export function StatementReconciliationPanel({
@@ -101,7 +145,7 @@ export function StatementReconciliationPanel({
     mutationFn: (pdf: File) => api.reconcileStatement(account.id, pdf),
     onSuccess: (next) => {
       setResult(next)
-      setSelections((previous) => mergeSelections(next, debitAccounts, previous))
+      setSelections((previous) => mergeSelections(next, debitAccounts, categories, previous))
     },
   })
 
@@ -219,24 +263,52 @@ export function StatementReconciliationPanel({
 
   const expenseCategories = categories.filter((category) => category.kind === 'expense')
   const incomeCategories = categories.filter((category) => category.kind === 'income')
+  const categoryNameById = new Map(categories.map((category) => [category.id, category.name]))
   const money = (amount: number) => formatMoney(amount, account.currency)
 
   const installments = (result?.movements ?? []).filter(
     (movement) => movement.status === 'installment_unmatched',
   )
 
+  const unselectedDiffCents = missing
+    .filter((movement) => !selections[movement.line]?.include)
+    .reduce(
+      (sum, movement) =>
+        sum + (movement.direction === 'charge' ? movement.amount : -movement.amount),
+      0,
+    )
+  const diffDisplayCents = Math.abs(unselectedDiffCents)
+  const allMissingHandled = missing.length === selected.length
+  const totalMovementsCount = result
+    ? result.summary.matched +
+      result.summary.installmentsMatched +
+      result.summary.missing +
+      result.summary.installmentsUnmatched
+    : 0
+  const matchedWithSelected = result
+    ? result.summary.matched + result.summary.installmentsMatched + selected.length
+    : 0
+  const matchPercent =
+    totalMovementsCount > 0
+      ? Math.min(100, Math.round((matchedWithSelected / totalMovementsCount) * 100))
+      : 100
+
   return (
     <MockActionPanel
       open={open}
-      title="Conciliar estado de cuenta"
-      description="Sube el PDF de tu tarjeta. Budg lo lee en su servidor, no lo guarda ni lo envía a terceros."
+      title="Comparar con el banco"
+      description={
+        result
+          ? `Estado de cuenta del ${formatDate(result.statement.periodEnd)}. El PDF se lee en budg y no se guarda.`
+          : 'Sube el PDF de tu tarjeta. El PDF se lee en budg y no se guarda.'
+      }
       submitLabel={`Registrar ${selected.length} movimiento(s)`}
       submitting={apply.isPending || analyze.isPending}
       onClose={close}
       onSubmit={result && selected.length > 0 && !blockedByCard ? () => apply.mutate() : undefined}
     >
       {!result ? (
-        <div className="space-y-1.5">
+        <div className="space-y-2 rounded-[20px] bg-[var(--bg)] p-4">
           <Label htmlFor="statement-pdf">Estado de cuenta (PDF)</Label>
           <input
             id="statement-pdf"
@@ -252,22 +324,52 @@ export function StatementReconciliationPanel({
               setNotice('')
               analyze.mutate(picked)
             }}
-            className="block w-full text-xs file:mr-2 file:rounded-md file:border file:border-input file:bg-background file:px-2 file:py-1 file:text-xs"
+            className="block min-h-[44px] w-full text-xs text-[var(--fg)] file:mr-3 file:min-h-[44px] file:rounded-full file:border-0 file:bg-[var(--fg)] file:px-4 file:text-xs file:font-semibold file:text-[var(--inv)]"
           />
-          <p className="text-[11px] text-muted-foreground">
+          <p className="text-[12px] text-[var(--mut)]">
             Soportado: tarjetas de crédito Banamex (Joy, Oro, Platinum).
           </p>
-          {analyze.isPending && <p className="text-xs text-muted-foreground">Leyendo PDF…</p>}
+          {analyze.isPending && <p className="text-xs text-[var(--mut)]">Leyendo PDF…</p>}
           {analyze.error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-xs text-[var(--neg)]">
               {analyze.error.message}
             </p>
           )}
         </div>
       ) : (
-        <>
-          <div className="rounded-lg bg-muted p-2.5 text-[11px] text-muted-foreground">
-            <p className="font-medium text-foreground">
+        <div className="space-y-4">
+          {/* Difference hero card */}
+          <div className="rounded-[20px] bg-[var(--bg)] p-4 text-center">
+            <p className="text-[13px] text-[var(--mut)]">Diferencia con el banco</p>
+            <p
+              className={cn(
+                'mt-0.5 text-[38px] font-semibold leading-[1.12] tracking-[-0.04em] tabular-nums transition-colors',
+                allMissingHandled && diffDisplayCents === 0
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--fg)]',
+              )}
+            >
+              {money(diffDisplayCents)}
+            </p>
+            <p className="mt-0.5 text-[13px] font-medium text-[var(--fg)]">
+              {allMissingHandled && diffDisplayCents === 0
+                ? 'Todo cuadra'
+                : 'Marca lo que falta para llegar a cero'}
+            </p>
+            <div className="mt-3.5 h-2.5 overflow-hidden rounded-full bg-[var(--track)]">
+              <div
+                className="h-full rounded-full bg-[var(--salv)] transition-[width] duration-300 motion-reduce:transition-none"
+                style={{ width: `${matchPercent}%` }}
+              />
+            </div>
+            <p className="mt-2 text-[12px] text-[var(--mut)]">
+              {matchedWithSelected} de {totalMovementsCount} movimientos cuadran
+            </p>
+          </div>
+
+          {/* Statement metadata summary */}
+          <div className="rounded-2xl bg-[var(--bg)] px-3.5 py-2.5 text-[12px] text-[var(--mut)]">
+            <p className="font-semibold text-[var(--fg)]">
               {result.statement.product || 'Tarjeta'} · corte{' '}
               {formatDate(result.statement.periodEnd)}
             </p>
@@ -277,31 +379,41 @@ export function StatementReconciliationPanel({
               {formatDate(result.statement.paymentDueDate)}
             </p>
             <p>
-              Pago para no generar intereses {money(result.statement.paymentToAvoidInterest)}
+              Sin intereses {money(result.statement.paymentToAvoidInterest)}
               {result.statement.minimumPayment !== null &&
                 ` · mínimo ${money(result.statement.minimumPayment)}`}
             </p>
           </div>
 
+          {/* Warnings + card_last4_mismatch explicit confirmation */}
           {result.statement.warnings.map((warning) => (
-            <p key={warning} role="alert" className="text-xs text-[hsl(var(--color-yellow))]">
-              {WARNING_MESSAGES[warning] ?? warning}
-            </p>
+            <div
+              key={warning}
+              role="alert"
+              className="flex items-start gap-2 rounded-2xl bg-[var(--ocr)] px-3.5 py-2.5 text-[12px] text-[var(--ocri)]"
+            >
+              <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                {warning === 'card_last4_mismatch'
+                  ? cardMismatchWarningText(account, result.statement.cardLast4)
+                  : (WARNING_MESSAGES[warning] ?? warning)}
+              </span>
+            </div>
           ))}
+
           {cardMismatch && (
-            <label className="flex items-start gap-2 text-xs">
+            <label className="flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-2xl bg-[var(--bg)] px-3.5 py-2 text-[13px] text-[var(--fg)]">
               <input
                 type="checkbox"
                 checked={cardConfirmed}
                 onChange={(event) => setCardConfirmed(event.target.checked)}
-                className="mt-0.5"
+                className="h-5 w-5 shrink-0 accent-[var(--fg)]"
               />
-              <span>
-                Confirmo que este estado de cuenta es de {account.name} (••{account.last4}).
-              </span>
+              <span>{cardMismatchConfirmLabel(account, result.statement.cardLast4)}</span>
             </label>
           )}
 
+          {/* Status chips */}
           <div className="flex flex-wrap gap-1.5" aria-label="Resumen de conciliación">
             <Badge accent="green">{result.summary.matched} ya registrados</Badge>
             <Badge accent={result.summary.missing > 0 ? 'red' : 'green'}>
@@ -313,113 +425,129 @@ export function StatementReconciliationPanel({
             )}
           </div>
 
+          {/* Missing in budg */}
           {missing.length > 0 ? (
             <div className="space-y-2">
-              <p className="text-xs font-medium">Faltan en budg</p>
-              {missing.map((movement) => {
-                const selection = selections[movement.line]
-                if (!selection) return null
-                const isCredit = movement.direction === 'credit'
-                const options =
-                  isCredit && selection.creditMode === INCOME_MODE
-                    ? incomeCategories
-                    : expenseCategories
-                return (
-                  <div key={movement.line} className="rounded-lg border border-border p-2.5">
-                    <label className="flex items-start gap-2 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={selection.include}
-                        onChange={(event) =>
-                          updateSelection(movement.line, { include: event.target.checked })
-                        }
-                        aria-label={`Registrar ${movement.description}`}
-                        className="mt-0.5"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">{movement.description}</span>
-                        <span className="text-[11px] text-muted-foreground">
-                          {formatDate(movement.operationDate)}
-                          {failedLines.includes(movement.line) && (
-                            <span className="ml-1 text-destructive">· no se pudo registrar</span>
-                          )}
+              <p className="text-[14px] font-semibold text-[var(--fg)]">Faltan en budg</p>
+              <div className="space-y-2">
+                {missing.map((movement) => {
+                  const selection = selections[movement.line]
+                  if (!selection) return null
+                  const isCredit = movement.direction === 'credit'
+                  const options =
+                    isCredit && selection.creditMode === INCOME_MODE
+                      ? incomeCategories
+                      : expenseCategories
+                  const suggestedCatName = selection.categoryId
+                    ? categoryNameById.get(selection.categoryId)
+                    : null
+                  const subtitle =
+                    isCredit && selection.creditMode !== INCOME_MODE
+                      ? `${formatDayMonth(movement.operationDate)}, abono / pago`
+                      : `${formatDayMonth(movement.operationDate)}, ${suggestedCatName ? `irá en ${suggestedCatName}` : 'sin categoría'}`
+
+                  return (
+                    <div key={movement.line} className="rounded-[18px] bg-[var(--bg)] p-3">
+                      <label className="flex min-h-[44px] cursor-pointer items-center gap-3 text-[13px]">
+                        <input
+                          type="checkbox"
+                          checked={selection.include}
+                          onChange={(event) =>
+                            updateSelection(movement.line, { include: event.target.checked })
+                          }
+                          aria-label={`Registrar ${movement.description}`}
+                          className="h-5 w-5 shrink-0 accent-[var(--fg)]"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-semibold text-[var(--fg)]">
+                            {movement.description}
+                          </span>
+                          <span className="block text-[12px] text-[var(--mut)]">
+                            {subtitle}
+                            {failedLines.includes(movement.line) && (
+                              <span className="ml-1 text-[var(--neg)]">· no se pudo registrar</span>
+                            )}
+                          </span>
                         </span>
-                      </span>
-                      <span
-                        className={
-                          isCredit
-                            ? 'tabular-nums text-[hsl(var(--color-green))]'
-                            : 'tabular-nums text-[hsl(var(--color-red))]'
-                        }
-                      >
-                        {isCredit ? '+' : '−'}
-                        {money(movement.amount)}
-                      </span>
-                    </label>
-                    <div className="mt-2 grid gap-2">
-                      {isCredit && (
-                        <select
-                          aria-label={`Tipo de abono ${movement.description}`}
-                          value={selection.creditMode}
-                          disabled={!selection.include}
-                          onChange={(event) =>
-                            updateSelection(movement.line, {
-                              creditMode: event.target.value,
-                              categoryId: '',
-                            })
-                          }
-                          className={selectClass}
+                        <span
+                          className={cn(
+                            'shrink-0 font-semibold tabular-nums',
+                            isCredit ? 'text-[var(--pos)]' : 'text-[var(--fg)]',
+                          )}
                         >
-                          {debitAccounts.map((debit) => (
-                            <option key={debit.id} value={debit.id}>
-                              Pago desde {debit.name}
-                            </option>
-                          ))}
-                          <option value={INCOME_MODE}>Reembolso (ingreso)</option>
-                        </select>
-                      )}
-                      {isCredit && selection.creditMode !== INCOME_MODE && (
-                        <p className="text-[11px] text-muted-foreground">
-                          Revisa que este pago no esté ya capturado como gasto en la cuenta origen.
-                        </p>
-                      )}
-                      {(!isCredit || selection.creditMode === INCOME_MODE) && (
-                        <select
-                          aria-label={`Categoría ${movement.description}`}
-                          value={selection.categoryId}
-                          disabled={!selection.include}
-                          onChange={(event) =>
-                            updateSelection(movement.line, { categoryId: event.target.value })
-                          }
-                          className={selectClass}
-                        >
-                          <option value="">Sin categoría</option>
-                          {options.map((category) => (
-                            <option key={category.id} value={category.id}>
-                              {category.name}
-                            </option>
-                          ))}
-                        </select>
-                      )}
+                          {isCredit ? `+${money(movement.amount)}` : money(movement.amount)}
+                        </span>
+                      </label>
+
+                      <div className="mt-2 grid gap-2">
+                        {isCredit && (
+                          <select
+                            aria-label={`Tipo de abono ${movement.description}`}
+                            value={selection.creditMode}
+                            disabled={!selection.include}
+                            onChange={(event) =>
+                              updateSelection(movement.line, {
+                                creditMode: event.target.value,
+                                categoryId: '',
+                              })
+                            }
+                            className={selectClass}
+                          >
+                            {debitAccounts.map((debit) => (
+                              <option key={debit.id} value={debit.id}>
+                                Pago desde {debit.name}
+                              </option>
+                            ))}
+                            <option value={INCOME_MODE}>Reembolso (ingreso)</option>
+                          </select>
+                        )}
+                        {isCredit && selection.creditMode !== INCOME_MODE && (
+                          <p className="text-[11px] text-[var(--mut)]">
+                            Revisa que este pago no esté ya capturado como gasto en la cuenta
+                            origen.
+                          </p>
+                        )}
+                        {(!isCredit || selection.creditMode === INCOME_MODE) && (
+                          <select
+                            aria-label={`Categoría ${movement.description}`}
+                            value={selection.categoryId}
+                            disabled={!selection.include}
+                            onChange={(event) =>
+                              updateSelection(movement.line, { categoryId: event.target.value })
+                            }
+                            className={selectClass}
+                          >
+                            <option value="">Sin categoría</option>
+                            {options.map((category) => (
+                              <option key={category.id} value={category.id}>
+                                {category.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                )
-              })}
+                  )
+                })}
+              </div>
             </div>
           ) : (
-            <p className="text-xs text-[hsl(var(--color-green))]">
+            <p className="text-xs font-medium text-[var(--pos)]">
               Todos los movimientos del PDF ya están en budg.
             </p>
           )}
 
+          {/* Unmatched MSI installments */}
           {installments.length > 0 && (
-            <div className="space-y-1">
-              <p className="text-xs font-medium">Mensualidades sin MSI en budg</p>
-              <p className="text-[11px] text-muted-foreground">
+            <div className="space-y-1.5 rounded-[18px] bg-[var(--bg)] p-3.5">
+              <p className="text-[13px] font-semibold text-[var(--fg)]">
+                Mensualidades sin MSI en budg
+              </p>
+              <p className="text-[12px] text-[var(--mut)]">
                 No se registran como gasto: créalas como compra a meses si faltan.
               </p>
               {installments.map((movement) => (
-                <p key={movement.line} className="text-[11px] tabular-nums">
+                <p key={movement.line} className="text-[12px] tabular-nums text-[var(--fg)]">
                   {movement.description} {movement.installment?.number}/
                   {movement.installment?.total} · {money(movement.amount)}
                 </p>
@@ -427,41 +555,66 @@ export function StatementReconciliationPanel({
             </div>
           )}
 
+          {/* Only in budg */}
           {result.onlyInBudg.length > 0 && (
-            <div className="space-y-1">
-              <p className="text-xs font-medium">En budg pero no en el PDF</p>
-              <p className="text-[11px] text-muted-foreground">
-                Pueden ser de otro corte, duplicados o montos distintos. Revísalos a mano.
-              </p>
-              {result.onlyInBudg.map((tx) => (
-                <p key={tx.id} className="text-[11px] tabular-nums">
-                  {formatDate(tx.date)} · {tx.description} · {money(tx.amount)}
-                </p>
-              ))}
+            <div className="space-y-2">
+              <p className="text-[14px] font-semibold text-[var(--fg)]">Solo está en budg</p>
+              <div className="space-y-1.5">
+                {result.onlyInBudg.map((tx) => {
+                  const isAfterCut = tx.date > result.statement.periodEnd
+                  return (
+                    <div
+                      key={tx.id}
+                      className="flex items-center gap-3 rounded-[18px] bg-[var(--bg)] px-3.5 py-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13px] font-semibold text-[var(--fg)]">
+                          {tx.description} {money(tx.amount)}
+                        </p>
+                        <p className="text-[12px] text-[var(--mut)]">
+                          {isAfterCut
+                            ? `Es del ${formatDayMonth(tx.date)}, entra en el siguiente corte`
+                            : `${formatDate(tx.date)} · puede ser de otro corte o duplicado`}
+                        </p>
+                      </div>
+                      {isAfterCut && (
+                        <Check className="h-5 w-5 shrink-0 text-[var(--pos)]" aria-hidden="true" />
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           )}
 
-          <div className="flex flex-wrap gap-1.5">
+          {/* Save statement cut & upload another PDF */}
+          <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
               size="sm"
+              className="min-h-[44px] rounded-full px-4"
               disabled={saveStatement.isPending || blockedByCard}
               onClick={() => saveStatement.mutate()}
             >
               Guardar corte en budg
             </Button>
-            <Button variant="ghost" size="sm" onClick={reset}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="min-h-[44px] rounded-full px-4"
+              onClick={reset}
+            >
               Subir otro PDF
             </Button>
           </div>
 
-          {notice && <p className="text-xs text-[hsl(var(--color-green))]">{notice}</p>}
+          {notice && <p className="text-xs font-medium text-[var(--pos)]">{notice}</p>}
           {saveStatement.error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-xs text-[var(--neg)]">
               No se pudo guardar el corte.
             </p>
           )}
-        </>
+        </div>
       )}
     </MockActionPanel>
   )
