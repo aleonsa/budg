@@ -8,10 +8,11 @@ import type {
   ViewContext,
 } from '@/lib/agent/types'
 
-export type ProposalResolution = 'pending' | 'confirmed' | 'cancelled'
+export type ProposalResolution = 'pending' | 'confirmed' | 'cancelled' | 'uncertain' | 'failed'
 
 export interface TurnProposalState {
   toolName: string
+  token: string
   data: AgentProposal | null
   resolution: ProposalResolution
 }
@@ -53,6 +54,8 @@ interface AgentState {
   confirmationInFlight: boolean
   pendingConfirmation: PendingConfirmation | null
   mutationExecutionCount: number
+  /** Incremented when a confirmation fails with uncertain outcome so UI refreshes server state. */
+  refreshCount: number
   error: string | null
 
   setOpen: (open: boolean, triggerEl?: HTMLElement | null) => void
@@ -90,6 +93,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   confirmationInFlight: false,
   pendingConfirmation: null,
   mutationExecutionCount: 0,
+  refreshCount: 0,
   error: null,
 
   setOpen: (open, triggerEl) =>
@@ -122,6 +126,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       confirmationInFlight: false,
       pendingConfirmation: null,
       mutationExecutionCount: 0,
+      refreshCount: 0,
       error: null,
     })
   },
@@ -220,12 +225,32 @@ export const useAgentStore = create<AgentState>((set, get) => ({
           },
           onError: (data) => {
             if (!isCurrentRun()) return
+            const wasConfirmation = get().confirmationInFlight
             settleToolActivity(set, assistantTurn.id, 'failed')
-            updateTurn(set, assistantTurn.id, {
-              status: 'error',
-              content: data.message,
-            })
-            set({ loading: false, confirmationInFlight: false, error: data.message })
+            set((state) => ({
+              turns: state.turns.map((turn) => {
+                if (turn.id === assistantTurn.id) {
+                  return { ...turn, status: 'error' as const, content: data.message }
+                }
+                if (
+                  wasConfirmation &&
+                  confirmationToken &&
+                  turn.proposal?.token === confirmationToken &&
+                  (turn.proposal.resolution === 'pending' ||
+                    turn.proposal.resolution === 'uncertain')
+                ) {
+                  return {
+                    ...turn,
+                    proposal: { ...turn.proposal, resolution: 'uncertain' as const },
+                  }
+                }
+                return turn
+              }),
+              loading: false,
+              confirmationInFlight: false,
+              refreshCount: wasConfirmation ? state.refreshCount + 1 : state.refreshCount,
+              error: data.message,
+            }))
           },
           onCompleted: (data) => {
             if (!isCurrentRun()) return
@@ -241,10 +266,11 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                     ...turn,
                     status: 'done' as const,
                     content: data.message,
-                    ...(hasNewConfirmation
+                    ...(hasNewConfirmation && data.confirmationToken
                       ? {
                           proposal: {
                             toolName: data.confirmationTool ?? '',
+                            token: data.confirmationToken,
                             data: parsedProposal,
                             resolution: 'pending' as const,
                           },
@@ -252,10 +278,21 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                       : {}),
                   }
                 }
-                if (confirmedSuccess && turn.proposal?.resolution === 'pending') {
+                if (
+                  wasConfirmation &&
+                  confirmationToken &&
+                  turn.proposal?.token === confirmationToken &&
+                  (turn.proposal.resolution === 'pending' ||
+                    turn.proposal.resolution === 'uncertain')
+                ) {
+                  const nextResolution: ProposalResolution = confirmedSuccess
+                    ? 'confirmed'
+                    : hasNewConfirmation
+                      ? 'cancelled'
+                      : 'failed'
                   return {
                     ...turn,
-                    proposal: { ...turn.proposal, resolution: 'confirmed' as const },
+                    proposal: { ...turn.proposal, resolution: nextResolution },
                   }
                 }
                 return turn
@@ -287,10 +324,32 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         set({ loading: false, confirmationInFlight: false })
         return
       }
+      const wasConfirmation = get().confirmationInFlight
       const message = err instanceof Error ? err.message : 'Error de conexión.'
       settleToolActivity(set, assistantTurn.id, 'failed')
-      updateTurn(set, assistantTurn.id, { status: 'error', content: message })
-      set({ loading: false, confirmationInFlight: false, error: message })
+      set((state) => ({
+        turns: state.turns.map((turn) => {
+          if (turn.id === assistantTurn.id) {
+            return { ...turn, status: 'error' as const, content: message }
+          }
+          if (
+            wasConfirmation &&
+            confirmationToken &&
+            turn.proposal?.token === confirmationToken &&
+            (turn.proposal.resolution === 'pending' || turn.proposal.resolution === 'uncertain')
+          ) {
+            return {
+              ...turn,
+              proposal: { ...turn.proposal, resolution: 'uncertain' as const },
+            }
+          }
+          return turn
+        }),
+        loading: false,
+        confirmationInFlight: false,
+        refreshCount: wasConfirmation ? state.refreshCount + 1 : state.refreshCount,
+        error: message,
+      }))
     } finally {
       if (activeController === controller) activeController = null
     }

@@ -44,10 +44,11 @@ export function FabChat() {
   const open = useAgentStore((state) => state.open)
   const setOpen = useAgentStore((state) => state.setOpen)
   const mutationExecutionCount = useAgentStore((state) => state.mutationExecutionCount)
+  const refreshCount = useAgentStore((state) => state.refreshCount)
   const queryClient = useQueryClient()
 
   useEffect(() => {
-    if (mutationExecutionCount > 0) {
+    if (mutationExecutionCount > 0 || refreshCount > 0) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.transactions })
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
       void queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
@@ -58,7 +59,7 @@ export function FabChat() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.msiPurchases })
       void queryClient.invalidateQueries({ queryKey: queryKeys.yieldReconciliations })
     }
-  }, [mutationExecutionCount, queryClient])
+  }, [mutationExecutionCount, refreshCount, queryClient])
 
   if (!open) return null
 
@@ -262,9 +263,9 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
     reset()
   }
 
-  const handleConfirmPending = () => {
-    if (!pendingConfirmation || loading) return
-    void send('Sí, confirmo.', viewContext, pendingConfirmation.token)
+  const handleConfirmToken = (token: string) => {
+    if (!pendingConfirmation || pendingConfirmation.token !== token || loading) return
+    void send('Sí, confirmo.', viewContext, token)
   }
 
   const handleCancelPending = () => {
@@ -272,7 +273,13 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
     void send('No, cancela esa acción.', viewContext)
   }
 
-  const hasPendingTurnProposal = turns.some((turn) => turn.proposal?.resolution === 'pending')
+  const hasMatchingTurnProposal =
+    pendingConfirmation !== null &&
+    turns.some(
+      (turn) =>
+        turn.proposal?.token === pendingConfirmation.token &&
+        (turn.proposal.resolution === 'pending' || turn.proposal.resolution === 'uncertain'),
+    )
   const canSend = (input.trim().length > 0 || attachments.length > 0) && !loading
 
   return (
@@ -342,8 +349,8 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
                   key={turn.id}
                   turn={turn}
                   categories={categories}
-                  canActOnPending={Boolean(pendingConfirmation) && !loading}
-                  onConfirm={handleConfirmPending}
+                  activeConfirmationToken={!loading ? (pendingConfirmation?.token ?? null) : null}
+                  onConfirm={handleConfirmToken}
                   onCancel={handleCancelPending}
                 />
               ))}
@@ -360,18 +367,19 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
           )}
         </div>
 
-        {/* Fallback confirmation card if pendingConfirmation exists without a turn proposal */}
-        {pendingConfirmation && !loading && !hasPendingTurnProposal && (
+        {/* Fallback confirmation card if pendingConfirmation exists without a matching turn proposal */}
+        {pendingConfirmation && !loading && !hasMatchingTurnProposal && (
           <div className="mx-4 mb-2 rounded-[20px] bg-[var(--surf)] p-4">
             <ProposalCard
               proposal={{
                 toolName: pendingConfirmation.toolName,
+                token: pendingConfirmation.token,
                 data: pendingConfirmation.proposal ?? null,
                 resolution: 'pending',
               }}
               categories={categories}
               canAct
-              onConfirm={handleConfirmPending}
+              onConfirm={() => handleConfirmToken(pendingConfirmation.token)}
               onCancel={handleCancelPending}
             />
           </div>
@@ -604,18 +612,25 @@ function ProposalCard({
   const categoryName = data ? readString(data, 'categoryName') : null
   const accountName = data ? readString(data, 'accountName') : null
   const transferTo = data ? readString(data, 'transferToAccountName') : null
+  const merchant = data ? readString(data, 'merchant') : null
   const dateIso = data ? (readString(data, 'date') ?? readString(data, 'startDate')) : null
   const msiCount = data ? readPositiveInt(data, 'installmentCount') : null
 
   const accountLabel = accountName && transferTo ? `${accountName} → ${transferTo}` : accountName
   const subtitleParts = [
     categoryName,
-    accountLabel,
+    accountLabel && accountLabel !== title ? accountLabel : null,
+    merchant && merchant.toLowerCase() !== (title ?? '').toLowerCase() ? merchant : null,
     dateIso ? formatProposalDate(dateIso) : null,
     msiCount ? `${msiCount} MSI` : null,
   ].filter(Boolean)
 
   const hasStructuredCard = Boolean(title || amountCents !== null)
+  // Keep assistant's full markdown explanation visible for every tool except create_transaction,
+  // where the structured card already surfaces all confirmed fields.
+  const showDetailsMarkdown =
+    Boolean(fallbackMarkdown?.trim()) &&
+    (!hasStructuredCard || proposal.toolName !== 'create_transaction')
   const avatar = resolveProposalAvatar(data, categories)
   const isIncome = txType === 'income'
 
@@ -623,7 +638,7 @@ function ProposalCard({
     <div className="space-y-3">
       <p className="text-[13px] text-[var(--mut)]">{proposalHeading(proposal.toolName)}</p>
 
-      {hasStructuredCard ? (
+      {hasStructuredCard && (
         <div className="flex items-center gap-3">
           <CategoryAvatar name={avatar.icon} color={avatar.color} size="md" />
           <div className="min-w-0 flex-1">
@@ -647,15 +662,27 @@ function ProposalCard({
             </span>
           )}
         </div>
-      ) : fallbackMarkdown ? (
-        <Suspense fallback={<p className="text-sm leading-6">{fallbackMarkdown}</p>}>
-          <AgentMarkdown>{fallbackMarkdown}</AgentMarkdown>
-        </Suspense>
-      ) : (
+      )}
+
+      {showDetailsMarkdown && fallbackMarkdown && (
+        <div className="text-sm text-[var(--fg)]">
+          <Suspense fallback={<p className="text-sm leading-6">{fallbackMarkdown}</p>}>
+            <AgentMarkdown>{fallbackMarkdown}</AgentMarkdown>
+          </Suspense>
+        </div>
+      )}
+
+      {!hasStructuredCard && !showDetailsMarkdown && (
         <p className="text-sm text-[var(--fg)]">Revisa la propuesta antes de confirmar.</p>
       )}
 
-      {proposal.resolution === 'pending' && canAct && (
+      {proposal.resolution === 'uncertain' && (
+        <p role="alert" className="text-[13px] font-medium text-[var(--ocri)]">
+          No sabemos si se registró. Revisa tus movimientos antes de repetir o reintenta.
+        </p>
+      )}
+
+      {(proposal.resolution === 'pending' || proposal.resolution === 'uncertain') && canAct && (
         <div className="grid grid-cols-2 gap-2 pt-0.5">
           <button
             type="button"
@@ -669,7 +696,9 @@ function ProposalCard({
             onClick={onConfirm}
             className="flex h-12 items-center justify-center rounded-full bg-[var(--fg)] text-[14px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
           >
-            {proposalActionLabel(proposal.toolName)}
+            {proposal.resolution === 'uncertain'
+              ? 'Reintentar'
+              : proposalActionLabel(proposal.toolName)}
           </button>
         </div>
       )}
@@ -683,6 +712,10 @@ function ProposalCard({
       {proposal.resolution === 'cancelled' && (
         <p className="text-[14px] font-semibold text-[var(--mut)]">Cancelado</p>
       )}
+
+      {proposal.resolution === 'failed' && (
+        <p className="text-[14px] font-semibold text-[var(--neg)]">No se confirmó</p>
+      )}
     </div>
   )
 }
@@ -690,14 +723,14 @@ function ProposalCard({
 function Message({
   turn,
   categories,
-  canActOnPending,
+  activeConfirmationToken,
   onConfirm,
   onCancel,
 }: {
   turn: ChatTurn
   categories: Category[]
-  canActOnPending: boolean
-  onConfirm: () => void
+  activeConfirmationToken: string | null
+  onConfirm: (token: string) => void
   onCancel: () => void
 }) {
   if (turn.role === 'user') {
@@ -742,8 +775,10 @@ function Message({
             proposal={turn.proposal}
             categories={categories}
             fallbackMarkdown={turn.content}
-            canAct={canActOnPending}
-            onConfirm={onConfirm}
+            canAct={
+              activeConfirmationToken !== null && turn.proposal.token === activeConfirmationToken
+            }
+            onConfirm={() => onConfirm(turn.proposal!.token)}
             onCancel={onCancel}
           />
         </>

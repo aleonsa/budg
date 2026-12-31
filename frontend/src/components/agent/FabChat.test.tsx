@@ -134,6 +134,7 @@ describe('FabChat', () => {
           status: 'done',
           proposal: {
             toolName: 'create_transaction',
+            token: 'signed-tok-1',
             resolution: 'pending',
             data: {
               type: 'expense',
@@ -181,6 +182,104 @@ describe('FabChat', () => {
     expect(sendSpy).toHaveBeenCalledWith(
       'No, cancela esa acción.',
       expect.objectContaining({ route: '/' }),
+    )
+    sendSpy.mockRestore()
+  })
+
+  it('A4-1: keeps assistant details visible on non-create_transaction proposals and avoids duplicate title/subtitle', async () => {
+    useAgentStore.setState({
+      open: true,
+      loading: false,
+      turns: [
+        { id: 'u-1', role: 'user', content: 'Ajusta Nómina a 1000', status: 'done' },
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: 'Cambiaré el saldo de **Nómina** de $10,000.00 a $1,000.00.',
+          status: 'done',
+          proposal: {
+            toolName: 'reconcile_account_balance',
+            token: 'tok-rec',
+            resolution: 'pending',
+            data: {
+              accountName: 'Nómina',
+              previousAmountCents: 1_000_000,
+              currentAmountCents: 100_000,
+              deltaCents: -900_000,
+            },
+          },
+        },
+      ],
+      pendingConfirmation: {
+        toolName: 'reconcile_account_balance',
+        token: 'tok-rec',
+        expiresAt: null,
+        proposal: { accountName: 'Nómina' },
+      },
+    })
+
+    renderWithProviders()
+
+    expect(await screen.findByText(/de \$10,000\.00 a \$1,000\.00/)).toBeInTheDocument()
+    // Title "Nómina" should not be duplicated as subtitle "Nómina"
+    expect(screen.getAllByText('Nómina').length).toBeLessThanOrEqual(2)
+    expect(screen.queryByText('Nómina', { selector: 'p.text-\\[13px\\]' })).not.toBeInTheDocument()
+  })
+
+  it('A4-2, A4-3 & A4-4: scopes actions to token owner, shows uncertain state with retry + cache refresh, and shows failed state', async () => {
+    const user = userEvent.setup()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const sendSpy = vi.spyOn(useAgentStore.getState(), 'send').mockResolvedValue()
+
+    useAgentStore.setState({
+      open: true,
+      loading: false,
+      refreshCount: 1,
+      turns: [
+        {
+          id: 'a-failed',
+          role: 'assistant',
+          content: 'Token vencido',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            token: 'tok-old',
+            resolution: 'failed',
+            data: { type: 'expense', amountCents: 5_000, description: 'Café' },
+          },
+        },
+        {
+          id: 'a-uncertain',
+          role: 'assistant',
+          content: '¿Confirmas Pizza?',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            token: 'tok-retry',
+            resolution: 'uncertain',
+            data: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+          },
+        },
+      ],
+      pendingConfirmation: {
+        toolName: 'create_transaction',
+        token: 'tok-retry',
+        expiresAt: null,
+        proposal: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+      },
+    })
+
+    renderWithProviders()
+
+    expect(screen.getByText('No se confirmó')).toBeInTheDocument()
+    expect(screen.getByText(/No sabemos si se registró/i)).toBeInTheDocument()
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.transactions })
+
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(sendSpy).toHaveBeenCalledWith(
+      'Sí, confirmo.',
+      expect.objectContaining({ route: '/' }),
+      'tok-retry',
     )
     sendSpy.mockRestore()
   })
