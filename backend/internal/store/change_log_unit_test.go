@@ -76,6 +76,105 @@ func TestSnapshotMatchesJSON(t *testing.T) {
 	}
 }
 
+func TestAccountSnapshotMatchesJSONLegacyMissingColor(t *testing.T) {
+	balance := int64(500_000)
+	acc := Account{
+		ID:                     "acc-1",
+		Name:                   "Nómina",
+		Type:                   "debit",
+		Institution:            "BBVA",
+		Last4:                  "4521",
+		Color:                  nil,
+		Currency:               "MXN",
+		BalanceCents:           &balance,
+		BalanceTrackingEnabled: true,
+		IsActive:               true,
+	}
+
+	// Verify Account.Color still serializes as explicit null (no omitempty).
+	rawCurrent, err := json.Marshal(acc)
+	if err != nil {
+		t.Fatalf("marshal account: %v", err)
+	}
+	var currentMap map[string]any
+	if err := json.Unmarshal(rawCurrent, &currentMap); err != nil {
+		t.Fatalf("unmarshal account map: %v", err)
+	}
+	if val, ok := currentMap["color"]; !ok || val != nil {
+		t.Fatalf("serialized color = (%v, ok=%v), want explicit null", val, ok)
+	}
+
+	// Legacy pre-00026 snapshot omits the "color" key entirely.
+	legacySnapshot := json.RawMessage(`{
+		"id": "acc-1",
+		"name": "Nómina",
+		"type": "debit",
+		"institution": "BBVA",
+		"last4": "4521",
+		"currency": "MXN",
+		"balance": 500000,
+		"balanceTrackingEnabled": true,
+		"annualYieldBps": null,
+		"annualYieldTiers": null,
+		"yieldReconciledOn": null,
+		"isActive": true
+	}`)
+
+	match, err := accountSnapshotMatchesJSON(acc, legacySnapshot)
+	if err != nil {
+		t.Fatalf("accountSnapshotMatchesJSON legacy nil color: %v", err)
+	}
+	if !match {
+		t.Fatal("expected legacy snapshot without color to match account with null color")
+	}
+
+	// Current account with a non-null color must NOT match legacy snapshot.
+	navy := "navy"
+	accNavy := acc
+	accNavy.Color = &navy
+	match, err = accountSnapshotMatchesJSON(accNavy, legacySnapshot)
+	if err != nil {
+		t.Fatalf("accountSnapshotMatchesJSON legacy vs navy: %v", err)
+	}
+	if match {
+		t.Fatal("expected legacy snapshot without color to mismatch account with non-null color")
+	}
+
+	// Snapshot with a non-null color must NOT match a different color or null.
+	rawNavy, err := json.Marshal(accNavy)
+	if err != nil {
+		t.Fatalf("marshal navy account: %v", err)
+	}
+	forest := "forest"
+	accForest := acc
+	accForest.Color = &forest
+	match, err = accountSnapshotMatchesJSON(accForest, rawNavy)
+	if err != nil {
+		t.Fatalf("accountSnapshotMatchesJSON navy vs forest: %v", err)
+	}
+	if match {
+		t.Fatal("expected navy snapshot to mismatch forest account")
+	}
+	match, err = accountSnapshotMatchesJSON(acc, rawNavy)
+	if err != nil {
+		t.Fatalf("accountSnapshotMatchesJSON navy vs nil: %v", err)
+	}
+	if match {
+		t.Fatal("expected navy snapshot to mismatch nil-color account")
+	}
+
+	// Legacy snapshot still detects changes to other fields.
+	accRenamed := acc
+	accRenamed.Name = "Otro"
+	match, err = accountSnapshotMatchesJSON(accRenamed, legacySnapshot)
+	if err != nil {
+		t.Fatalf("accountSnapshotMatchesJSON legacy renamed: %v", err)
+	}
+	if match {
+		t.Fatal("expected legacy snapshot to detect renamed account")
+	}
+}
+
 func TestMSIPersistedSnapshotIgnoresDerivedProgress(t *testing.T) {
 	nextA := "2026-08-01"
 	nextB := "2026-09-01"

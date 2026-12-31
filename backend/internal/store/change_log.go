@@ -660,21 +660,51 @@ func hasTrackingBaselineChangedSince(ctx context.Context, tx pgx.Tx, userID stri
 	return baselineChanged, nil
 }
 
+func decodeSnapshotValue(raw []byte) (any, error) {
+	var val any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&val); err != nil {
+		return nil, err
+	}
+	return val, nil
+}
+
 func snapshotMatchesJSON(current any, expected json.RawMessage) (bool, error) {
 	actualRaw, err := json.Marshal(current)
 	if err != nil {
 		return false, err
 	}
-	var actualVal, expectedVal any
-	decActual := json.NewDecoder(bytes.NewReader(actualRaw))
-	decActual.UseNumber()
-	if err := decActual.Decode(&actualVal); err != nil {
+	actualVal, err := decodeSnapshotValue(actualRaw)
+	if err != nil {
 		return false, err
 	}
-	decExpected := json.NewDecoder(bytes.NewReader(expected))
-	decExpected.UseNumber()
-	if err := decExpected.Decode(&expectedVal); err != nil {
+	expectedVal, err := decodeSnapshotValue(expected)
+	if err != nil {
 		return false, err
+	}
+	return reflect.DeepEqual(actualVal, expectedVal), nil
+}
+
+// Pre-00026 account snapshots predate the color column and omit the "color"
+// key; treat a missing key as null so those entries remain undoable.
+func accountSnapshotMatchesJSON(current Account, expected json.RawMessage) (bool, error) {
+	actualRaw, err := json.Marshal(current)
+	if err != nil {
+		return false, err
+	}
+	actualVal, err := decodeSnapshotValue(actualRaw)
+	if err != nil {
+		return false, err
+	}
+	expectedVal, err := decodeSnapshotValue(expected)
+	if err != nil {
+		return false, err
+	}
+	if obj, ok := expectedVal.(map[string]any); ok {
+		if _, exists := obj["color"]; !exists {
+			obj["color"] = nil
+		}
 	}
 	return reflect.DeepEqual(actualVal, expectedVal), nil
 }
@@ -1576,7 +1606,7 @@ func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry Agen
 			}
 			return nil, nil, err
 		}
-		matches, err := snapshotMatchesJSON(current, entry.After)
+		matches, err := accountSnapshotMatchesJSON(current, entry.After)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1608,7 +1638,7 @@ func undoAccountChange(ctx context.Context, tx pgx.Tx, userID string, entry Agen
 			}
 			return nil, nil, err
 		}
-		matches, err := snapshotMatchesJSON(current, entry.After)
+		matches, err := accountSnapshotMatchesJSON(current, entry.After)
 		if err != nil {
 			return nil, nil, err
 		}

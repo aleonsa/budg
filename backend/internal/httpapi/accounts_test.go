@@ -280,7 +280,7 @@ func TestUpdateAccountAppliesPatchAndReturnsUpdated(t *testing.T) {
 	}
 	router := newAccountsRouter(stub)
 
-	body := `{"name":"Renamed","isActive":false}`
+	body := `{"name":"  Renamed  ","isActive":false}`
 	rec := doRequest(router, http.MethodPatch, "/v1/accounts/acc-1", body)
 
 	if rec.Code != http.StatusOK {
@@ -290,7 +290,7 @@ func TestUpdateAccountAppliesPatchAndReturnsUpdated(t *testing.T) {
 		t.Fatalf("captured id = %q, want acc-1", stub.updateID)
 	}
 	if stub.updatePatch.Name == nil || *stub.updatePatch.Name != "Renamed" {
-		t.Fatalf("captured name patch = %+v", stub.updatePatch.Name)
+		t.Fatalf("captured name patch = %+v, want trimmed \"Renamed\"", stub.updatePatch.Name)
 	}
 	if stub.updatePatch.IsActive == nil || *stub.updatePatch.IsActive != false {
 		t.Fatalf("captured isActive patch = %+v", stub.updatePatch.IsActive)

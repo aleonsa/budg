@@ -105,6 +105,10 @@ func (h *accountsHandler) update(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if patch.Name != nil {
+		trimmed := strings.TrimSpace(*patch.Name)
+		patch.Name = &trimmed
+	}
 	updated, err := h.store.Update(r.Context(), user.ID, id, patch)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {

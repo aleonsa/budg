@@ -5,6 +5,8 @@
 -- strings stay compatible across rollout.
 -- RLS policies and grants for budg_api/budg_mcp are table-scoped on
 -- public.accounts (migrations 00003 and 00025), so this column inherits them.
+SET LOCAL lock_timeout = '5s';
+
 ALTER TABLE public.accounts
     ADD COLUMN color text,
     ALTER COLUMN institution SET DEFAULT '',
@@ -30,6 +32,8 @@ ALTER TABLE public.accounts VALIDATE CONSTRAINT accounts_last4_check;
 --   2. Re-tightening institution and last4 requires non-empty values; rows
 --      created without them are backfilled with placeholders ('Sin institución'
 --      and '0000') so the original CHECK constraints can be restored cleanly.
+SET LOCAL lock_timeout = '5s';
+
 UPDATE public.accounts
 SET institution = 'Sin institución',
     updated_at = now()
