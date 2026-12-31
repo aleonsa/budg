@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -262,9 +263,10 @@ func (s *agentSSEWriter) writeModelEvent(event agent.ModelEvent) error {
 // client can resend it verbatim as confirmationToken on the next turn.
 type agentCompletedFrame struct {
 	agent.FinalResponse
-	ConfirmationToken     string `json:"confirmationToken,omitempty"`
-	ConfirmationExpiresAt string `json:"confirmationExpiresAt,omitempty"`
-	ConfirmationTool      string `json:"confirmationTool,omitempty"`
+	ConfirmationToken     string          `json:"confirmationToken,omitempty"`
+	ConfirmationExpiresAt string          `json:"confirmationExpiresAt,omitempty"`
+	ConfirmationTool      string          `json:"confirmationTool,omitempty"`
+	Proposal              json.RawMessage `json:"proposal,omitempty"`
 }
 
 func (s *agentSSEWriter) writeCompleted(result agent.Result) {
@@ -280,6 +282,9 @@ func (s *agentSSEWriter) writeCompleted(result agent.Result) {
 		frame.ConfirmationTool = result.PendingConfirmation.ToolName
 		if !result.PendingConfirmation.ExpiresAt.IsZero() {
 			frame.ConfirmationExpiresAt = result.PendingConfirmation.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		if trimmed := bytes.TrimSpace(result.PendingConfirmation.Proposal); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+			frame.Proposal = trimmed
 		}
 	}
 	_ = s.write("response.completed", frame)

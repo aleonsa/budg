@@ -18,11 +18,14 @@ import (
 // mutation tool produced a proposal instead of executing. The token is
 // self-contained (see Confirmer): nothing about it is stored server-side, so
 // it survives fine across stateless requests and process restarts within its
-// TTL, matching this phase's "no conversation persistence" design.
+// TTL, matching this phase's "no conversation persistence" design. Proposal
+// carries the server-assembled JSON object produced by the mutation tool
+// (when present) so clients can render a structured confirmation card.
 type PendingConfirmation struct {
 	ToolName  string
 	Token     string
 	ExpiresAt time.Time
+	Proposal  json.RawMessage
 }
 
 // confirmationPayload is the self-describing content of a token: which user,

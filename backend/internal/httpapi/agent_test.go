@@ -398,7 +398,12 @@ func TestAgentChatIncludesPendingConfirmationInCompletedFrame(t *testing.T) {
 		Response: agent.FinalResponse{
 			Status: agent.StatusConfirmationRequired, Message: "¿Confirmas el gasto?", Summary: "Propuesta", Artifacts: []agent.Artifact{},
 		},
-		PendingConfirmation: &agent.PendingConfirmation{ToolName: "create_transaction", Token: "tok-xyz789", ExpiresAt: expiresAt},
+		PendingConfirmation: &agent.PendingConfirmation{
+			ToolName:  "create_transaction",
+			Token:     "tok-xyz789",
+			ExpiresAt: expiresAt,
+			Proposal:  json.RawMessage(`{"type":"expense","amountCents":9500,"accountName":"Débito","categoryName":"Transporte","date":"2026-07-22","description":"Uber"}`),
+		},
 	}}
 	router := newAgentRouter(stub)
 
@@ -423,6 +428,54 @@ func TestAgentChatIncludesPendingConfirmationInCompletedFrame(t *testing.T) {
 	if data["confirmationExpiresAt"] != "2026-07-22T16:00:00Z" {
 		t.Fatalf("confirmationExpiresAt = %v, want 2026-07-22T16:00:00Z", data["confirmationExpiresAt"])
 	}
+	proposal, ok := data["proposal"].(map[string]any)
+	if !ok {
+		t.Fatalf("proposal = %T (%v), want object", data["proposal"], data["proposal"])
+	}
+	if proposal["type"] != "expense" || proposal["amountCents"] != float64(9500) || proposal["description"] != "Uber" {
+		t.Fatalf("proposal = %+v", proposal)
+	}
+}
+
+func TestAgentChatOmitsProposalWhenPendingConfirmationHasNone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		proposal json.RawMessage
+	}{
+		{"nil proposal", nil},
+		{"null proposal", json.RawMessage("null")},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stub := &stubAgentService{result: agent.Result{
+				Outcome: agent.OutcomeCompleted,
+				Response: agent.FinalResponse{
+					Status: agent.StatusConfirmationRequired, Message: "¿Confirmas?", Summary: "Propuesta", Artifacts: []agent.Artifact{},
+				},
+				PendingConfirmation: &agent.PendingConfirmation{
+					ToolName: "delete_transaction",
+					Token:    "tok-xyz789",
+					Proposal: tc.proposal,
+				},
+			}}
+			router := newAgentRouter(stub)
+
+			rec := doRequest(router, http.MethodPost, "/v1/agent/chat",
+				`{"messages":[{"role":"user","content":"Elimina"}]}`)
+
+			frames := sseFrames(t, rec.Body.String())
+			last := frames[len(frames)-1]
+			data := last["data"].(map[string]any)
+			if data["confirmationToken"] != "tok-xyz789" {
+				t.Fatalf("confirmationToken = %v, want tok-xyz789", data["confirmationToken"])
+			}
+			if _, exists := data["proposal"]; exists {
+				t.Fatalf("proposal should be omitted when absent or null: %+v", data)
+			}
+		})
+	}
 }
 
 func TestAgentChatOmitsConfirmationFieldsWhenNoneIsPending(t *testing.T) {
@@ -444,6 +497,9 @@ func TestAgentChatOmitsConfirmationFieldsWhenNoneIsPending(t *testing.T) {
 	}
 	if _, exists := data["confirmationTool"]; exists {
 		t.Fatalf("confirmationTool should be omitted when there is no pending confirmation: %+v", data)
+	}
+	if _, exists := data["proposal"]; exists {
+		t.Fatalf("proposal should be omitted when there is no pending confirmation: %+v", data)
 	}
 }
 
