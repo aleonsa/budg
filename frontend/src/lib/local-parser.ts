@@ -172,6 +172,8 @@ const KNOWN_ISSUERS = [
   'banbajio',
 ] as const
 
+const AMBIGUOUS_MERCHANT_ISSUERS = new Set(['plata', 'rappi'])
+
 const UNIT_WORDS = new Set([
   'litro',
   'litros',
@@ -183,11 +185,17 @@ const UNIT_WORDS = new Set([
   'gramo',
   'gramos',
   'gr',
+  'g',
+  'mg',
   'ml',
   'cm',
+  'mm',
   'km',
-  'metro',
   'metros',
+  'mt',
+  'mts',
+  'oz',
+  'lb',
   'pieza',
   'piezas',
   'pza',
@@ -211,19 +219,55 @@ const UNIT_WORDS = new Set([
   'anos',
 ])
 
+const ATTACHED_UNIT_RE =
+  /^\d+(?:[.,]\d+)?(?:ml|l|lt|lts|g|gr|kg|mg|cm|mm|km|mts|mt|oz|lb|pza|pzas|hrs|hr|min)$/i
+
 const FOREIGN_CURRENCY_WORDS = new Set([
   'dolar',
   'dolares',
   'usd',
+  'us$',
+  'cad',
   'euro',
   'euros',
   'eur',
   'libra',
   'libras',
   'gbp',
+  'yen',
+  'yenes',
+  'jpy',
 ])
 
-const MILLION_WORDS = new Set(['millon', 'millones'])
+const FOREIGN_CURRENCY_TOKEN_RE =
+  /^(?:(?:us|usd|cad|eur|gbp)\$\d|(?:usd|eur|cad|gbp)\d|[€£]\d)|(?:\d(?:usd|eur|cad|gbp|[€£]))$/i
+
+const MILLION_WORDS = new Set(['millon', 'millones', 'm', 'mdp', 'mm'])
+const ATTACHED_MILLION_RE = /^\d+(?:[.,]\d+)?(?:m|mdp|mm)$/i
+
+const SPANISH_MSI_WORDS: Readonly<Record<string, number>> = {
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  once: 11,
+  doce: 12,
+  trece: 13,
+  catorce: 14,
+  quince: 15,
+  dieciocho: 18,
+  veinte: 20,
+  veinticuatro: 24,
+  treinta: 30,
+  'treinta y seis': 36,
+  'cuarenta y ocho': 48,
+  sesenta: 60,
+}
 
 const SPANISH_HUNDRED_WORDS =
   '(?:cien|ciento|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos)'
@@ -328,6 +372,14 @@ function spansOverlap(a: Span, b: Span): boolean {
   return a.start < b.end && b.start < a.end
 }
 
+function findFixedMerchantSpans(normalized: string): Span[] {
+  const spans: Span[] = []
+  for (const m of normalized.matchAll(/\b7\s*(?:-\s*11|-?\s*eleven)\b/g)) {
+    if (m.index !== undefined) spans.push({ start: m.index, end: m.index + m[0].length })
+  }
+  return spans
+}
+
 function extractMsi(mask: TextMask): { msiMonths: number | null; ambiguous: boolean } {
   // 1. Conflicting disjunctive terms like "a 3 o 6 msi" or "3/6 meses sin intereses"
   const multiTermRe =
@@ -350,24 +402,38 @@ function extractMsi(mask: TextMask): { msiMonths: number | null; ambiguous: bool
     return { msiMonths: null, ambiguous: true }
   }
 
-  // 3. Valid MSI patterns ONLY:
-  //    - "[a] N msi"
-  //    - "[a] N meses sin intereses"
+  // 3. Valid MSI patterns (digits or Spanish number words):
+  //    - "[a] N msi" / "[a] doce msi"
+  //    - "[a] N meses sin intereses" / "[a] seis meses sin intereses"
   //    - "a N meses" (ONLY when NOT part of a range like "6 a 12 meses")
-  const validMsiRe =
-    /(?<![\p{L}\d.,])(?:(?:a\s+)?(\d{1,2})\s*(?:msi|meses\s+sin\s+intereses)|a\s+(\d{1,2})\s*meses)\b/gu
+  const wordAlternation = Object.keys(SPANISH_MSI_WORDS)
+    .sort((a, b) => b.length - a.length)
+    .map(escapeRegex)
+    .join('|')
+  const validMsiRe = new RegExp(
+    `(?<![\\p{L}\\d.,])(?:(?:a\\s+)?(?:(\\d{1,2})|(${wordAlternation}))\\s*(?:msi|meses\\s+sin\\s+intereses)|a\\s+(?:(\\d{1,2})|(${wordAlternation}))\\s*meses)\\b`,
+    'gu',
+  )
   const found: Array<{ months: number; start: number; length: number; outOfRange: boolean }> = []
 
   for (const match of mask.normalized.matchAll(validMsiRe)) {
     if (match.index === undefined) continue
-    const explicitMsiDigits = match[1]
-    const aMesesDigits = match[2]
+    const explicitDigits = match[1]
+    const explicitWord = match[2]
+    const aMesesDigits = match[3]
+    const aMesesWord = match[4]
 
-    const digits = explicitMsiDigits ?? aMesesDigits
-    const months = Number(digits)
+    const months =
+      explicitDigits !== undefined
+        ? Number(explicitDigits)
+        : explicitWord !== undefined
+          ? SPANISH_MSI_WORDS[explicitWord]
+          : aMesesDigits !== undefined
+            ? Number(aMesesDigits)
+            : SPANISH_MSI_WORDS[aMesesWord]
 
     // Exclude ascending duration ranges such as "6 a 12 meses" or "0 a 6 meses"
-    if (aMesesDigits !== undefined) {
+    if (aMesesDigits !== undefined || aMesesWord !== undefined) {
       const before = mask.normalized.slice(0, match.index)
       const rangeStart = before.match(/(?:^|\s)(\d+)\s*$/)
       if (rangeStart && Number(rangeStart[1]) < months) continue
@@ -378,11 +444,27 @@ function extractMsi(mask: TextMask): { msiMonths: number | null; ambiguous: bool
     found.push({ months, start: match.index, length: match[0].length, outOfRange })
   }
 
-  if (found.length === 0) return { msiMonths: null, ambiguous: false }
-
   for (const item of found) {
     blankSpan(mask, item.start, item.length)
   }
+
+  // 4. Catch any remaining bare "msi" / "meses sin intereses" (e.g. "8999 msi", "tele a msi")
+  // so MSI is never silently dropped into a regular one-tap expense.
+  let hasLeftoverMsi = false
+  for (const leftover of mask.normalized.matchAll(
+    /\b(?:a\s+)?(?:msi|meses\s+sin\s+intereses)\b/g,
+  )) {
+    if (leftover.index !== undefined) {
+      hasLeftoverMsi = true
+      blankSpan(mask, leftover.index, leftover[0].length)
+    }
+  }
+
+  if (hasLeftoverMsi) {
+    return { msiMonths: null, ambiguous: true }
+  }
+
+  if (found.length === 0) return { msiMonths: null, ambiguous: false }
 
   if (found.length > 1 || found[0].outOfRange) {
     return { msiMonths: null, ambiguous: true }
@@ -397,6 +479,7 @@ function extractRelativeDate(
 ): { date: ISODate | null; dateMatched: boolean; ambiguous: boolean } {
   const offsets = new Set<number>()
   let unsupported = false
+  const fixedMerchants = findFixedMerchantSpans(mask.normalized)
 
   // 1. "antes de ayer" MUST be matched before "ayer"
   for (const match of mask.normalized.matchAll(/\bantes\s+de\s+ayer\b/g)) {
@@ -428,6 +511,8 @@ function extractRelativeDate(
   for (const re of unsupportedPatterns) {
     for (const match of mask.normalized.matchAll(re)) {
       if (match.index !== undefined) {
+        const span = { start: match.index, end: match.index + match[0].length }
+        if (fixedMerchants.some((merchantSpan) => spansOverlap(merchantSpan, span))) continue
         unsupported = true
         blankSpan(mask, match.index, match[0].length)
       }
@@ -478,14 +563,19 @@ function extractAccount(
     consumedSpans.push(span)
   }
 
-  // Record negated phrases ("sin tarjeta", "sin crédito") so generic rules ignore them
-  const negatedSpans: Span[] = []
-  for (const m of mask.normalized.matchAll(
-    /\bsin\s+(?:la\s+)?(?:tarjeta|credito|debito|cuenta)\b/g,
-  )) {
-    if (m.index !== undefined) negatedSpans.push({ start: m.index, end: m.index + m[0].length })
+  // Record negated or non-bank account phrases ("sin tarjeta", "tarjeta de regalo", "tarjeta metro", "credito infonavit")
+  const excludedSpans: Span[] = []
+  const exclusionPatterns = [
+    /\bsin\s+(?:la\s+)?(?:tarjeta|credito|debito|tdc|tdd|cuenta)\b/g,
+    /\btarjeta\s+(?:de\s+)?(?:regalo|metro|metrobus|transporte|puntos|lealtad|departamental|sim|madre|grafica|video|sonido|memoria|sd|presentacion)\b/g,
+    /\b(?:pago\s+(?:de\s+)?)?credito\s+(?:infonavit|fovissste|hipotecario|automotriz|fonacot|coppel|elektra)\b/g,
+  ]
+  for (const re of exclusionPatterns) {
+    for (const m of mask.normalized.matchAll(re)) {
+      if (m.index !== undefined) excludedSpans.push({ start: m.index, end: m.index + m[0].length })
+    }
   }
-  const isNegated = (span: Span) => negatedSpans.some((neg) => spansOverlap(neg, span))
+  const isExcluded = (span: Span) => excludedSpans.some((exc) => spansOverlap(exc, span))
 
   // 1. Explicit last4 with account context ("con 8830", "tarjeta 4021", "terminación 8830")
   const last4Re =
@@ -493,7 +583,7 @@ function extractAccount(
   for (const match of mask.normalized.matchAll(last4Re)) {
     if (match.index === undefined) continue
     const span = { start: match.index, end: match.index + match[0].length }
-    if (isNegated(span)) continue
+    if (isExcluded(span)) continue
     const digits = match[1]
     const ids = new Set(active.filter((a) => a.last4 === digits).map((a) => a.id))
     addConstraint(ids, match.index, match[0].length)
@@ -509,7 +599,10 @@ function extractAccount(
   const namedHits: NamedHit[] = []
 
   // Group active accounts by normalized name and normalized institution
-  const termToIds = new Map<string, { ids: Set<ID>; requiresPreposition: boolean }>()
+  const termToIds = new Map<
+    string,
+    { ids: Set<ID>; requiresPreposition: boolean; strictConOrTarjetaOnly?: boolean }
+  >()
   for (const account of active) {
     const normName = normalizeText(account.name).trim()
     const normInst = normalizeText(account.institution).trim()
@@ -535,24 +628,31 @@ function extractAccount(
     }
   }
 
-  // Include unknown Mexican issuers so "con santander" produces an empty constraint -> ambiguous
+  // Include unknown Mexican issuers so "con santander" produces an empty constraint -> ambiguous.
+  // Issuers that double as delivery apps / materials ("rappi", "plata") only count as unknown
+  // banks when preceded by "con" or "tarjeta" (so "comida en rappi" is not treated as a bank).
   for (const issuer of KNOWN_ISSUERS) {
     if (!termToIds.has(issuer)) {
-      termToIds.set(issuer, { ids: new Set<ID>(), requiresPreposition: true })
+      termToIds.set(issuer, {
+        ids: new Set<ID>(),
+        requiresPreposition: true,
+        strictConOrTarjetaOnly: AMBIGUOUS_MERCHANT_ISSUERS.has(issuer),
+      })
     }
   }
 
   const sortedTerms = Array.from(termToIds.entries()).sort((a, b) => b[0].length - a[0].length)
-  for (const [term, { ids, requiresPreposition }] of sortedTerms) {
+  for (const [term, { ids, requiresPreposition, strictConOrTarjetaOnly }] of sortedTerms) {
+    const prepKeywords = strictConOrTarjetaOnly ? 'con' : 'con|en|desde|por'
     const prepPart = requiresPreposition
-      ? `(?:\\b(?:con|en|desde|por)\\s+(?:la\\s+|el\\s+)?(?:(?:tarjeta|cuenta)\\s+(?:de\\s+)?(?:credito|debito|ahorro)\\s+|(?:credito|debito|ahorro)\\s+|(?:tarjeta|cuenta)\\s+)?|\\b(?:tarjeta|cuenta)\\s+(?:de\\s+)?(?:credito|debito|ahorro)?\\s*)`
+      ? `(?:\\b(?:${prepKeywords})\\s+(?:la\\s+|el\\s+)?(?:(?:tarjeta|cuenta)\\s+(?:de\\s+)?(?:credito|debito|ahorro)\\s+|(?:credito|debito|ahorro)\\s+|(?:tarjeta|cuenta)\\s+)?|\\b(?:tarjeta|cuenta)\\s+(?:de\\s+)?(?:credito|debito|ahorro)?\\s*)`
       : `(?:\\b(?:con|en|desde)\\s+(?:la\\s+|el\\s+)?(?:(?:tarjeta|cuenta)\\s+(?:de\\s+)?)?)?`
 
     const re = new RegExp(`${prepPart}\\b${escapeRegex(term)}\\b`, 'g')
     for (const match of mask.normalized.matchAll(re)) {
       if (match.index === undefined) continue
       const span = { start: match.index, end: match.index + match[0].length }
-      if (isNegated(span)) continue
+      if (isExcluded(span)) continue
       if (consumedSpans.some((s) => spansOverlap(s, span))) continue
       if (
         namedHits.some((hit) =>
@@ -564,11 +664,11 @@ function extractAccount(
       // If the match also includes an explicit type word like "con crédito bbva", also check type
       const matchedText = match[0]
       let scopedIds = new Set(ids)
-      if (/\bcredito\b/.test(matchedText)) {
+      if (/\b(?:credito|tdc)\b/.test(matchedText)) {
         scopedIds = new Set(
           Array.from(scopedIds).filter((id) => active.find((a) => a.id === id)?.type === 'credit'),
         )
-      } else if (/\bdebito\b/.test(matchedText)) {
+      } else if (/\b(?:debito|tdd)\b/.test(matchedText)) {
         scopedIds = new Set(
           Array.from(scopedIds).filter((id) => active.find((a) => a.id === id)?.type === 'debit'),
         )
@@ -593,49 +693,58 @@ function extractAccount(
     addConstraint(hit.ids, hit.start, hit.length)
   }
 
-  // 3. Generic account type phrases (ALWAYS check debit BEFORE credit/tarjeta; require con/en/desde or "tarjeta de ...")
-  const debitRe =
-    /\b(?:(?:con|en|desde)\s+(?:la\s+)?(?:(?:tarjeta|cuenta)\s+de\s+)?debito|(?:tarjeta|cuenta)\s+de\s+debito)\b/g
-  for (const match of mask.normalized.matchAll(debitRe)) {
-    if (match.index === undefined) continue
-    const span = { start: match.index, end: match.index + match[0].length }
-    if (isNegated(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
-    const debitIds = new Set(active.filter((a) => a.type === 'debit').map((a) => a.id))
-    addConstraint(debitIds, match.index, match[0].length, true)
+  // 3. Generic account type phrases (ALWAYS check debit BEFORE credit/tarjeta)
+  const debitPatterns = [
+    /\b(?:(?:con|en|desde)\s+(?:la\s+)?(?:(?:tarjeta|cuenta)\s+(?:de\s+)?)?(?:debito|tdd)|(?:tarjeta|cuenta)\s+(?:de\s+)?debito|(?:(?:con|en|desde)\s+(?:la\s+)?)?tdd)\b/g,
+    /\bdebito(?=\s*[.,;:!?]*$)/g,
+  ]
+  for (const debitRe of debitPatterns) {
+    for (const match of mask.normalized.matchAll(debitRe)) {
+      if (match.index === undefined) continue
+      const span = { start: match.index, end: match.index + match[0].length }
+      if (isExcluded(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
+      const debitIds = new Set(active.filter((a) => a.type === 'debit').map((a) => a.id))
+      addConstraint(debitIds, match.index, match[0].length, true)
+    }
   }
 
   const savingsRe =
-    /\b(?:(?:con|en|desde)\s+(?:la\s+)?(?:cuenta\s+de\s+)?ahorro|cuenta\s+de\s+ahorro)\b/g
+    /\b(?:(?:con|en|desde)\s+(?:la\s+)?(?:cuenta\s+(?:de\s+)?)?ahorro|cuenta\s+(?:de\s+)?ahorro)\b/g
   for (const match of mask.normalized.matchAll(savingsRe)) {
     if (match.index === undefined) continue
     const span = { start: match.index, end: match.index + match[0].length }
-    if (isNegated(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
+    if (isExcluded(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
     const savingsIds = new Set(active.filter(isSavingsAccount).map((a) => a.id))
     addConstraint(savingsIds, match.index, match[0].length)
   }
 
-  // Credit / generic "con tarjeta" (never match bare "tarjeta de regalo", "tarjeta metro", or bare "credito infonavit")
-  const creditRe =
-    /\b(?:(?:con|en|desde)\s+(?:la\s+)?(?:tarjeta\s+de\s+)?credito|tarjeta\s+de\s+credito|(?:con|en|desde)\s+(?:la\s+)?tarjeta(?!\s+de\s+(?:debito|regalo|metro|transporte)|\s+metro)\b)\b/g
-  for (const match of mask.normalized.matchAll(creditRe)) {
-    if (match.index === undefined) continue
-    const span = { start: match.index, end: match.index + match[0].length }
-    if (isNegated(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
-    const creditIds = new Set(active.filter((a) => a.type === 'credit').map((a) => a.id))
-    addConstraint(creditIds, match.index, match[0].length)
+  // Credit / TDC / generic "tarjeta" (respecting excludedSpans for regalo, metro, infonavit, sin tarjeta)
+  const creditPatterns = [
+    /\b(?:(?:con|en|desde)\s+(?:la\s+)?(?:tarjeta\s+(?:de\s+)?)?(?:credito|tdc)|tarjeta\s+(?:de\s+)?credito|(?:con|en|desde)\s+(?:la\s+)?tarjeta|(?:(?:con|en|desde)\s+(?:la\s+)?)?tdc)\b/g,
+    /\b(?:credito|tarjeta)(?=\s*[.,;:!?]*$)/g,
+  ]
+  for (const creditRe of creditPatterns) {
+    for (const match of mask.normalized.matchAll(creditRe)) {
+      if (match.index === undefined) continue
+      const span = { start: match.index, end: match.index + match[0].length }
+      if (isExcluded(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
+      const creditIds = new Set(active.filter((a) => a.type === 'credit').map((a) => a.id))
+      addConstraint(creditIds, match.index, match[0].length)
+    }
   }
 
   // Also catch conjunctions like "con débito y crédito" where the second type follows "y"/"o"
-  const conjTypeRe = /\b(?:y|o)\s+(?:la\s+)?(?:tarjeta\s+de\s+)?(credito|debito|ahorro)\b/g
+  const conjTypeRe =
+    /\b(?:y|o)\s+(?:la\s+)?(?:tarjeta\s+(?:de\s+)?)?(credito|debito|ahorro|tdc|tdd)\b/g
   for (const match of mask.normalized.matchAll(conjTypeRe)) {
     if (match.index === undefined || constraints.length === 0) continue
     const span = { start: match.index, end: match.index + match[0].length }
-    if (consumedSpans.some((s) => spansOverlap(s, span))) continue
+    if (isExcluded(span) || consumedSpans.some((s) => spansOverlap(s, span))) continue
     const kind = match[1]
     const ids = new Set(
       active
         .filter((a) =>
-          kind === 'credito'
+          kind === 'credito' || kind === 'tdc'
             ? a.type === 'credit'
             : kind === 'ahorro'
               ? isSavingsAccount(a)
@@ -643,7 +752,7 @@ function extractAccount(
         )
         .map((a) => a.id),
     )
-    addConstraint(ids, match.index, match[0].length, kind === 'debito')
+    addConstraint(ids, match.index, match[0].length, kind === 'debito' || kind === 'tdd')
   }
 
   // Blank all consumed account spans from the text mask
@@ -689,13 +798,16 @@ interface AmountCandidate {
   start: number
   end: number
   explicitCurrency: boolean
+  tokenIndex: number
+  rawCore: string
 }
 
 function findProductNumberSpans(normalized: string): Span[] {
   const spans: Span[] = []
   const patterns = [
     /\b(?:iphone|ipad|playstation|ps|windows|ruta)\s+\d+\b/g,
-    /\b7\s*-?\s*eleven\b/g,
+    /\b(?:carrera|maraton)\s+(?:de\s+)?\d+\s*k\b/g,
+    /\b\d+\s*k\s+(?:carrera|maraton)\b/g,
   ]
   for (const re of patterns) {
     for (const m of normalized.matchAll(re)) {
@@ -703,6 +815,50 @@ function findProductNumberSpans(normalized: string): Span[] {
     }
   }
   return spans
+}
+
+function findUnitRangeSpans(normalized: string): Span[] {
+  const spans: Span[] = []
+  const rangeRe =
+    /\b\d+\s+a\s+\d+\s*(?:meses|mes|dias|dia|semanas|semana|anos|ano|horas|hora|litros|kilos|kg)\b/g
+  for (const m of normalized.matchAll(rangeRe)) {
+    if (m.index !== undefined) spans.push({ start: m.index, end: m.index + m[0].length })
+  }
+  return spans
+}
+
+const CONJUNCTION_WORDS = new Set(['y', 'o', 'e', 'u', 'mas', 'ni', '+'])
+
+function isLeadingQuantityAndTrailingPrice(
+  candidates: readonly AmountCandidate[],
+  tokens: ReadonlyArray<{ raw: string; start: number; end: number }>,
+): boolean {
+  if (candidates.length !== 2) return false
+  const [first, second] = candidates
+  if (first.explicitCurrency || !/^(?:[1-9]|1[0-2])$/.test(first.rawCore)) return false
+  if (second.cents <= first.cents) return false
+
+  // First candidate must be at start of phrase (optionally after leading verb like "compre")
+  const allowedLeadVerb = first.tokenIndex === 1 && LEADING_VERBS_RE.test(tokens[0].raw)
+  if (first.tokenIndex !== 0 && !allowedLeadVerb) return false
+
+  // Second candidate must end the phrase
+  if (second.tokenIndex !== tokens.length - 1) return false
+
+  const middleTokens = tokens.slice(first.tokenIndex + 1, second.tokenIndex)
+  if (middleTokens.length < 1 || middleTokens.length > 2) return false
+  if (
+    middleTokens.some((t) => {
+      const clean = t.raw.replace(/[.,;:!?]+$/, '')
+      return CONJUNCTION_WORDS.has(clean) || /\d/.test(clean)
+    })
+  ) {
+    return false
+  }
+
+  // Require at least one plural noun word (e.g. "tacos", "cafes", "tortas") after the count
+  const firstNoun = middleTokens[0].raw.replace(/[.,;:!?]+$/, '')
+  return firstNoun.length >= 3 && firstNoun.endsWith('s') && !EDGE_STOPWORD_RE.test(firstNoun)
 }
 
 function extractAmount(
@@ -729,6 +885,8 @@ function extractAmount(
 
   const activeLast4s = new Set(accounts.filter((a) => a.isActive).map((a) => a.last4))
   const productSpans = findProductNumberSpans(norm)
+  const fixedMerchantSpans = findFixedMerchantSpans(norm)
+  const unitRangeSpans = findUnitRangeSpans(norm)
 
   // Tokenize non-whitespace chunks with their start/end indices
   const tokens: Array<{ raw: string; start: number; end: number }> = []
@@ -741,17 +899,34 @@ function extractAmount(
   const candidates: AmountCandidate[] = []
   let sawInvalidOrExcluded = false
   let sawProductNumber = false
+  let sawFixedMerchantNumber = false
+  let sawUnitNumber = false
 
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
     const prev = i > 0 ? tokens[i - 1] : null
+    const prev2 = i > 1 ? tokens[i - 2] : null
     const next = i + 1 < tokens.length ? tokens[i + 1] : null
 
     if (!/\d/.test(token.raw)) continue
 
-    // Check product/merchant numbers ("iphone 15", "7 eleven", "ruta 100")
-    if (productSpans.some((span) => spansOverlap(span, { start: token.start, end: token.end }))) {
+    const tokenSpan = { start: token.start, end: token.end }
+
+    // Fixed store names with digits ("7 eleven", "7-11")
+    if (fixedMerchantSpans.some((span) => spansOverlap(span, tokenSpan))) {
+      sawFixedMerchantNumber = true
+      continue
+    }
+
+    // Variable product/race numbers ("iphone 15", "ruta 100", "carrera 10k")
+    if (productSpans.some((span) => spansOverlap(span, tokenSpan))) {
       sawProductNumber = true
+      continue
+    }
+
+    // Ascending unit ranges ("6 a 12 meses")
+    if (unitRangeSpans.some((span) => spansOverlap(span, tokenSpan))) {
+      sawUnitNumber = true
       continue
     }
 
@@ -759,7 +934,7 @@ function extractAmount(
     const prevIsSign = prev !== null && /^[-−–]$/.test(prev.raw)
     const prevIsDollar = prev !== null && prev.raw === '$'
 
-    let spanStart = prevIsDollar ? prev.start : token.start
+    const spanStart = prevIsDollar ? prev.start : token.start
     let spanEnd = token.end
 
     // Strip wrapping parentheses "(250)" and trailing sentence punctuation "250." (only when dot is trailing)
@@ -786,11 +961,42 @@ function extractAmount(
       continue
     }
 
+    // Reject attached foreign currency ("20usd", "US$20", "€20") or attached million ("1.5m")
+    if (FOREIGN_CURRENCY_TOKEN_RE.test(core) || ATTACHED_MILLION_RE.test(core)) {
+      sawInvalidOrExcluded = true
+      continue
+    }
+
+    // Attached physical units ("600ml", "500g", "2kg")
+    if (ATTACHED_UNIT_RE.test(core)) {
+      sawUnitNumber = true
+      continue
+    }
+
+    // Check prefix foreign currency word ("USD 20", "usd $20", "EUR 15")
+    const prevClean = prev ? prev.raw.replace(/^[([.,;:!?]+|[.,;:!?)]+$/g, '') : ''
+    const prevBeforeDollarClean =
+      prevIsDollar && prev2 ? prev2.raw.replace(/^[([.,;:!?]+|[.,;:!?)]+$/g, '') : ''
+    if (
+      (prevClean && FOREIGN_CURRENCY_WORDS.has(prevClean)) ||
+      (prevBeforeDollarClean && FOREIGN_CURRENCY_WORDS.has(prevBeforeDollarClean))
+    ) {
+      sawInvalidOrExcluded = true
+      continue
+    }
+
     // Extract optional attached '$'
     let explicitCurrency = prevIsDollar
     if (core.startsWith('$')) {
       explicitCurrency = true
       core = core.slice(1)
+    }
+
+    // Support attached MXN / pesos ("250mxn", "250pesos")
+    const attachedMxnMatch = core.match(/^(.*\d)(mxn|pesos)$/i)
+    if (attachedMxnMatch) {
+      explicitCurrency = true
+      core = attachedMxnMatch[1]
     }
 
     // Check attached or following multiplier / currency / unit / million words
@@ -804,22 +1010,28 @@ function extractAmount(
 
     const nextClean = next ? next.raw.replace(/[.,;:!?)]+$/, '') : ''
 
-    if (
-      nextClean &&
-      (MILLION_WORDS.has(nextClean) ||
-        FOREIGN_CURRENCY_WORDS.has(nextClean) ||
-        UNIT_WORDS.has(nextClean))
-    ) {
+    if (nextClean && (MILLION_WORDS.has(nextClean) || FOREIGN_CURRENCY_WORDS.has(nextClean))) {
       sawInvalidOrExcluded = true
       continue
     }
 
+    if (
+      nextClean &&
+      (UNIT_WORDS.has(nextClean) || (nextClean === 'metro' && tokens[i + 2]?.raw === 'de'))
+    ) {
+      sawUnitNumber = true
+      continue
+    }
+
+    let finalTokenIndex = i
     if (!attachedK && (nextClean === 'mil' || nextClean === 'k')) {
       multiplier = 1000
       spanEnd = next!.end
+      finalTokenIndex = i + 1
     } else if (nextClean === 'pesos' || nextClean === 'mxn') {
       explicitCurrency = true
       spanEnd = next!.end
+      finalTokenIndex = i + 1
     }
 
     // Exclude standalone active account last4 (e.g. "gasolina 8830")
@@ -835,11 +1047,22 @@ function extractAmount(
       continue
     }
 
-    candidates.push({ cents, start: spanStart, end: spanEnd, explicitCurrency })
+    candidates.push({
+      cents,
+      start: spanStart,
+      end: spanEnd,
+      explicitCurrency,
+      tokenIndex: finalTokenIndex,
+      rawCore: multiplier === 1000 ? `${core}k` : core,
+    })
   }
 
   if (candidates.length === 0) {
-    return { amountCents: null, ambiguous: sawInvalidOrExcluded || sawProductNumber }
+    return {
+      amountCents: null,
+      ambiguous:
+        sawInvalidOrExcluded || sawProductNumber || sawFixedMerchantNumber || sawUnitNumber,
+    }
   }
 
   if (candidates.length === 1) {
@@ -851,11 +1074,22 @@ function extractAmount(
     return { amountCents: only.cents, ambiguous: false }
   }
 
-  // Multiple candidates: only explicit currency ($, pesos, mxn) disambiguates — NEVER mil/k
+  // Multiple candidates: explicit currency ($, pesos, mxn) disambiguates — NEVER mil/k
   const explicit = candidates.filter((item) => item.explicitCurrency)
-  if (explicit.length === 1) {
+  if (explicit.length === 1 && !sawInvalidOrExcluded) {
     blankSpan(mask, explicit[0].start, explicit[0].end - explicit[0].start)
     return { amountCents: explicit[0].cents, ambiguous: false }
+  }
+
+  // Leading item quantity + plural noun + trailing total price (e.g. "3 tacos 60")
+  if (
+    !sawInvalidOrExcluded &&
+    !sawProductNumber &&
+    isLeadingQuantityAndTrailingPrice(candidates, tokens)
+  ) {
+    const price = candidates[1]
+    blankSpan(mask, price.start, price.end - price.start)
+    return { amountCents: price.cents, ambiguous: false }
   }
 
   return { amountCents: null, ambiguous: true }

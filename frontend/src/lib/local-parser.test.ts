@@ -850,3 +850,207 @@ describe('parseCaptureText — adversarial regression tables (B1-B4 & Minors 1-7
     expect(result.description).toBe('Comida')
   })
 })
+
+describe('parseCaptureText — P3 round 2 regressions (B3, B4, Minors 1-3)', () => {
+  const ctx = {
+    accounts: ACCOUNTS,
+    categories: CATEGORIES,
+    referenceDate: REF_DATE,
+  }
+
+  it('P3r2 B3: treats "en/por rappi" and "en plata" as merchant/noun unless user owns the account or uses con/tarjeta', () => {
+    for (const input of ['300 comida en rappi', '300 comida por rappi', '500 collar en plata']) {
+      const result = parseCaptureText(input, ctx)
+      expect(result.accountId).toBeNull()
+      expect(result.ambiguous.account).toBe(false)
+    }
+
+    for (const input of ['300 comida con rappi', '300 comida con tarjeta plata']) {
+      const result = parseCaptureText(input, ctx)
+      expect(result.accountId).toBeNull()
+      expect(result.ambiguous.account).toBe(true)
+    }
+
+    const withRappiAccount: Account[] = [
+      ...ACCOUNTS,
+      {
+        id: 'acc-rappi',
+        name: 'RappiCard',
+        type: 'credit',
+        institution: 'Rappi',
+        last4: '5544',
+        currency: 'MXN',
+        creditLimit: 1_500_000,
+        availableCredit: 1_200_000,
+        balanceTrackingEnabled: true,
+        isActive: true,
+      },
+    ]
+    expect(
+      parseCaptureText('300 comida en rappi', { ...ctx, accounts: withRappiAccount }).accountId,
+    ).toBe('acc-rappi')
+  })
+
+  it.each([
+    ['250 tacos crédito', 'acc-credit-1'],
+    ['250 tacos tarjeta credito', 'acc-credit-1'],
+    ['250 tacos tarjeta', 'acc-credit-1'],
+    ['250 tacos con tdc', 'acc-credit-1'],
+    ['250 tacos tdc', 'acc-credit-1'],
+    ['250 tacos débito', 'acc-debit-1'],
+    ['250 tacos tarjeta debito', 'acc-debit-1'],
+    ['250 tacos con tdd', 'acc-debit-1'],
+    ['250 tacos tdd', 'acc-debit-1'],
+  ])(
+    'P3r2 B4: resolves "%s" to %s and strips account words from description',
+    (input, expected) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.accountId).toBe(expected)
+      expect(result.ambiguous.account).toBe(false)
+      expect(result.description).toBe('Tacos')
+    },
+  )
+
+  it('P3r2 B4: marks bare/abbreviated credit words as ambiguous when 0 or >1 credit cards exist, while keeping exceptions clean', () => {
+    const twoCredits: Account[] = [
+      ...ACCOUNTS,
+      {
+        id: 'acc-credit-2',
+        name: 'Nu Crédito',
+        type: 'credit',
+        institution: 'Nu',
+        last4: '9911',
+        currency: 'MXN',
+        creditLimit: 2_000_000,
+        availableCredit: 2_000_000,
+        balanceTrackingEnabled: true,
+        isActive: true,
+      },
+    ]
+    const noCredits: Account[] = [ACCOUNTS[0]]
+
+    for (const input of [
+      '250 tacos crédito',
+      '250 tacos tarjeta',
+      '250 tacos con tdc',
+      '250 tacos tdc',
+    ]) {
+      const rMulti = parseCaptureText(input, { ...ctx, accounts: twoCredits })
+      expect(rMulti.accountId).toBeNull()
+      expect(rMulti.ambiguous.account).toBe(true)
+
+      const rNone = parseCaptureText(input, { ...ctx, accounts: noCredits })
+      expect(rNone.accountId).toBeNull()
+      expect(rNone.ambiguous.account).toBe(true)
+    }
+
+    for (const exception of [
+      '500 tarjeta de regalo',
+      '500 recarga tarjeta metro',
+      '200 pago credito infonavit',
+      '300 cena sin tarjeta',
+    ]) {
+      const rExc = parseCaptureText(exception, ctx)
+      expect(rExc.accountId).toBeNull()
+      expect(rExc.ambiguous.account).toBe(false)
+    }
+  })
+
+  it.each([
+    'USD 20 amazon',
+    'usd $20 amazon',
+    'EUR 15 spotify',
+    '20usd amazon',
+    'US$20 amazon',
+    '€20 cafe',
+    '1.5 m casa',
+    '1.5m casa',
+    '2 mdp depa',
+    'carrera 10k',
+  ])(
+    'P3r2 M1: rejects prefix/attached foreign currency, million shorthand, or race distance "%s"',
+    (input) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.amountCents).toBeNull()
+      expect(result.ambiguous.amount).toBe(true)
+    },
+  )
+
+  it('P3r2 M2: parses Spanish word MSI months and flags bare "msi" without losing MSI silently', () => {
+    expect(parseCaptureText('tele 8999 a doce msi', ctx)).toMatchObject({
+      amountCents: 899_900,
+      msiMonths: 12,
+      accountId: 'acc-credit-1',
+      description: 'Tele',
+      ambiguous: expect.objectContaining({ msi: false }),
+    })
+
+    for (const input of ['8999 msi', 'tele 8999 msi']) {
+      const result = parseCaptureText(input, ctx)
+      expect(result.amountCents).toBe(899_900)
+      expect(result.msiMonths).toBeNull()
+      expect(result.ambiguous.msi).toBe(true)
+    }
+  })
+
+  it('P3r2 M3: parses everyday Mexican phrases cleanly without forcing manual keypad', () => {
+    expect(parseCaptureText('15 metro', ctx)).toMatchObject({
+      amountCents: 1_500,
+      categoryId: 'cat-transport',
+      description: 'Metro',
+      ambiguous: expect.objectContaining({ amount: false }),
+    })
+
+    expect(parseCaptureText('20 metro ayer', ctx)).toMatchObject({
+      amountCents: 2_000,
+      date: '2026-12-17',
+      dateMatched: true,
+      categoryId: 'cat-transport',
+      description: 'Metro',
+    })
+
+    expect(parseCaptureText('200 en el 7 eleven', ctx)).toMatchObject({
+      amountCents: 20_000,
+      date: null,
+      description: '7 eleven',
+      ambiguous: expect.objectContaining({ amount: false, date: false }),
+    })
+
+    expect(parseCaptureText('50 en 7-11', ctx)).toMatchObject({
+      amountCents: 5_000,
+      date: null,
+      description: '7-11',
+      ambiguous: expect.objectContaining({ amount: false, date: false }),
+    })
+
+    expect(parseCaptureText('7 eleven 85', ctx)).toMatchObject({
+      amountCents: 8_500,
+      description: '7 eleven',
+      ambiguous: expect.objectContaining({ amount: false }),
+    })
+
+    expect(parseCaptureText('3 tacos 60', ctx)).toMatchObject({
+      amountCents: 6_000,
+      categoryId: 'cat-food',
+      description: '3 tacos',
+      ambiguous: expect.objectContaining({ amount: false }),
+    })
+
+    expect(parseCaptureText('2 litros leche 60', ctx)).toMatchObject({
+      amountCents: 6_000,
+      description: '2 litros leche',
+      ambiguous: expect.objectContaining({ amount: false }),
+    })
+
+    expect(parseCaptureText('coca 600ml 18', ctx)).toMatchObject({
+      amountCents: 1_800,
+      description: 'Coca 600ml',
+      ambiguous: expect.objectContaining({ amount: false }),
+    })
+
+    expect(parseCaptureText('250mxn', ctx)).toMatchObject({
+      amountCents: 25_000,
+      ambiguous: expect.objectContaining({ amount: false }),
+    })
+  })
+})
