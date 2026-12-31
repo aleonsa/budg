@@ -1,4 +1,4 @@
-import type { AccentColor } from '@/types'
+import type { AccentColor, Account, AccountColor } from '@/types'
 
 /**
  * Accent color system — maps persisted AccentColor names to the redesign
@@ -111,4 +111,58 @@ export function accentClasses(color: AccentColor): {
     },
   }
   return map[color]
+}
+
+export interface AccountCardSwatch {
+  id: AccountColor
+  label: string
+  bg: string
+  swatch: string
+}
+
+export const ACCOUNT_CARD_SWATCHES: readonly AccountCardSwatch[] = [
+  { id: 'black', label: 'Negro', bg: 'var(--ink0)', swatch: '#171717' },
+  { id: 'navy', label: 'Azul marino', bg: 'var(--navy)', swatch: '#2a3f57' },
+  { id: 'forest', label: 'Bosque', bg: 'var(--forest)', swatch: '#36513f' },
+  { id: 'plum', label: 'Ciruela', bg: '#4f4166', swatch: '#4f4166' },
+  { id: 'wine', label: 'Vino', bg: '#6b3a48', swatch: '#6b3a48' },
+]
+
+const ACCOUNT_CARD_BG_BY_ID: Record<AccountColor, string> = {
+  black: 'var(--ink0)',
+  navy: 'var(--navy)',
+  forest: 'var(--forest)',
+  plum: '#4f4166',
+  wine: '#6b3a48',
+}
+
+export function isAccountSavingsLike(
+  account: Pick<Account, 'type' | 'annualYieldBps' | 'annualYieldTiers' | 'name'>,
+): boolean {
+  if (account.type !== 'debit') return false
+  const hasYield =
+    (account.annualYieldBps != null && account.annualYieldBps > 0) ||
+    (account.annualYieldTiers?.some((tier) => tier.annualYieldBps > 0) ?? false)
+  if (hasYield) return true
+  return account.name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .includes('ahorro')
+}
+
+export function defaultAccountColor(
+  account: Pick<Account, 'type' | 'annualYieldBps' | 'annualYieldTiers' | 'name'>,
+): AccountColor {
+  if (account.type === 'credit') return 'navy'
+  return isAccountSavingsLike(account) ? 'forest' : 'black'
+}
+
+export function accountCardBackground(
+  account: Pick<Account, 'type' | 'color' | 'annualYieldBps' | 'annualYieldTiers' | 'name'>,
+): string {
+  if (account.color && account.color in ACCOUNT_CARD_BG_BY_ID) {
+    return ACCOUNT_CARD_BG_BY_ID[account.color]
+  }
+  return ACCOUNT_CARD_BG_BY_ID[defaultAccountColor(account)]
 }

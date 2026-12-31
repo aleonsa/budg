@@ -52,6 +52,7 @@ describe('accounts api client', () => {
             type: 'credit',
             institution: 'Santander',
             last4: '1093',
+            color: 'navy',
             currency: 'MXN',
             creditLimit: 8000000,
             availableCredit: 5340000,
@@ -77,6 +78,7 @@ describe('accounts api client', () => {
         type: 'debit',
         institution: 'BBVA',
         last4: '4521',
+        color: null,
         currency: 'MXN',
         balance: 1845000,
         creditLimit: undefined,
@@ -94,6 +96,7 @@ describe('accounts api client', () => {
         type: 'credit',
         institution: 'Santander',
         last4: '1093',
+        color: 'navy',
         currency: 'MXN',
         balance: undefined,
         creditLimit: 8000000,
@@ -136,6 +139,7 @@ describe('accounts api client', () => {
       type: 'debit',
       institution: 'Nu',
       last4: '8830',
+      color: 'forest',
       currency: 'MXN',
       balance: 0,
       annualYieldTiers: [
@@ -153,6 +157,7 @@ describe('accounts api client', () => {
       type: 'debit',
       institution: 'Nu',
       last4: '8830',
+      color: 'forest',
       currency: 'MXN',
       balance: 0,
       annualYieldTiers: [
@@ -163,17 +168,17 @@ describe('accounts api client', () => {
     expect(created.id).toBe('acc-new')
   })
 
-  it('updateAccount PATCHes only the fields provided', async () => {
+  it('updateAccount PATCHes only the fields provided including explicit color null', async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({}, 200))
     vi.stubGlobal('fetch', fetchMock)
 
-    await accounts.updateAccount('acc-1', { name: 'Renamed' })
+    await accounts.updateAccount('acc-1', { name: 'Renamed', color: null })
 
     const [url, init] = fetchMock.mock.calls[0]
     expect(String(url)).toMatch(/\/v1\/accounts\/acc-1$/)
     expect((init as RequestInit).method).toBe('PATCH')
     const body = JSON.parse((init as RequestInit).body as string)
-    expect(body).toEqual({ name: 'Renamed' })
+    expect(body).toEqual({ name: 'Renamed', color: null })
   })
 
   it('deleteAccount issues DELETE and resolves on success', async () => {
