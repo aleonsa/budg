@@ -85,6 +85,15 @@ If adding a new secondary module, add it to the sidebar and expose it from the `
 
 Use static loading states for initial queries. Short CSS/React micro-animations (sheet enter, segmented pill slide, value swap/pop) are allowed when they clarify state changes and must respect `prefers-reduced-motion: reduce`. Empty states should explain the next user action or the future feature state.
 
+## Quick Capture & Idempotency
+
+`CaptureSheet` (launched from the `+` button via `QuickActionModal`) handles creating expenses, income, transfers, and MSI purchases (2–60 months, always posting `totalAmount` to `POST /v1/msi-purchases`). Editing existing transactions stays in `TransactionForm`.
+
+- Tapping a category (non-MSI, non-transfer, valid amount, no unresolved ambiguity) or a frequent expense saves in one tap with double-tap protection and an async `Deshacer` toast that awaits `DELETE` confirmation and surfaces errors on failure. MSI purchases and transfers always require explicit `Guardar`.
+- Manual edits always take precedence over parsed free-text values (`manual > parser > prefill > default`), and removing tokens from free text clears unedited parsed values.
+- Ambiguous parsed fields (`ambiguous.*`) are named explicitly and block submission until resolved by the user.
+- Every submit payload is bound to a deterministic `Idempotency-Key` in the current attempt so identical retries reuse the same key. If a network/5xx error occurs and the user modifies the payload, the sheet warns and refreshes transactions before allowing a different write.
+
 ## Testing Status
 
 Vitest and Testing Library cover business logic and observable behavior across:

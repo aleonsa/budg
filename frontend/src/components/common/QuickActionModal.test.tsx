@@ -1,13 +1,25 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { QuickActionModal } from './QuickActionModal'
+import { Toast } from './Toast'
 import { useQuickActionStore } from '@/stores/quickAction'
 import { useToastStore } from '@/stores/toast'
 
 const createTxMutate = vi.fn()
 const createMsiMutate = vi.fn()
 const createAccMutate = vi.fn()
+const deleteTransactionMock = vi.fn()
+const deleteMSIPurchaseMock = vi.fn()
+const invalidateQueriesMock = vi.fn()
+
+vi.mock('@/lib/api', () => ({
+  api: {
+    createAccount: vi.fn(),
+    deleteTransaction: (...args: unknown[]) => deleteTransactionMock(...args),
+    deleteMSIPurchase: (...args: unknown[]) => deleteMSIPurchaseMock(...args),
+  },
+}))
 
 vi.mock('@/hooks/useQueries', () => ({
   useAccounts: () => ({
@@ -73,7 +85,7 @@ vi.mock('@/hooks/useMSIPurchaseMutations', () => ({
 }))
 
 vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({ invalidateQueries: vi.fn() }),
+  useQueryClient: () => ({ invalidateQueries: invalidateQueriesMock }),
   useMutation: () => ({
     isPending: false,
     error: null,
@@ -89,20 +101,26 @@ describe('QuickActionModal', () => {
     useToastStore.getState().dismiss()
   })
 
-  it('submits a transaction with Idempotency-Key and shows confirmation toast without Undo', async () => {
+  it('saves on one tap on category with Idempotency-Key, shows Undo toast, and awaits DELETE on Undo', async () => {
     const user = userEvent.setup()
-    createTxMutate.mockImplementation((_input, opts) => opts?.onSuccess?.())
+    createTxMutate.mockImplementation((_input, opts) => opts?.onSuccess?.({ id: 'tx-created-1' }))
+    deleteTransactionMock.mockResolvedValue(undefined)
     useQuickActionStore.getState().openQuickAction('movement')
 
-    render(<QuickActionModal />)
+    render(
+      <>
+        <QuickActionModal />
+        <Toast />
+      </>,
+    )
 
     await user.click(screen.getByRole('button', { name: '1' }))
     await user.click(screen.getByRole('button', { name: '2' }))
     await user.click(screen.getByRole('button', { name: '0' }))
     await user.click(screen.getByRole('button', { name: 'Comida' }))
-    await user.click(screen.getByRole('button', { name: 'Guardar' }))
 
     expect(createTxMutate).toHaveBeenCalledOnce()
+    const firstKey = createTxMutate.mock.calls[0][0].idempotencyKey
     expect(createTxMutate.mock.calls[0][0]).toMatchObject({
       type: 'expense',
       amount: 12_000,
@@ -110,16 +128,58 @@ describe('QuickActionModal', () => {
       description: 'Comida',
       idempotencyKey: expect.any(String),
     })
-    expect(useToastStore.getState().current?.message).toBe('$120.00 en Comida')
     expect(useQuickActionStore.getState().isOpen).toBe(false)
+    expect(screen.getByRole('status')).toHaveTextContent('$120.00 en Comida')
+
+    // Click Deshacer -> awaits deleteTransaction and dismisses toast
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    await waitFor(() => {
+      expect(deleteTransactionMock).toHaveBeenCalledWith('tx-created-1')
+    })
+    expect(invalidateQueriesMock).toHaveBeenCalled()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+
+    // Reopening after Undo produces a brand new Idempotency-Key
+    useQuickActionStore.getState().openQuickAction('movement')
+    await user.click(await screen.findByRole('button', { name: '1' }))
+    await user.click(screen.getByRole('button', { name: '2' }))
+    await user.click(screen.getByRole('button', { name: '0' }))
+    await user.click(screen.getByRole('button', { name: 'Comida' }))
+    expect(createTxMutate.mock.calls[1][0].idempotencyKey).not.toBe(firstKey)
   })
 
-  it('routes MSI capture to POST /v1/msi-purchases with full totalAmount', async () => {
+  it('surfaces an error message in the toast when Undo DELETE fails', async () => {
     const user = userEvent.setup()
-    createMsiMutate.mockImplementation((_input, opts) => opts?.onSuccess?.())
+    createTxMutate.mockImplementation((_input, opts) => opts?.onSuccess?.({ id: 'tx-fail-undo' }))
+    deleteTransactionMock.mockRejectedValue(new Error('network down'))
+    useQuickActionStore.getState().openQuickAction('movement')
+
+    render(
+      <>
+        <QuickActionModal />
+        <Toast />
+      </>,
+    )
+
+    await user.click(screen.getByRole('button', { name: '5' }))
+    await user.click(screen.getByRole('button', { name: 'Comida' }))
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+
+    expect(await screen.findByText('No se pudo deshacer el movimiento.')).toBeInTheDocument()
+  })
+
+  it('routes MSI capture to POST /v1/msi-purchases with full totalAmount and supports Undo', async () => {
+    const user = userEvent.setup()
+    createMsiMutate.mockImplementation((_input, opts) => opts?.onSuccess?.({ id: 'msi-created-1' }))
+    deleteMSIPurchaseMock.mockResolvedValue(undefined)
     useQuickActionStore.getState().openQuickAction('expense')
 
-    render(<QuickActionModal />)
+    render(
+      <>
+        <QuickActionModal />
+        <Toast />
+      </>,
+    )
 
     await user.type(
       screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
@@ -136,7 +196,12 @@ describe('QuickActionModal', () => {
       }),
       expect.any(Object),
     )
-    expect(useToastStore.getState().current?.message).toContain('(6 MSI)')
+    expect(screen.getByRole('status')).toHaveTextContent('(6 MSI)')
+
+    await user.click(screen.getByRole('button', { name: 'Deshacer' }))
+    await waitFor(() => {
+      expect(deleteMSIPurchaseMock).toHaveBeenCalledWith('msi-created-1')
+    })
   })
 
   it('preserves account creation workflow for action="account"', async () => {

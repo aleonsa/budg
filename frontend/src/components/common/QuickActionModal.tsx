@@ -1,7 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
-import { CaptureSheet, type CaptureSubmitPayload } from '@/features/capture/CaptureSheet'
+import {
+  CaptureSheet,
+  type CaptureSubmitPayload,
+  type SubmitErrorKind,
+} from '@/features/capture/CaptureSheet'
 import { Input, Label } from '@/components/ui'
 import { useAccounts, useCategories, useRules, useTransactions } from '@/hooks/useQueries'
 import { useCreateTransaction } from '@/hooks/useTransactionMutations'
@@ -12,6 +16,13 @@ import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/query-keys'
 import { formatMoney, toCents } from '@/lib/format'
 import type { TransactionType } from '@/types'
+
+function classifySubmitError(error: unknown): Exclude<SubmitErrorKind, null> {
+  if (error instanceof Error && /Request failed:\s*4\d\d\b/.test(error.message)) {
+    return 'client'
+  }
+  return 'uncertain'
+}
 
 export function QuickActionModal() {
   const isOpen = useQuickActionStore((s) => s.isOpen)
@@ -83,8 +94,20 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
           idempotencyKey: payload.idempotencyKey,
         },
         {
-          onSuccess: () => {
-            showToast(`${toastMessage} (${payload.msiInstallmentCount} MSI)`)
+          onSuccess: (created) => {
+            showToast(`${toastMessage} (${payload.msiInstallmentCount} MSI)`, {
+              onUndo: created?.id
+                ? async () => {
+                    await api.deleteMSIPurchase(created.id)
+                    await Promise.all([
+                      queryClient.invalidateQueries({ queryKey: queryKeys.msiPurchases }),
+                      queryClient.invalidateQueries({ queryKey: queryKeys.transactions }),
+                      queryClient.invalidateQueries({ queryKey: queryKeys.accounts }),
+                      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+                    ])
+                  }
+                : undefined,
+            })
             closePanel()
           },
         },
@@ -105,8 +128,19 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
         idempotencyKey: payload.idempotencyKey,
       },
       {
-        onSuccess: () => {
-          showToast(toastMessage)
+        onSuccess: (created) => {
+          showToast(toastMessage, {
+            onUndo: created?.id
+              ? async () => {
+                  await api.deleteTransaction(created.id)
+                  await Promise.all([
+                    queryClient.invalidateQueries({ queryKey: queryKeys.transactions }),
+                    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+                    queryClient.invalidateQueries({ queryKey: queryKeys.accounts }),
+                  ])
+                }
+              : undefined,
+          })
           closePanel()
         },
       },
@@ -208,8 +242,23 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
   const initialType: TransactionType =
     action === 'transfer' ? 'transfer' : action === 'income' ? 'income' : 'expense'
 
+  const rawSubmitError = createTx.error ?? createMSI.error
+  const submitErrorKind = rawSubmitError ? classifySubmitError(rawSubmitError) : null
   const submitError =
-    createTx.error || createMSI.error ? 'No se pudo crear el movimiento. Intenta de nuevo.' : null
+    submitErrorKind === 'client'
+      ? 'No se pudo guardar el movimiento. Revisa los datos e intenta de nuevo.'
+      : submitErrorKind === 'uncertain'
+        ? 'No se pudo confirmar si el movimiento se guardó por un error de conexión. Reintenta o actualiza tus movimientos.'
+        : null
+
+  const handleRefreshTransactions = () => {
+    createTx.reset()
+    createMSI.reset()
+    void queryClient.invalidateQueries({ queryKey: queryKeys.transactions })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.msiPurchases })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+  }
 
   return (
     <CaptureSheet
@@ -222,6 +271,8 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
       transactions={transactions}
       submitting={createTx.isPending || createMSI.isPending}
       submitError={submitError}
+      submitErrorKind={submitErrorKind}
+      onRefreshTransactions={handleRefreshTransactions}
       onClose={closePanel}
       onSubmit={handleCaptureSubmit}
     />
