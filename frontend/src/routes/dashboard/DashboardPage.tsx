@@ -1,887 +1,358 @@
-import { useRef, useState } from 'react'
-import { Link } from 'react-router'
-import { ChevronLeft, ChevronRight, LayoutGrid, Calendar as CalendarIcon } from 'lucide-react'
-import { Header } from '@/components/layout/Header'
-import { CalendarView } from './CalendarView'
-import { useQuickActionStore } from '@/stores/quickAction'
-import { Amount } from '@/components/common/Amount'
-import { CategoryIcon } from '@/components/common/CategoryIcon'
-import { MockActionPanel } from '@/components/common/MockActionPanel'
-import { Badge, Button, Card, Progress, Separator } from '@/components/ui'
-import { Input, Label } from '@/components/ui'
-import {
-  deriveAccountSummary,
-  deriveGoalProgress,
-  deriveTotalBalance,
-  deriveTotalDebt,
-  useAccounts,
-  useBudgets,
-  useCategories,
-  useMSIPurchases,
-  useSavingsGoals,
-  useTransactions,
-} from '@/hooks/useQueries'
-import { useCreateTransaction } from '@/hooks/useTransactionMutations'
-import { useCreateMSIPurchase } from '@/hooks/useMSIPurchaseMutations'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { TransactionForm, type TransactionFormValue } from '@/features/transactions/TransactionForm'
-import { formatMoney, toCents } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { useMemo, useState } from 'react'
+import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { ChatTriggerButton } from '@/components/agent/ChatTriggerButton'
+import { BudgLogo } from '@/components/common/BudgLogo'
+import { HeroAmount } from '@/components/common/HeroAmount'
+import { MobileUserMenu } from '@/components/layout/MobileUserMenu'
+import { SegmentedPill } from '@/components/ui'
+import { useAccounts, useBudgets, useCategories, useTransactions } from '@/hooks/useQueries'
 import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
 import { today } from '@/lib/date'
-import { api } from '@/lib/api'
-import { queryKeys } from '@/lib/query-keys'
-import type {
-  BudgetWithProgress,
-  Category,
-  Cents,
-  SavingsGoalWithProgress,
-  Transaction,
-} from '@/types'
+import { formatMoneyWhole } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import { useQuickActionStore } from '@/stores/quickAction'
+import type { Account, Budget, Category, Cents, Transaction } from '@/types'
+import { CalendarView } from './CalendarView'
+import { CategoryMosaicView, type MosaicCategoryItem } from './CategoryMosaicView'
+import { DailySpendingView } from './DailySpendingView'
 
-const monthFormatter = new Intl.DateTimeFormat('es-MX', {
-  month: 'long',
-  year: 'numeric',
-})
+const EMPTY_ACCOUNTS: Account[] = []
+const EMPTY_TRANSACTIONS: Transaction[] = []
+const EMPTY_BUDGETS: Budget[] = []
+const EMPTY_CATEGORIES: Category[] = []
 
-type DashboardAction = 'expense' | 'income' | 'transfer' | 'account' | null
+type HomeView = 'days' | 'categories' | 'calendar'
 
-function formatPercent(value: number) {
-  return `${Math.round(value * 100)}%`
+const VIEW_OPTIONS = [
+  { value: 'days' as const, label: 'Por día' },
+  { value: 'categories' as const, label: 'Por categoría' },
+]
+
+const monthNameFormatter = new Intl.DateTimeFormat('es-MX', { month: 'long' })
+const monthYearFormatter = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric' })
+
+function parseLocalDate(iso: string): Date {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(y, (m || 1) - 1, d || 1)
 }
 
-function localDateKey(date: Date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}-${month}-${day}`
+function toIsoDate(year: number, month: number, day: number): string {
+  return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
-function parseLocalDate(value: string) {
-  const [year, month, day] = value.split('-').map(Number)
-  return new Date(year, month - 1, day)
+interface MonthContext {
+  year: number
+  month: number
+  daysInMonth: number
+  startIso: string
+  endIso: string
+  asOfIso: string
+  defaultDay: number
+  todayDayInMonth: number | null
+  shortLabel: string
+  fullLabel: string
 }
 
-function getPeriod(offset = 0) {
-  const base = parseLocalDate(today())
-  const date = new Date(base.getFullYear(), base.getMonth() + offset, 1)
-  const start = new Date(date.getFullYear(), date.getMonth(), 1)
-  const end = new Date(date.getFullYear(), date.getMonth() + 1, 0)
-  const reference = new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    Math.min(base.getDate(), end.getDate()),
-  )
+function getMonthContext(offset: number, todayIso: string): MonthContext {
+  const base = parseLocalDate(todayIso)
+  const target = new Date(base.getFullYear(), base.getMonth() + offset, 1)
+  const year = target.getFullYear()
+  const month = target.getMonth()
+  const daysInMonth = new Date(year, month + 1, 0).getDate()
+  const isCurrentMonth = offset === 0
+  const defaultDay = isCurrentMonth ? Math.min(base.getDate(), daysInMonth) : daysInMonth
+  const startIso = toIsoDate(year, month, 1)
+  const endIso = toIsoDate(year, month, daysInMonth)
+  const asOfIso = isCurrentMonth ? todayIso : endIso
+  const shortLabel =
+    year === base.getFullYear()
+      ? monthNameFormatter.format(target)
+      : monthYearFormatter.format(target)
 
   return {
-    label: monthFormatter.format(date),
-    start: localDateKey(start),
-    end: localDateKey(end),
-    asOf: localDateKey(reference),
+    year,
+    month,
+    daysInMonth,
+    startIso,
+    endIso,
+    asOfIso,
+    defaultDay,
+    todayDayInMonth: isCurrentMonth ? base.getDate() : null,
+    shortLabel,
+    fullLabel: monthYearFormatter.format(target),
   }
-}
-
-function filterTransactionsByPeriod(transactions: Transaction[], start: string, asOf: string) {
-  return transactions.filter((tx) => tx.date >= start && tx.date <= asOf)
-}
-
-function sumTransactions(transactions: Transaction[], type: Transaction['type']) {
-  return transactions.filter((tx) => tx.type === type).reduce((sum, tx) => sum + tx.amount, 0)
-}
-
-function buildCategoryRanking(
-  transactions: Transaction[],
-  categories: Map<string, Category>,
-  type: 'expense' | 'income',
-) {
-  const total = sumTransactions(transactions, type)
-  const byCategory = new Map<string, Cents>()
-
-  for (const tx of transactions) {
-    if (tx.type !== type || !tx.categoryId) continue
-    byCategory.set(tx.categoryId, (byCategory.get(tx.categoryId) ?? 0) + tx.amount)
-  }
-
-  return [...byCategory.entries()]
-    .map(([categoryId, amount]) => ({
-      category: categories.get(categoryId),
-      amount,
-      percentage: total > 0 ? amount / total : 0,
-    }))
-    .filter((item): item is { category: Category; amount: Cents; percentage: number } =>
-      Boolean(item.category),
-    )
-    .sort((a, b) => b.amount - a.amount)
-}
-
-function MetricCard({
-  label,
-  value,
-  tone = 'default',
-  detail,
-}: {
-  label: string
-  value: Cents
-  tone?: 'default' | 'green' | 'red'
-  detail?: string
-}) {
-  const toneClass =
-    tone === 'green'
-      ? 'text-[hsl(var(--color-green))]'
-      : tone === 'red'
-        ? 'text-[hsl(var(--color-red))]'
-        : 'text-foreground'
-
-  return (
-    <Card className="min-w-[10.5rem] flex-1 shrink-0 snap-start p-3.5 sm:min-w-0">
-      <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-        {label}
-      </p>
-      <Amount
-        value={value}
-        signed={value < 0}
-        size="sm"
-        className={`mt-1 block truncate ${toneClass}`}
-      />
-      {detail && <p className="mt-1 text-[11px] text-muted-foreground truncate">{detail}</p>}
-    </Card>
-  )
-}
-
-function PeriodSelector({
-  label,
-  onPrev,
-  onNext,
-}: {
-  label: string
-  onPrev: () => void
-  onNext: () => void
-}) {
-  return (
-    <Card className="p-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-9 w-9"
-          onClick={onPrev}
-          aria-label="Periodo anterior"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </Button>
-        <div className="text-center">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-            Periodo
-          </p>
-          <p className="text-sm font-semibold capitalize">{label}</p>
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-9 w-9"
-          onClick={onNext}
-          aria-label="Periodo siguiente"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </Button>
-      </div>
-    </Card>
-  )
-}
-
-function QuickActions({
-  onAction,
-}: {
-  onAction: (action: Exclude<DashboardAction, null>) => void
-}) {
-  return (
-    <Card className="p-3.5">
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Button size="sm" className="h-9 text-xs font-medium" onClick={() => onAction('expense')}>
-          Agregar gasto
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-9 text-xs font-medium"
-          onClick={() => onAction('income')}
-        >
-          Agregar ingreso
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-9 text-xs font-medium"
-          onClick={() => onAction('transfer')}
-        >
-          Transferencia
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-9 text-xs font-medium"
-          onClick={() => onAction('account')}
-        >
-          Nueva cuenta
-        </Button>
-      </div>
-    </Card>
-  )
-}
-
-function DashboardMockPanel({
-  action,
-  accounts,
-  categories,
-  onClose,
-}: {
-  action: DashboardAction
-  accounts: import('@/types').Account[]
-  categories: import('@/types').Category[]
-  onClose: () => void
-}) {
-  const createTx = useCreateTransaction()
-  const createMSI = useCreateMSIPurchase()
-  const msiIdempotencyKey = useRef(crypto.randomUUID())
-  const queryClient = useQueryClient()
-  const createAcc = useMutation({
-    mutationFn: api.createAccount,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
-      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
-    },
-  })
-
-  const [accName, setAccName] = useState('')
-  const [accType, setAccType] = useState<'debit' | 'credit'>('debit')
-  const [accBalance, setAccBalance] = useState('')
-  const [nameValidationError, setNameValidationError] = useState(false)
-
-  const closePanel = () => {
-    createTx.reset()
-    createMSI.reset()
-    msiIdempotencyKey.current = crypto.randomUUID()
-    createAcc.reset()
-    setAccName('')
-    setAccType('debit')
-    setAccBalance('')
-    setNameValidationError(false)
-    onClose()
-  }
-
-  if (!action) return null
-
-  const title = {
-    expense: 'Agregar gasto',
-    income: 'Agregar ingreso',
-    transfer: 'Nueva transferencia',
-    account: 'Nueva cuenta',
-  }[action]
-
-  const handleTx = (value: TransactionFormValue) => {
-    createTx.reset()
-    createMSI.reset()
-    if (value.msiInstallmentCount) {
-      createMSI.mutate(
-        {
-          accountId: value.accountId,
-          categoryId: value.categoryId,
-          description: value.description,
-          merchant: value.merchant,
-          totalAmount: value.amount,
-          installmentCount: value.msiInstallmentCount,
-          startDate: value.date,
-          idempotencyKey: msiIdempotencyKey.current,
-        },
-        { onSuccess: closePanel },
-      )
-      return
-    }
-    createTx.mutate(
-      {
-        type: value.type,
-        amount: value.amount,
-        date: value.date,
-        description: value.description,
-        accountId: value.accountId,
-        categoryId: value.categoryId,
-        merchant: value.merchant,
-        transferToAccountId: value.transferToAccountId || undefined,
-      },
-      { onSuccess: closePanel },
-    )
-  }
-
-  const handleAccount = () => {
-    if (!accName.trim()) {
-      setNameValidationError(true)
-      return
-    }
-    setNameValidationError(false)
-    const balance = toCents(accBalance)
-    createAcc.reset()
-    createAcc.mutate(
-      {
-        name: accName.trim(),
-        type: accType,
-        institution: 'Banco',
-        last4: '0000',
-        currency: 'MXN',
-        ...(accType === 'credit'
-          ? { creditLimit: balance, availableCredit: balance }
-          : { balance }),
-      },
-      { onSuccess: closePanel },
-    )
-  }
-
-  const accountError = createAcc.error
-    ? 'No se pudo crear la cuenta. Intenta de nuevo.'
-    : nameValidationError
-      ? 'Ingresa un nombre de cuenta.'
-      : null
-
-  return (
-    <MockActionPanel
-      open
-      title={title}
-      description="Captura rápida desde el dashboard."
-      submitLabel="Guardar"
-      onClose={closePanel}
-      onSubmit={action === 'account' ? handleAccount : undefined}
-      submitting={createTx.isPending || createMSI.isPending || createAcc.isPending}
-    >
-      {action === 'account' ? (
-        <>
-          <div className="space-y-1.5">
-            <Label htmlFor="dashboard-account-name">Nombre de cuenta</Label>
-            <Input
-              id="dashboard-account-name"
-              placeholder="Ej. Nómina BBVA"
-              value={accName}
-              aria-invalid={Boolean(accountError)}
-              aria-describedby={accountError ? 'dashboard-account-error' : undefined}
-              onChange={(e) => {
-                setAccName(e.target.value)
-                setNameValidationError(false)
-              }}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="dashboard-account-type">Tipo</Label>
-              <select
-                id="dashboard-account-type"
-                className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
-                value={accType}
-                onChange={(e) => setAccType(e.target.value as 'debit' | 'credit')}
-              >
-                <option value="debit">Débito</option>
-                <option value="credit">Crédito</option>
-              </select>
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="dashboard-account-balance">Saldo inicial</Label>
-              <Input
-                id="dashboard-account-balance"
-                placeholder="$0.00"
-                inputMode="decimal"
-                value={accBalance}
-                onChange={(e) => setAccBalance(e.target.value)}
-              />
-            </div>
-          </div>
-          {accountError && (
-            <p id="dashboard-account-error" role="alert" className="text-xs text-destructive">
-              {accountError}
-            </p>
-          )}
-        </>
-      ) : (
-        <>
-          <TransactionForm
-            accounts={accounts}
-            categories={categories}
-            lockedType={
-              action === 'transfer' ? 'transfer' : action === 'income' ? 'income' : 'expense'
-            }
-            allowMSI={action === 'expense'}
-            onSubmit={handleTx}
-            onCancel={closePanel}
-            submitting={createTx.isPending || createMSI.isPending}
-            submitLabel="Agregar"
-          />
-          {(createTx.error || createMSI.error) && (
-            <p role="alert" className="text-xs text-destructive">
-              No se pudo crear el movimiento. Intenta de nuevo.
-            </p>
-          )}
-        </>
-      )}
-    </MockActionPanel>
-  )
-}
-
-function MonthlyOverview({ income, expenses }: { income: Cents; expenses: Cents }) {
-  const netSavings = income - expenses
-  const savingsRate = income > 0 ? netSavings / income : 0
-
-  return (
-    <Card className="p-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-sm font-medium">Overview mensual</p>
-          <p className="text-xs text-muted-foreground truncate">Ingresos, gastos y ahorro neto.</p>
-        </div>
-        <Badge
-          variant={netSavings >= 0 ? 'muted' : 'outline'}
-          className={cn('shrink-0', netSavings < 0 && 'border-destructive text-destructive')}
-        >
-          {formatPercent(savingsRate)} ahorro
-        </Badge>
-      </div>
-      <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
-        <div className="min-w-0 rounded-md bg-muted/40 p-2">
-          <p className="text-muted-foreground truncate">Ingresos</p>
-          <p className="mt-1 font-semibold tabular-nums truncate text-[hsl(var(--color-green))]">
-            {formatMoney(income)}
-          </p>
-        </div>
-        <div className="min-w-0 rounded-md bg-muted/40 p-2">
-          <p className="text-muted-foreground truncate">Gastos</p>
-          <p className="mt-1 font-semibold tabular-nums truncate text-[hsl(var(--color-red))]">
-            {formatMoney(expenses)}
-          </p>
-        </div>
-        <div className="min-w-0 rounded-md bg-muted/40 p-2">
-          <p className="text-muted-foreground truncate">Ahorro</p>
-          <p
-            className={cn(
-              'mt-1 font-semibold tabular-nums truncate',
-              netSavings < 0 && 'text-destructive',
-            )}
-          >
-            {formatMoney(netSavings)}
-          </p>
-        </div>
-      </div>
-    </Card>
-  )
-}
-
-function BudgetAlerts({
-  budgets,
-  categories,
-}: {
-  budgets: BudgetWithProgress[]
-  categories: Map<string, Category>
-}) {
-  const critical = budgets
-    .filter((budget) => budget.progress >= 0.8)
-    .sort((a, b) => {
-      const aExceeded = a.progress > 1
-      const bExceeded = b.progress > 1
-      if (aExceeded !== bExceeded) return aExceeded ? -1 : 1
-      return b.progress - a.progress
-    })
-    .slice(0, 3)
-
-  return (
-    <Card className="p-3.5">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">Presupuestos críticos</p>
-          <p className="text-xs text-muted-foreground">Excedidos o cerca del límite.</p>
-        </div>
-        <Link to="/budgets" className="text-xs text-muted-foreground hover:text-foreground">
-          Ver todos
-        </Link>
-      </div>
-      <div className="mt-3 space-y-3">
-        {critical.length === 0 ? (
-          <p className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground">
-            Sin alertas de presupuesto en este periodo.
-          </p>
-        ) : (
-          critical.map((budget) => {
-            const category = budget.categoryId ? categories.get(budget.categoryId) : undefined
-            const isExceeded = budget.progress > 1
-            return (
-              <div key={budget.id} className="flex items-center gap-2">
-                <CategoryIcon
-                  name={category?.icon ?? 'HelpCircle'}
-                  color={category?.color ?? 'gray'}
-                  className="h-7 w-7"
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="truncate font-medium">{category?.name ?? 'General'}</span>
-                    <span
-                      className={
-                        isExceeded
-                          ? 'shrink-0 tabular-nums text-destructive'
-                          : 'shrink-0 tabular-nums text-muted-foreground'
-                      }
-                    >
-                      {formatPercent(budget.progress)}
-                    </span>
-                  </div>
-                  <Progress
-                    value={budget.progress}
-                    variant={isExceeded ? 'warning' : 'default'}
-                    accent={isExceeded ? undefined : category?.color}
-                    aria-label={`Uso del presupuesto de ${category?.name ?? 'General'}`}
-                    className="mt-1.5"
-                  />
-                </div>
-              </div>
-            )
-          })
-        )}
-      </div>
-    </Card>
-  )
-}
-
-function DistributionCard({
-  title,
-  description,
-  items,
-  empty,
-}: {
-  title: string
-  description: string
-  items: ReturnType<typeof buildCategoryRanking>
-  empty: string
-}) {
-  return (
-    <Card className="p-3.5">
-      <div>
-        <p className="text-sm font-medium">{title}</p>
-        <p className="text-xs text-muted-foreground">{description}</p>
-      </div>
-      <div className="mt-3 space-y-3">
-        {items.length === 0 ? (
-          <p className="rounded-md bg-muted/40 p-3 text-xs text-muted-foreground">{empty}</p>
-        ) : (
-          items.slice(0, 5).map(({ category, amount, percentage }) => (
-            <div key={category.id} className="flex items-center gap-2">
-              <CategoryIcon name={category.icon} color={category.color} className="h-7 w-7" />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate font-medium">{category.name}</span>
-                  <span className="shrink-0 tabular-nums text-muted-foreground">
-                    {formatMoney(amount)} · {formatPercent(percentage)}
-                  </span>
-                </div>
-                <Progress
-                  value={percentage}
-                  accent={category.color}
-                  aria-label={`Participación de ${category.name} en ${title.toLocaleLowerCase()}`}
-                  className="mt-1.5"
-                />
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-    </Card>
-  )
-}
-
-function DebtAndMSI({ purchases }: { purchases: ReturnType<typeof useMSIPurchases>['data'] }) {
-  const active = (purchases ?? []).filter((purchase) => purchase.status === 'active')
-  const monthlyPayment = active.reduce((sum, purchase) => sum + purchase.installmentAmount, 0)
-
-  return (
-    <Card className="p-3.5">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">MSI y deuda</p>
-          <p className="text-xs text-muted-foreground">Mensualidad comprometida.</p>
-        </div>
-        <Badge accent="purple">{active.length}</Badge>
-      </div>
-      <Amount value={monthlyPayment} size="lg" className="mt-3 block" />
-      <div className="mt-3 space-y-2">
-        {active.slice(0, 3).map((purchase) => (
-          <div key={purchase.id} className="flex items-center justify-between gap-3 text-xs">
-            <span className="truncate text-muted-foreground">{purchase.description}</span>
-            <span className="shrink-0 font-medium tabular-nums">
-              {formatMoney(purchase.installmentAmount)}
-            </span>
-          </div>
-        ))}
-      </div>
-      <Link
-        to="/accounts"
-        className="mt-3 block text-xs text-muted-foreground hover:text-foreground"
-      >
-        Ver cuentas
-      </Link>
-    </Card>
-  )
-}
-
-function GoalsOverview({ goals }: { goals: SavingsGoalWithProgress[] }) {
-  const active = goals.filter((goal) => !goal.isCompleted)
-  const target = goals.reduce((sum, goal) => sum + goal.targetAmount, 0)
-  const saved = goals.reduce((sum, goal) => sum + goal.currentAmount, 0)
-  const progress = target > 0 ? saved / target : 0
-
-  return (
-    <Card className="p-3.5">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">Metas</p>
-          <p className="text-xs text-muted-foreground">Progreso agregado de ahorro.</p>
-        </div>
-        <Badge variant="muted">{active.length} activas</Badge>
-      </div>
-      <div className="mt-3 flex items-center gap-2">
-        <Progress
-          value={progress}
-          variant={progress >= 1 ? 'success' : 'default'}
-          aria-label="Progreso total de metas"
-          className="flex-1"
-        />
-        <span className="w-11 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
-          {formatPercent(progress)}
-        </span>
-      </div>
-      <p className="mt-2 text-xs text-muted-foreground">
-        {formatMoney(saved)} de {formatMoney(target)}
-      </p>
-      <Link to="/goals" className="mt-3 block text-xs text-muted-foreground hover:text-foreground">
-        Ver metas
-      </Link>
-    </Card>
-  )
-}
-
-function RecentMovements({
-  transactions,
-  categories,
-}: {
-  transactions: Transaction[]
-  categories: Map<string, Category>
-}) {
-  return (
-    <Card className="p-3.5">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-medium">Últimos movimientos</p>
-          <p className="text-xs text-muted-foreground">Actividad reciente de tus cuentas.</p>
-        </div>
-        <Link to="/transactions" className="text-xs text-muted-foreground hover:text-foreground">
-          Ver todos
-        </Link>
-      </div>
-      <div className="mt-3 space-y-3">
-        {transactions.slice(0, 5).map((tx, index) => {
-          const category = tx.categoryId ? categories.get(tx.categoryId) : undefined
-          const isIncome = tx.type === 'income'
-          return (
-            <div key={tx.id}>
-              {index > 0 && <Separator className="mb-3" />}
-              <div className="flex items-center gap-3">
-                <CategoryIcon name={category?.icon ?? 'Repeat'} color={category?.color ?? 'gray'} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium">{tx.description}</p>
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {tx.merchant ?? tx.date}
-                  </p>
-                </div>
-                <Amount value={isIncome ? tx.amount : -tx.amount} signed size="sm" />
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </Card>
-  )
 }
 
 interface DashboardPageProps {
-  initialTab?: 'calendar' | 'overview'
+  initialView?: HomeView
 }
 
-export default function DashboardPage({ initialTab = 'calendar' }: DashboardPageProps = {}) {
-  const [action, setAction] = useState<DashboardAction>(null)
-  const [dashboardTab, setDashboardTab] = useState<'calendar' | 'overview'>(initialTab)
-  const [periodOffset, setPeriodOffset] = useState(0)
+export default function DashboardPage({ initialView = 'days' }: DashboardPageProps = {}) {
+  const [view, setView] = useState<HomeView>(initialView)
+  const [monthOffset, setMonthOffset] = useState(0)
+  const [monthPickerOpen, setMonthPickerOpen] = useState(false)
+  const [selectedDayOverride, setSelectedDayOverride] = useState<{
+    offset: number
+    day: number
+  } | null>(null)
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
+
   const accountsQ = useAccounts()
   const transactionsQ = useTransactions()
-  const msiQ = useMSIPurchases()
-  const goalsQ = useSavingsGoals()
   const budgetsQ = useBudgets()
   const categoriesQ = useCategories()
 
+  const todayIso = today()
+  const monthCtx = useMemo(() => getMonthContext(monthOffset, todayIso), [monthOffset, todayIso])
+
+  const selectedDay =
+    selectedDayOverride && selectedDayOverride.offset === monthOffset
+      ? Math.min(monthCtx.daysInMonth, Math.max(1, selectedDayOverride.day))
+      : monthCtx.defaultDay
+
   const isLoading =
-    accountsQ.isLoading ||
-    transactionsQ.isLoading ||
-    msiQ.isLoading ||
-    goalsQ.isLoading ||
-    budgetsQ.isLoading ||
-    categoriesQ.isLoading
+    accountsQ.isLoading || transactionsQ.isLoading || budgetsQ.isLoading || categoriesQ.isLoading
+  const isError =
+    accountsQ.isError || transactionsQ.isError || budgetsQ.isError || categoriesQ.isError
+
+  const accounts = accountsQ.data ?? EMPTY_ACCOUNTS
+  const transactions = transactionsQ.data ?? EMPTY_TRANSACTIONS
+  const budgets = budgetsQ.data ?? EMPTY_BUDGETS
+  const categories = categoriesQ.data ?? EMPTY_CATEGORIES
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((category) => [category.id, category])),
+    [categories],
+  )
+  const accountMap = useMemo(
+    () => new Map(accounts.map((account) => [account.id, account])),
+    [accounts],
+  )
+
+  const monthTransactions = useMemo(
+    () => transactions.filter((tx) => tx.date >= monthCtx.startIso && tx.date <= monthCtx.endIso),
+    [transactions, monthCtx.startIso, monthCtx.endIso],
+  )
+
+  const monthExpenses = useMemo(
+    () => monthTransactions.filter((tx) => tx.type === 'expense'),
+    [monthTransactions],
+  )
+
+  const allBudgetProgress = useMemo(
+    () => deriveBudgetProgressForDate(budgets, transactions, monthCtx.asOfIso),
+    [budgets, transactions, monthCtx.asOfIso],
+  )
+
+  const applicableBudgets = useMemo(
+    () => selectApplicableBudgets(allBudgetProgress, monthCtx.asOfIso),
+    [allBudgetProgress, monthCtx.asOfIso],
+  )
+
+  const applicableCategoryBudgets = useMemo(
+    () =>
+      selectApplicableBudgets(
+        allBudgetProgress.filter((b) => b.categoryId !== null),
+        monthCtx.asOfIso,
+      ),
+    [allBudgetProgress, monthCtx.asOfIso],
+  )
+
+  // Category spend totals for chips (only known categories) and mosaic (includes uncategorized)
+  const { chipCategories, mosaicItems, totalMonthExpenseCents } = useMemo(() => {
+    const byCat = new Map<string, { amount: Cents; txs: Transaction[] }>()
+    let total = 0
+
+    for (const tx of monthExpenses) {
+      total += tx.amount
+      const key =
+        tx.categoryId && categoryMap.has(tx.categoryId) ? tx.categoryId : '__uncategorized__'
+      const bucket = byCat.get(key) ?? { amount: 0, txs: [] }
+      bucket.amount += tx.amount
+      bucket.txs.push(tx)
+      byCat.set(key, bucket)
+    }
+
+    const budgetByCategory = new Map(
+      applicableCategoryBudgets
+        .filter((b) => b.categoryId !== null)
+        .map((b) => [b.categoryId as string, b]),
+    )
+
+    const mosaic: MosaicCategoryItem[] = Array.from(byCat.entries())
+      .map(([id, { amount, txs }]) => {
+        const cat = id === '__uncategorized__' ? null : (categoryMap.get(id) ?? null)
+        return {
+          id,
+          category: cat,
+          name: cat?.name ?? 'Sin categoría',
+          amount,
+          transactions: txs,
+          budget: cat ? budgetByCategory.get(cat.id) : undefined,
+        }
+      })
+      .sort((a, b) => b.amount - a.amount)
+
+    const chips = mosaic
+      .filter((item): item is MosaicCategoryItem & { category: Category } => item.category !== null)
+      .map((item) => ({
+        categoryId: item.id,
+        category: item.category,
+        amount: item.amount,
+      }))
+
+    return { chipCategories: chips, mosaicItems: mosaic, totalMonthExpenseCents: total }
+  }, [monthExpenses, categoryMap, applicableCategoryBudgets])
+
+  const effectiveCategoryFilter =
+    selectedCategoryId && chipCategories.some((c) => c.categoryId === selectedCategoryId)
+      ? selectedCategoryId
+      : null
+
+  const untilDay = view === 'categories' ? monthCtx.defaultDay : selectedDay
+  const untilIso = toIsoDate(monthCtx.year, monthCtx.month, untilDay)
+
+  const heroSpentCents = useMemo(() => {
+    if (view === 'categories') return totalMonthExpenseCents
+    return monthExpenses
+      .filter(
+        (tx) =>
+          tx.date <= untilIso &&
+          (!effectiveCategoryFilter || tx.categoryId === effectiveCategoryFilter),
+      )
+      .reduce((sum, tx) => sum + tx.amount, 0)
+  }, [view, totalMonthExpenseCents, monthExpenses, untilIso, effectiveCategoryFilter])
+
+  // Pace calculation using budget-period.ts; hidden when no applicable budget exists
+  const paceSummary = useMemo(() => {
+    if (effectiveCategoryFilter && view === 'days') {
+      const catBudget = applicableCategoryBudgets.find(
+        (b) => b.categoryId === effectiveCategoryFilter,
+      )
+      if (!catBudget || catBudget.amount <= 0) return null
+      const remaining = catBudget.amount - heroSpentCents
+      return {
+        prefix: remaining >= 0 ? 'Te quedan ' : 'Te pasaste por ',
+        highlight: `${formatMoneyWhole(Math.abs(remaining))} de ${formatMoneyWhole(catBudget.amount)}`,
+        positive: remaining >= 0,
+      }
+    }
+
+    const globalMonthly = applicableBudgets.find(
+      (b) => b.categoryId === null && b.period === 'monthly',
+    )
+    const monthlyBudgetTotal = globalMonthly
+      ? globalMonthly.amount
+      : applicableBudgets
+          .filter((b) => b.categoryId !== null && b.period === 'monthly')
+          .reduce((sum, b) => sum + b.amount, 0)
+
+    if (monthlyBudgetTotal <= 0) return null
+
+    const expectedAtDay = Math.round((monthlyBudgetTotal / monthCtx.daysInMonth) * untilDay)
+    const delta = expectedAtDay - heroSpentCents
+    return {
+      prefix: delta >= 0 ? 'Vas bien: ' : 'Vas rápido: ',
+      highlight:
+        delta >= 0
+          ? `${formatMoneyWhole(delta)} por debajo de tu ritmo`
+          : `${formatMoneyWhole(-delta)} por encima de tu ritmo`,
+      positive: delta >= 0,
+    }
+  }, [
+    applicableBudgets,
+    applicableCategoryBudgets,
+    effectiveCategoryFilter,
+    view,
+    heroSpentCents,
+    monthCtx.daysInMonth,
+    untilDay,
+  ])
+
+  const filteredCategory = effectiveCategoryFilter
+    ? categoryMap.get(effectiveCategoryFilter)
+    : undefined
+
+  const headingText = `${
+    filteredCategory && view === 'days'
+      ? `${filteredCategory.name} en ${monthCtx.shortLabel}`
+      : `Gastado en ${monthCtx.shortLabel}`
+  }${view === 'days' && untilDay < monthCtx.defaultDay ? `, hasta el ${untilDay}` : ''}`
+
+  const handleShiftMonth = (delta: number) => {
+    setMonthOffset((prev) => prev + delta)
+    setSelectedDayOverride(null)
+    setSelectedCategoryId(null)
+  }
+
+  const topBar = (
+    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-2 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90">
+      <BudgLogo size={32} />
+
+      <div className="ml-auto flex items-center gap-1.5">
+        <SegmentedPill
+          options={VIEW_OPTIONS}
+          value={view === 'categories' ? 'categories' : 'days'}
+          onChange={(next) => {
+            setView(next)
+            if (next === 'categories') setSelectedCategoryId(null)
+          }}
+          ariaLabel="Vista de inicio"
+          mode="tabs"
+          tone="surface"
+          className="w-[210px] sm:w-[230px]"
+        />
+
+        <button
+          type="button"
+          onClick={() => setView((prev) => (prev === 'calendar' ? 'days' : 'calendar'))}
+          aria-label="Calendario"
+          aria-pressed={view === 'calendar'}
+          title="Calendario"
+          className={cn(
+            'flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors',
+            view === 'calendar'
+              ? 'bg-[var(--fg)] text-[var(--inv)]'
+              : 'bg-[var(--seg)] text-[var(--fg)] hover:bg-[var(--ctrl)]',
+          )}
+        >
+          <CalendarIcon className="h-5 w-5" aria-hidden="true" />
+        </button>
+
+        <ChatTriggerButton className="sm:hidden" />
+        <MobileUserMenu />
+      </div>
+    </header>
+  )
 
   if (isLoading) {
     return (
       <>
-        <Header title="Inicio financiero" subtitle="Centro de control" showAssistant />
+        {topBar}
         <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-muted-foreground">Cargando…</span>
+          <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
       </>
     )
   }
 
-  if (
-    accountsQ.isError ||
-    transactionsQ.isError ||
-    msiQ.isError ||
-    goalsQ.isError ||
-    budgetsQ.isError ||
-    categoriesQ.isError
-  ) {
+  if (isError) {
     return (
       <>
-        <Header title="Inicio financiero" subtitle="Centro de control" showAssistant />
-        <div role="alert" className="py-10 text-center text-sm text-destructive">
-          No se pudo cargar el dashboard.
+        {topBar}
+        <div role="alert" className="py-10 text-center text-sm text-[var(--neg)]">
+          No se pudo cargar el inicio.
         </div>
       </>
     )
   }
-
-  const accounts = accountsQ.data ?? []
-  const transactions = transactionsQ.data ?? []
-  const msiPurchases = msiQ.data ?? []
-  const goals = goalsQ.data ?? []
-  const budgets = budgetsQ.data ?? []
-  const categories = categoriesQ.data ?? []
-
-  const categoryMap = new Map(categories.map((category) => [category.id, category]))
-  const period = getPeriod(periodOffset)
-  const periodTransactions = filterTransactionsByPeriod(transactions, period.start, period.asOf)
-  const accountSummary = deriveAccountSummary(accounts, msiPurchases)
-  const availableFunds = deriveTotalBalance(accountSummary)
-  const debt = deriveTotalDebt(accountSummary)
-  const netWorth = availableFunds - debt
-  const monthIncome = sumTransactions(periodTransactions, 'income')
-  const monthExpenses = sumTransactions(periodTransactions, 'expense')
-  const budgetProgress = selectApplicableBudgets(
-    deriveBudgetProgressForDate(budgets, transactions, period.asOf),
-    period.asOf,
-  )
-  const goalProgress = deriveGoalProgress(goals)
-  const expenseDistribution = buildCategoryRanking(periodTransactions, categoryMap, 'expense')
-  const incomeDistribution = buildCategoryRanking(periodTransactions, categoryMap, 'income')
 
   return (
     <>
-      <Header title="Inicio financiero" subtitle="Centro de control" showAssistant />
+      {topBar}
 
-      <div className="space-y-3 py-3">
-        {/* Top Sub-tabs Switcher */}
-        <div className="flex items-center justify-between border-b border-border/60 pb-2">
-          <div
-            className="flex items-center gap-1 rounded-lg bg-muted/60 p-1 text-xs"
-            role="tablist"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dashboardTab === 'calendar'}
-              onClick={() => setDashboardTab('calendar')}
-              className={cn(
-                'flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                dashboardTab === 'calendar'
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <CalendarIcon className="h-3.5 w-3.5" />
-              <span>Calendario</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={dashboardTab === 'overview'}
-              onClick={() => setDashboardTab('overview')}
-              className={cn(
-                'flex items-center gap-1.5 rounded-md px-3 py-1.5 font-medium transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
-                dashboardTab === 'overview'
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Resumen</span>
-            </button>
-          </div>
-        </div>
-
-        {dashboardTab === 'overview' ? (
-          <>
-            <PeriodSelector
-              label={period.label}
-              onPrev={() => setPeriodOffset((o) => o - 1)}
-              onNext={() => setPeriodOffset((o) => o + 1)}
-            />
-            <QuickActions onAction={setAction} />
-
-            <div className="w-full max-w-full overflow-x-auto snap-x snap-mandatory scrollbar-hide pb-1">
-              <div className="flex w-max min-w-full gap-2.5 sm:w-auto sm:grid sm:grid-cols-4">
-                <MetricCard
-                  label="Disponible"
-                  value={availableFunds}
-                  tone="green"
-                  detail="Fondos operativos"
-                />
-                <MetricCard
-                  label="Gasto mes"
-                  value={monthExpenses}
-                  tone="red"
-                  detail="Periodo seleccionado"
-                />
-                <MetricCard label="Deuda" value={debt} tone="red" detail="Tarjetas y crédito" />
-                <MetricCard
-                  label="Patrimonio"
-                  value={netWorth}
-                  tone={netWorth >= 0 ? 'green' : 'red'}
-                  detail="Disponible menos deuda"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1.1fr_0.9fr]">
-              <div className="space-y-3">
-                <MonthlyOverview income={monthIncome} expenses={monthExpenses} />
-                <BudgetAlerts budgets={budgetProgress} categories={categoryMap} />
-                <DistributionCard
-                  title="Distribución de gastos"
-                  description="Top categorías del periodo."
-                  items={expenseDistribution}
-                  empty="No hay gastos registrados en este periodo."
-                />
-                <RecentMovements transactions={transactions} categories={categoryMap} />
-              </div>
-
-              <div className="space-y-3">
-                <DistributionCard
-                  title="Distribución de ingresos"
-                  description="Fuentes de ingreso del periodo."
-                  items={incomeDistribution}
-                  empty="No hay ingresos registrados en este periodo."
-                />
-                <DebtAndMSI purchases={msiPurchases} />
-                <GoalsOverview goals={goalProgress} />
-              </div>
-            </div>
-          </>
-        ) : (
+      <div className="mx-auto max-w-2xl space-y-4 py-3">
+        {view === 'calendar' ? (
           <CalendarView
             transactions={transactions}
             categories={categoryMap}
@@ -889,15 +360,115 @@ export default function DashboardPage({ initialTab = 'calendar' }: DashboardPage
               useQuickActionStore.getState().openQuickAction('movement', dateStr)
             }
           />
+        ) : (
+          <>
+            {/* Hero Header with Month Picker on Title Tap */}
+            <div>
+              <h1 className="m-0">
+                <button
+                  type="button"
+                  onClick={() => setMonthPickerOpen((open) => !open)}
+                  aria-expanded={monthPickerOpen}
+                  className="-ml-2 inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-2 text-[15px] font-medium text-[var(--mut)] transition-colors hover:bg-[var(--ctrl)] hover:text-[var(--fg)]"
+                >
+                  <span>{headingText}</span>
+                  <ChevronDown
+                    className={cn(
+                      'h-4 w-4 transition-transform duration-150 motion-reduce:transition-none',
+                      monthPickerOpen && 'rotate-180',
+                    )}
+                    aria-hidden="true"
+                  />
+                </button>
+              </h1>
+
+              {monthPickerOpen && (
+                <div
+                  role="region"
+                  aria-label="Selector de mes"
+                  className="mt-1.5 mb-2 flex items-center justify-between gap-2 rounded-2xl bg-[var(--surf)] px-2 py-1.5 shadow-[0_2px_8px_var(--sh)]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleShiftMonth(-1)}
+                    aria-label="Mes anterior"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                  >
+                    <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <div className="flex items-center gap-2 text-center">
+                    <span className="text-sm font-semibold capitalize text-[var(--fg)]">
+                      {monthCtx.fullLabel}
+                    </span>
+                    {monthOffset !== 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMonthOffset(0)
+                          setSelectedDayOverride(null)
+                          setSelectedCategoryId(null)
+                        }}
+                        className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)]"
+                      >
+                        Hoy
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleShiftMonth(1)}
+                    aria-label="Mes siguiente"
+                    className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                  >
+                    <ChevronRight className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              <HeroAmount value={heroSpentCents} size="lg" className="mt-0.5" />
+
+              {paceSummary && (
+                <p className="mt-1.5 text-[14px] text-[var(--mut)]">
+                  {paceSummary.prefix}
+                  <span
+                    className={cn(
+                      'font-semibold',
+                      paceSummary.positive ? 'text-[var(--pos)]' : 'text-[var(--neg)]',
+                    )}
+                  >
+                    {paceSummary.highlight}
+                  </span>
+                </p>
+              )}
+            </div>
+
+            {view === 'days' ? (
+              <DailySpendingView
+                year={monthCtx.year}
+                month={monthCtx.month}
+                daysInMonth={monthCtx.daysInMonth}
+                selectedDay={selectedDay}
+                todayDayInMonth={monthCtx.todayDayInMonth}
+                transactions={monthTransactions}
+                categories={categoryMap}
+                accounts={accountMap}
+                categoryTotals={chipCategories}
+                selectedCategoryId={effectiveCategoryFilter}
+                onSelectDay={(day) => setSelectedDayOverride({ offset: monthOffset, day })}
+                onToggleCategory={(catId) =>
+                  setSelectedCategoryId((prev) => (prev === catId ? null : catId))
+                }
+              />
+            ) : (
+              <CategoryMosaicView
+                monthLabel={monthCtx.shortLabel}
+                items={mosaicItems}
+                totalExpenseCents={totalMonthExpenseCents}
+              />
+            )}
+          </>
         )}
       </div>
-
-      <DashboardMockPanel
-        action={action}
-        accounts={accounts}
-        categories={categories}
-        onClose={() => setAction(null)}
-      />
     </>
   )
 }
