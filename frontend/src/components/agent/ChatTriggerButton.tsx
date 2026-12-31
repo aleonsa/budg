@@ -17,7 +17,7 @@ export function ChatTriggerButton({ className }: ChatTriggerButtonProps) {
   return (
     <button
       type="button"
-      onClick={toggle}
+      onClick={(event) => toggle(event.currentTarget)}
       aria-label="Habla con budg"
       title="Habla con budg"
       aria-controls="budg-agent-dialog"

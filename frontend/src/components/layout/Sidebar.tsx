@@ -123,7 +123,7 @@ export function Sidebar() {
         <div className="mt-auto space-y-1 pt-3">
           <button
             type="button"
-            onClick={toggleChat}
+            onClick={(event) => toggleChat(event.currentTarget)}
             aria-controls="budg-agent-dialog"
             aria-expanded={chatOpen}
             className={cn(

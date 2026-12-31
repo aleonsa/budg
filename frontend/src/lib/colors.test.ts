@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { accentClasses, accentSoft, accentSolid, accountCardColor, categoryPalette } from './colors'
+import { accentClasses, accentSoft, accentSolid, categoryPalette } from './colors'
 import type { AccentColor } from '@/types'
 
 describe('colors mapping', () => {
@@ -29,19 +29,5 @@ describe('colors mapping', () => {
       ink: 'var(--neutroi)',
       vivid: 'var(--neutrov)',
     })
-  })
-
-  it('assigns deterministic card swatch colors by account type and yield', () => {
-    expect(accountCardColor({ type: 'credit' })).toBe('var(--navy)')
-    expect(accountCardColor({ type: 'debit', annualYieldBps: 900 })).toBe('var(--forest)')
-    expect(
-      accountCardColor({
-        type: 'debit',
-        annualYieldTiers: [{ upToCents: 2_500_000, annualYieldBps: 1000 }],
-      }),
-    ).toBe('var(--forest)')
-    expect(accountCardColor({ type: 'debit' }, 0)).toBe('var(--ink0)')
-    expect(accountCardColor({ type: 'debit' }, 1)).toBe('var(--forest)')
-    expect(accountCardColor({ type: 'debit' }, 2)).toBe('var(--navy)')
   })
 })

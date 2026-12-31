@@ -29,6 +29,7 @@ export interface ToolActivityStep {
 interface AgentState {
   open: boolean
   draft: string
+  triggerEl: HTMLElement | null
   turns: ChatTurn[]
   loading: boolean
   confirmationInFlight: boolean
@@ -36,10 +37,10 @@ interface AgentState {
   mutationExecutionCount: number
   error: string | null
 
-  setOpen: (open: boolean) => void
-  openWithDraft: (text: string) => void
+  setOpen: (open: boolean, triggerEl?: HTMLElement | null) => void
+  openWithDraft: (text: string, triggerEl?: HTMLElement | null) => void
   clearDraft: () => void
-  toggle: () => void
+  toggle: (triggerEl?: HTMLElement | null) => void
   send: (
     text: string,
     viewContext: ViewContext | null,
@@ -65,6 +66,7 @@ let activeController: AbortController | null = null
 export const useAgentStore = create<AgentState>((set, get) => ({
   open: false,
   draft: '',
+  triggerEl: null,
   turns: [],
   loading: false,
   confirmationInFlight: false,
@@ -72,10 +74,23 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   mutationExecutionCount: 0,
   error: null,
 
-  setOpen: (open) => set({ open }),
-  openWithDraft: (text) => set({ open: true, draft: text }),
+  setOpen: (open, triggerEl) =>
+    set((state) => ({
+      open,
+      triggerEl: open ? (triggerEl ?? state.triggerEl) : null,
+    })),
+  openWithDraft: (text, triggerEl) =>
+    set((state) => ({
+      open: true,
+      draft: text,
+      triggerEl: triggerEl ?? state.triggerEl,
+    })),
   clearDraft: () => set({ draft: '' }),
-  toggle: () => set((s) => ({ open: !s.open })),
+  toggle: (triggerEl) =>
+    set((state) => ({
+      open: !state.open,
+      triggerEl: !state.open ? (triggerEl ?? null) : null,
+    })),
   stop: () => {
     if (!get().confirmationInFlight) activeController?.abort()
   },

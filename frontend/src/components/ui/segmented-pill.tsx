@@ -75,7 +75,7 @@ export function SegmentedPill<T extends string>({
       role={mode === 'tabs' ? 'tablist' : 'group'}
       aria-label={ariaLabel}
       className={cn(
-        'relative grid min-h-[44px] items-center rounded-full p-1',
+        'relative grid min-h-[52px] items-center rounded-full p-1',
         tone === 'inverted' ? 'bg-[var(--ctrl)]' : 'bg-[var(--seg)]',
         className,
       )}
@@ -109,7 +109,7 @@ export function SegmentedPill<T extends string>({
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              'relative z-10 flex min-h-[36px] items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors duration-200 motion-reduce:transition-none',
+              'relative z-10 flex min-h-[44px] items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors duration-200 motion-reduce:transition-none',
               tone === 'inverted'
                 ? selected
                   ? 'text-[var(--inv)]'

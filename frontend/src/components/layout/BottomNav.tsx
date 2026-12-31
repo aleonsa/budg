@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { NavLink, useLocation, useNavigate } from 'react-router'
 import {
   LayoutDashboard,
@@ -47,6 +47,7 @@ export function BottomNav() {
   const location = useLocation()
   const navigate = useNavigate()
   const [moreOpen, setMoreOpen] = useState(false)
+  const moreButtonRef = useRef<HTMLButtonElement>(null)
   const openQuickAction = useQuickActionStore((s) => s.openQuickAction)
   const openAssistant = useAgentStore((s) => s.setOpen)
 
@@ -135,6 +136,7 @@ export function BottomNav() {
 
         {/* "Más" button — opens restyled sheet with secondary routes & assistant */}
         <button
+          ref={moreButtonRef}
           type="button"
           onClick={() => setMoreOpen(true)}
           className="flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 transition-transform active:scale-95 motion-reduce:transition-none"
@@ -165,7 +167,7 @@ export function BottomNav() {
             type="button"
             onClick={() => {
               setMoreOpen(false)
-              openAssistant(true)
+              openAssistant(true, moreButtonRef.current)
             }}
             className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl bg-[var(--fg)] px-4 py-3 text-left text-sm font-semibold text-[var(--inv)] transition-transform active:scale-[0.99] motion-reduce:transition-none"
           >

@@ -31,7 +31,7 @@ const Progress = React.forwardRef<HTMLDivElement, ProgressProps>(
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={clamped * 100}
-        className={cn('h-1 w-full overflow-hidden rounded-full bg-input', className)}
+        className={cn('h-1 w-full overflow-hidden rounded-full bg-[var(--track)]', className)}
         {...props}
       >
         <div

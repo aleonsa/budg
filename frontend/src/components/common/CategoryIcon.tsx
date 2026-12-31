@@ -116,11 +116,12 @@ export function CategoryIcon({
       className={cn(
         'inline-flex shrink-0 items-center justify-center rounded-full transition-transform duration-150 motion-reduce:transition-none',
         CONTAINER_SIZES[size],
+        highlighted && 'ring-2 ring-[var(--fg)] ring-offset-2 ring-offset-[var(--surf)]',
         className,
       )}
       style={{
-        backgroundColor: highlighted ? tone.vivid : tone.soft,
-        color: highlighted ? '#ffffff' : tone.ink,
+        backgroundColor: tone.soft,
+        color: tone.ink,
       }}
     >
       <Icon className={ICON_SIZES[size]} aria-hidden="true" />

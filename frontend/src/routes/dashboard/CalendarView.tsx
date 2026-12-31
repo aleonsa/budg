@@ -307,7 +307,7 @@ export function CalendarView({
                   className={cn(
                     'text-xs font-medium w-6 h-6 flex items-center justify-center rounded-full transition-all',
                     isSelected
-                      ? 'bg-[hsl(var(--color-green))] text-white font-semibold shadow-xs'
+                      ? 'bg-[var(--pos)] text-[var(--inv)] font-semibold shadow-xs'
                       : isHighestExpense
                         ? 'border-2 border-[hsl(var(--color-red))] text-[hsl(var(--color-red))] font-semibold'
                         : 'text-foreground',

@@ -60,7 +60,7 @@ export function MobileUserMenu() {
             <Link
               to="/loans"
               onClick={() => setOpen(false)}
-              className="flex items-center gap-2 rounded-md px-2 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="flex min-h-[44px] items-center gap-2.5 rounded-xl px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <Car className="h-4 w-4" />
               Préstamos
@@ -68,7 +68,7 @@ export function MobileUserMenu() {
             <Link
               to="/settings"
               onClick={() => setOpen(false)}
-              className="flex items-center gap-2 rounded-md px-2 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="flex min-h-[44px] items-center gap-2.5 rounded-xl px-3 py-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <Settings className="h-4 w-4" />
               Ajustes
@@ -76,7 +76,7 @@ export function MobileUserMenu() {
             <button
               type="button"
               onClick={handleSignOut}
-              className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="flex min-h-[44px] w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <LogOut className="h-4 w-4" />
               Cerrar sesión

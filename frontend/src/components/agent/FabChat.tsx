@@ -90,17 +90,26 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     if (!draft) return
-    setInput(draft)
+    setInput((current) => {
+      if (!current.trim()) return draft
+      if (current.trim() === draft.trim()) return current
+      return `${current.trimEnd()}\n${draft}`
+    })
     clearDraft()
   }, [draft, clearDraft])
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    bottomRef.current?.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth' })
   }, [turns.length, lastContentSize, lastToolCount, loading])
 
   useEffect(() => {
+    const savedTrigger = useAgentStore.getState().triggerEl
     const previousFocus =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
+      savedTrigger ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     panelRef.current?.focus()
     return () => {
       if (previousFocus?.isConnected) previousFocus.focus()
@@ -264,7 +273,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
         className={cn(
           'budg-anim-sheet fixed z-50 flex flex-col overflow-hidden rounded-[24px] border border-[var(--line)] bg-[var(--surf)] text-[var(--fg)] shadow-2xl outline-none',
           'inset-x-3 bottom-[calc(6rem+env(safe-area-inset-bottom))] top-16',
-          'sm:inset-auto sm:bottom-6 sm:right-6 sm:h-[42.5rem] sm:max-h-[calc(100dvh-3rem)] sm:w-[30rem]',
+          'sm:inset-auto sm:bottom-24 sm:right-6 sm:h-[42.5rem] sm:max-h-[calc(100dvh-7.5rem)] sm:w-[30rem]',
         )}
       >
         <header className="flex min-h-14 shrink-0 items-center justify-between border-b border-[var(--line)] px-4 pt-safe sm:pt-0">
@@ -334,14 +343,14 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 onClick={() => void send('Sí, confirmo.', viewContext, pendingConfirmation.token)}
-                className="rounded-lg bg-foreground px-3 py-1.5 text-xs font-medium text-background"
+                className="min-h-[44px] rounded-full bg-[var(--fg)] px-4 py-2 text-xs font-semibold text-[var(--inv)]"
               >
                 Confirmar
               </button>
               <button
                 type="button"
                 onClick={() => void send('No, cancela esa acción.', viewContext)}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                className="min-h-[44px] rounded-full border border-[var(--line)] px-4 py-2 text-xs font-semibold hover:bg-[var(--ctrl)]"
               >
                 Cancelar
               </button>
@@ -377,7 +386,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={loading || attachments.length >= MAX_IMAGES_PER_MESSAGE}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent disabled:opacity-40"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent disabled:opacity-40"
                 aria-label="Adjuntar imagen"
               >
                 <Paperclip className="h-4 w-4" />
@@ -391,29 +400,29 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
                 placeholder="Escribe un mensaje..."
                 aria-label="Mensaje"
                 rows={1}
-                className="field-sizing-content max-h-44 min-h-9 flex-1 resize-none bg-transparent px-2 py-2 text-sm leading-5 outline-none placeholder:text-muted-foreground disabled:opacity-50"
+                className="field-sizing-content max-h-44 min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-sm leading-5 outline-none placeholder:text-muted-foreground disabled:opacity-50"
               />
               {loading && !confirmationInFlight ? (
                 <button
                   type="button"
                   onClick={stop}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
                   aria-label="Detener respuesta"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" />
                 </button>
               ) : loading ? (
                 <span
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"
                   aria-label="Confirmando acción"
                 >
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-current" />
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-current motion-reduce:animate-none" />
                 </span>
               ) : (
                 <button
                   type="submit"
                   disabled={!canSend}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-foreground text-background disabled:opacity-40"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-foreground text-background disabled:opacity-40"
                   aria-label="Enviar mensaje"
                 >
                   <ArrowUp className="h-4 w-4" />
@@ -532,7 +541,7 @@ function EmptyState({
             type="button"
             disabled={disabled}
             onClick={() => onSuggestion(suggestion)}
-            className="rounded-full border border-border px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className="min-h-[44px] rounded-full border border-border px-4 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
           >
             {suggestion}
           </button>
@@ -566,9 +575,11 @@ function AttachmentPreview({
                 type="button"
                 onClick={() => onRemove(image.id)}
                 aria-label={`Quitar ${image.name}`}
-                className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-background opacity-100 shadow ring-1 ring-border transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                className="absolute -right-3 -top-3 flex h-11 w-11 items-center justify-center rounded-full opacity-100 transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
               >
-                <X className="h-3 w-3" />
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-foreground text-background shadow ring-1 ring-border">
+                  <X className="h-3 w-3" />
+                </span>
               </button>
             </div>
           ))}

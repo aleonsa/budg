@@ -1,4 +1,4 @@
-import type { AccentColor, Account } from '@/types'
+import type { AccentColor } from '@/types'
 
 /**
  * Accent color system — maps persisted AccentColor names to the redesign
@@ -111,18 +111,4 @@ export function accentClasses(color: AccentColor): {
     },
   }
   return map[color]
-}
-
-const DEBIT_SWATCHES = ['var(--ink0)', 'var(--forest)', 'var(--navy)'] as const
-
-/** Deterministic card swatch color for accounts without a persisted color field. */
-export function accountCardColor(
-  account: Pick<Account, 'type' | 'annualYieldBps' | 'annualYieldTiers'>,
-  index = 0,
-): string {
-  if (account.type === 'credit') return 'var(--navy)'
-  if ((account.annualYieldBps ?? 0) > 0 || (account.annualYieldTiers?.length ?? 0) > 0) {
-    return 'var(--forest)'
-  }
-  return DEBIT_SWATCHES[index % DEBIT_SWATCHES.length]
 }
