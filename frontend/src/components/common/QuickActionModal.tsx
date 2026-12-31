@@ -16,7 +16,6 @@ import {
   useQuickActionStore,
   type CaptureNormalizedPayload,
   type QuickActionType,
-  type UncertainCaptureAttempt,
 } from '@/stores/quickAction'
 import { useToastStore } from '@/stores/toast'
 import { api } from '@/lib/api'
@@ -130,11 +129,7 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
 
   const closePanel = (fromSuccess = false) => {
     if (!fromSuccess) {
-      const store = useQuickActionStore.getState()
-      if (store.inFlightAttempt && !store.uncertainAttempt) {
-        // User closed sheet after a slow request became escapable: preserve key & uncertain guard
-        store.recordUncertainAttempt({ ...store.inFlightAttempt, origin: 'in-flight-close' })
-      }
+      useQuickActionStore.getState().markInFlightUncertainOnClose()
       if (useQuickActionStore.getState().uncertainAttempt) {
         invalidateCaptureQueries()
       }
@@ -181,14 +176,13 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
         ? countMatchingTransactions(transactionsQ.data, normalizedPayload)
         : null
 
-    const attemptRecord: UncertainCaptureAttempt = {
-      fingerprint,
+    const epoch = useQuickActionStore.getState().beginAttempt({
       idempotencyKey: payload.idempotencyKey,
+      fingerprint,
       payload: normalizedPayload,
       toastLabel: payload.toastLabel,
       priorMatchCount,
-    }
-    useQuickActionStore.getState().setInFlightAttempt(attemptRecord)
+    })
 
     const toastMessage = `${formatMoney(payload.amount)} en ${payload.toastLabel}`
 
@@ -211,7 +205,10 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
 
       void msiPromise
         .then((created) => {
-          useQuickActionStore.getState().resolveAttemptSuccess(fingerprint)
+          const accepted = useQuickActionStore
+            .getState()
+            .settleAttemptRequest(payload.idempotencyKey, 'saved', epoch, !isMountedRef.current)
+          if (!accepted) return
           invalidateCaptureQueries()
           showToast(`${toastMessage} (${payload.msiInstallmentCount} MSI)`, {
             onUndo: created?.id
@@ -238,17 +235,10 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
           }
         })
         .catch((err: unknown) => {
-          if (classifySubmitError(err) === 'client') {
-            useQuickActionStore.getState().resolveInFlightClientError(payload.idempotencyKey)
-            return
-          }
-          useQuickActionStore.getState().setInFlightAttempt(null)
-          const existing = useQuickActionStore.getState().uncertainAttempt
-          if (!existing || existing.idempotencyKey === payload.idempotencyKey) {
-            useQuickActionStore
-              .getState()
-              .recordUncertainAttempt({ ...attemptRecord, origin: 'network-error' })
-          }
+          const outcome = classifySubmitError(err) === 'client' ? 'client_error' : 'network_error'
+          useQuickActionStore
+            .getState()
+            .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
         })
       return true
     }
@@ -272,7 +262,10 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
 
     void txPromise
       .then((created) => {
-        useQuickActionStore.getState().resolveAttemptSuccess(fingerprint)
+        const accepted = useQuickActionStore
+          .getState()
+          .settleAttemptRequest(payload.idempotencyKey, 'saved', epoch, !isMountedRef.current)
+        if (!accepted) return
         invalidateCaptureQueries()
         showToast(toastMessage, {
           onUndo: created?.id
@@ -298,17 +291,8 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
         }
       })
       .catch((err: unknown) => {
-        if (classifySubmitError(err) === 'client') {
-          useQuickActionStore.getState().resolveInFlightClientError(payload.idempotencyKey)
-          return
-        }
-        useQuickActionStore.getState().setInFlightAttempt(null)
-        const existing = useQuickActionStore.getState().uncertainAttempt
-        if (!existing || existing.idempotencyKey === payload.idempotencyKey) {
-          useQuickActionStore
-            .getState()
-            .recordUncertainAttempt({ ...attemptRecord, origin: 'network-error' })
-        }
+        const outcome = classifySubmitError(err) === 'client' ? 'client_error' : 'network_error'
+        useQuickActionStore.getState().settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
       })
     return true
   }
@@ -426,57 +410,24 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
           ? 'No se pudo confirmar si el movimiento se guardó por un error de conexión. Reintenta o actualiza tus movimientos.'
           : null)
 
-  const handleRefreshTransactions = async (): Promise<RefreshTransactionsResult> => {
-    const store = useQuickActionStore.getState()
-    const attempt = store.uncertainAttempt
-    const summaryLabel = attempt
-      ? `${formatMoney(attempt.payload.amount)} en ${attempt.toastLabel}`
-      : undefined
+  const handleRefreshTransactions = async (
+    targetKeyHint?: string,
+  ): Promise<RefreshTransactionsResult> => {
+    const initialStore = useQuickActionStore.getState()
+    const targetKey = initialStore.uncertainAttempt?.idempotencyKey ?? targetKeyHint
+    const initialAttempt = targetKey ? initialStore.attempts[targetKey] : undefined
 
     let totalMatches = 0
-    if (attempt?.payload.msiInstallmentCount) {
+    if (initialAttempt?.payload.msiInstallmentCount) {
       const freshMsi = await api.getMSIPurchases()
       queryClient.setQueryData?.(queryKeys.msiPurchases, freshMsi)
-      totalMatches = countMatchingMsiPurchases(freshMsi, attempt.payload)
+      totalMatches = countMatchingMsiPurchases(freshMsi, initialAttempt.payload)
     } else {
       const freshTxs = await api.getTransactions()
       queryClient.setQueryData?.(queryKeys.transactions, freshTxs)
-      if (attempt) {
-        totalMatches = countMatchingTransactions(freshTxs, attempt.payload)
+      if (initialAttempt) {
+        totalMatches = countMatchingTransactions(freshTxs, initialAttempt.payload)
       }
-    }
-
-    const stillInFlight = useQuickActionStore.getState().inFlightAttempt !== null
-    let matchStatus: RefreshTransactionsResult['matchStatus'] = 'not_found'
-
-    if (attempt) {
-      if (attempt.priorMatchCount !== null) {
-        if (totalMatches > attempt.priorMatchCount) {
-          matchStatus = 'matched'
-          useQuickActionStore
-            .getState()
-            .clearUncertainAttempt({ dropKeyForFingerprint: attempt.fingerprint })
-        } else if (stillInFlight) {
-          // M3: Request is still pending — do NOT clear uncertainAttempt or claim it wasn't saved
-          matchStatus = 'still_in_flight'
-        } else {
-          matchStatus = 'not_found'
-          useQuickActionStore.getState().clearUncertainAttempt()
-        }
-      } else if (totalMatches > 0) {
-        // M8: Prior cache hadn't loaded before submit, so we cannot tell if match is old or new
-        matchStatus = 'unknown'
-        useQuickActionStore
-          .getState()
-          .clearUncertainAttempt({ dropKeyForFingerprint: attempt.fingerprint })
-      } else if (stillInFlight) {
-        matchStatus = 'still_in_flight'
-      } else {
-        matchStatus = 'not_found'
-        useQuickActionStore.getState().clearUncertainAttempt()
-      }
-    } else {
-      useQuickActionStore.getState().clearUncertainAttempt()
     }
 
     createTx.reset()
@@ -484,7 +435,38 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
     setOfflineError(null)
     invalidateCaptureQueries()
 
-    return { matchStatus, summaryLabel }
+    // B1: Never say "not_found" when there was no attempt or the attempt settled before/during GET
+    const current = targetKey ? useQuickActionStore.getState().attempts[targetKey] : undefined
+    if (!current) {
+      return { matchStatus: 'no_attempt' }
+    }
+
+    const summaryLabel = `${formatMoney(current.payload.amount)} en ${current.toastLabel}`
+
+    if (current.status === 'saved') {
+      return { matchStatus: 'matched', summaryLabel, targetFingerprint: current.fingerprint }
+    }
+    if (current.status === 'rejected') {
+      return { matchStatus: 'resolved_rejected', summaryLabel }
+    }
+
+    if (current.priorMatchCount !== null && totalMatches > current.priorMatchCount) {
+      useQuickActionStore.getState().settleAttemptFromRefresh(current.idempotencyKey, 'saved')
+      return { matchStatus: 'matched', summaryLabel, targetFingerprint: current.fingerprint }
+    }
+
+    // M3 & P3r4 M4: Keep guard & key alive whenever any request for this key is still in flight
+    if (current.inFlightCount > 0) {
+      return { matchStatus: 'still_in_flight', summaryLabel }
+    }
+
+    if (current.priorMatchCount === null && totalMatches > 0) {
+      useQuickActionStore.getState().settleAttemptFromRefresh(current.idempotencyKey, 'saved')
+      return { matchStatus: 'unknown', summaryLabel, targetFingerprint: current.fingerprint }
+    }
+
+    useQuickActionStore.getState().settleAttemptFromRefresh(current.idempotencyKey, 'rejected')
+    return { matchStatus: 'not_found', summaryLabel }
   }
 
   return (

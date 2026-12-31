@@ -16,13 +16,17 @@ export interface CaptureNormalizedPayload {
   msiInstallmentCount?: number
 }
 
+export type CaptureAttemptStatus = 'pending' | 'uncertain' | 'saved' | 'rejected'
+
 export interface UncertainCaptureAttempt {
-  fingerprint: string
   idempotencyKey: string
+  fingerprint: string
   payload: CaptureNormalizedPayload
   toastLabel: string
   priorMatchCount: number | null
-  origin?: 'network-error' | 'in-flight-close'
+  inFlightCount: number
+  hadNetworkError: boolean
+  status: CaptureAttemptStatus
 }
 
 export function buildPayloadFingerprint(input: CaptureNormalizedPayload): string {
@@ -36,21 +40,47 @@ function generateIdempotencyKey(): string {
   return `cap-${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
+function deriveUncertainAttempt(
+  attempts: Record<string, UncertainCaptureAttempt>,
+): UncertainCaptureAttempt | null {
+  for (const record of Object.values(attempts)) {
+    if (record.status === 'uncertain') return record
+  }
+  return null
+}
+
 interface QuickActionStore {
   isOpen: boolean
   action: QuickActionType
   defaultDate?: string
-  payloadKeys: Record<string, string>
+  authEpoch: number
+  draftKeys: Record<string, string>
+  attempts: Record<string, UncertainCaptureAttempt>
   uncertainAttempt: UncertainCaptureAttempt | null
-  inFlightAttempt: UncertainCaptureAttempt | null
+  confirmIdenticalFingerprint: string | null
   openQuickAction: (action?: QuickActionType, date?: string) => void
   closeQuickAction: () => void
   getOrCreateIdempotencyKey: (fingerprint: string) => string
-  setInFlightAttempt: (attempt: UncertainCaptureAttempt | null) => void
-  recordUncertainAttempt: (attempt: UncertainCaptureAttempt) => void
-  resolveAttemptSuccess: (fingerprint: string) => void
-  resolveInFlightClientError: (idempotencyKey: string) => void
-  clearUncertainAttempt: (options?: { dropKeyForFingerprint?: string }) => void
+  beginAttempt: (input: {
+    idempotencyKey: string
+    fingerprint: string
+    payload: CaptureNormalizedPayload
+    toastLabel: string
+    priorMatchCount: number | null
+  }) => number
+  markInFlightUncertainOnClose: () => void
+  settleAttemptRequest: (
+    idempotencyKey: string,
+    outcome: 'saved' | 'client_error' | 'network_error',
+    epoch: number,
+    wasSheetClosed?: boolean,
+  ) => boolean
+  settleAttemptFromRefresh: (idempotencyKey: string, status: 'saved' | 'rejected') => void
+  clearConfirmIdenticalFingerprint: () => void
+  recordUncertainAttempt: (
+    attempt: Omit<UncertainCaptureAttempt, 'inFlightCount' | 'hadNetworkError' | 'status'>,
+  ) => void
+  clearUncertainAttempt: () => void
   resetCaptureAttempts: () => void
 }
 
@@ -58,9 +88,11 @@ export const useQuickActionStore = create<QuickActionStore>((set, get) => ({
   isOpen: false,
   action: null,
   defaultDate: undefined,
-  payloadKeys: {},
+  authEpoch: 0,
+  draftKeys: {},
+  attempts: {},
   uncertainAttempt: null,
-  inFlightAttempt: null,
+  confirmIdenticalFingerprint: null,
 
   openQuickAction: (action = 'movement', date) =>
     set({ isOpen: true, action: action ?? 'movement', defaultDate: date }),
@@ -69,65 +101,181 @@ export const useQuickActionStore = create<QuickActionStore>((set, get) => ({
 
   getOrCreateIdempotencyKey: (fingerprint) => {
     const state = get()
-    if (state.uncertainAttempt?.fingerprint === fingerprint) {
-      return state.uncertainAttempt.idempotencyKey
+    for (const record of Object.values(state.attempts)) {
+      if (
+        record.fingerprint === fingerprint &&
+        (record.status === 'pending' || record.status === 'uncertain')
+      ) {
+        return record.idempotencyKey
+      }
     }
-    const existing = state.payloadKeys[fingerprint]
-    if (existing) return existing
+    const existingDraft = state.draftKeys[fingerprint]
+    if (existingDraft) return existingDraft
     const created = generateIdempotencyKey()
     set((prev) => ({
-      payloadKeys: { ...prev.payloadKeys, [fingerprint]: created },
+      draftKeys: { ...prev.draftKeys, [fingerprint]: created },
     }))
     return created
   },
 
-  setInFlightAttempt: (attempt) => set({ inFlightAttempt: attempt }),
-
-  recordUncertainAttempt: (attempt) =>
-    set((prev) => ({
-      uncertainAttempt: attempt,
-      payloadKeys: { ...prev.payloadKeys, [attempt.fingerprint]: attempt.idempotencyKey },
-    })),
-
-  resolveAttemptSuccess: (fingerprint) =>
+  beginAttempt: ({ idempotencyKey, fingerprint, payload, toastLabel, priorMatchCount }) => {
+    const epoch = get().authEpoch
     set((prev) => {
-      const nextKeys = { ...prev.payloadKeys }
-      delete nextKeys[fingerprint]
+      const existing = prev.attempts[idempotencyKey]
+      const nextRecord: UncertainCaptureAttempt = existing
+        ? {
+            ...existing,
+            // M1: Never overwrite original priorMatchCount on same-key retries
+            priorMatchCount: existing.priorMatchCount,
+            // M2: Count all concurrent requests sharing this key
+            inFlightCount: existing.inFlightCount + 1,
+            status: existing.status === 'uncertain' ? 'uncertain' : 'pending',
+          }
+        : {
+            idempotencyKey,
+            fingerprint,
+            payload,
+            toastLabel,
+            priorMatchCount,
+            inFlightCount: 1,
+            hadNetworkError: false,
+            status: 'pending',
+          }
+      const nextAttempts = { ...prev.attempts, [idempotencyKey]: nextRecord }
       return {
-        payloadKeys: nextKeys,
-        inFlightAttempt:
-          prev.inFlightAttempt?.fingerprint === fingerprint ? null : prev.inFlightAttempt,
-        uncertainAttempt:
-          prev.uncertainAttempt?.fingerprint === fingerprint ? null : prev.uncertainAttempt,
+        attempts: nextAttempts,
+        uncertainAttempt: deriveUncertainAttempt(nextAttempts),
+      }
+    })
+    return epoch
+  },
+
+  markInFlightUncertainOnClose: () =>
+    set((prev) => {
+      let changed = false
+      const nextAttempts = { ...prev.attempts }
+      for (const [key, rec] of Object.entries(nextAttempts)) {
+        if (rec.inFlightCount > 0 && rec.status === 'pending') {
+          nextAttempts[key] = { ...rec, status: 'uncertain' }
+          changed = true
+        }
+      }
+      if (!changed) return prev
+      return {
+        attempts: nextAttempts,
+        uncertainAttempt: deriveUncertainAttempt(nextAttempts),
       }
     }),
 
-  resolveInFlightClientError: (idempotencyKey) =>
-    set((prev) => ({
-      inFlightAttempt:
-        prev.inFlightAttempt?.idempotencyKey === idempotencyKey ? null : prev.inFlightAttempt,
-      uncertainAttempt:
-        prev.uncertainAttempt?.idempotencyKey === idempotencyKey &&
-        prev.uncertainAttempt.origin === 'in-flight-close'
-          ? null
-          : prev.uncertainAttempt,
-    })),
+  settleAttemptRequest: (idempotencyKey, outcome, epoch, wasSheetClosed = false) => {
+    // M3: Ignore any late network completion after sign-out or user switch
+    if (epoch !== get().authEpoch) return false
+    const existing = get().attempts[idempotencyKey]
+    if (!existing) return false
 
-  clearUncertainAttempt: (options) =>
     set((prev) => {
-      if (!options?.dropKeyForFingerprint) {
-        return { uncertainAttempt: null }
+      const rec = prev.attempts[idempotencyKey]
+      if (!rec) return prev
+      const nextInFlight = Math.max(0, rec.inFlightCount - 1)
+      const nextDrafts = { ...prev.draftKeys }
+      let nextRec: UncertainCaptureAttempt
+      let nextConfirmFp = prev.confirmIdenticalFingerprint
+
+      if (outcome === 'saved') {
+        delete nextDrafts[rec.fingerprint]
+        nextRec = { ...rec, inFlightCount: nextInFlight, status: 'saved' }
+        if (wasSheetClosed || rec.status === 'uncertain') {
+          nextConfirmFp = rec.fingerprint
+        }
+      } else if (outcome === 'client_error') {
+        // M2: Keep protection alive if an earlier request with this key is still in flight or had a prior network failure
+        const nextStatus: CaptureAttemptStatus =
+          nextInFlight > 0 || rec.hadNetworkError ? rec.status : 'rejected'
+        nextRec = { ...rec, inFlightCount: nextInFlight, status: nextStatus }
+      } else {
+        nextRec = {
+          ...rec,
+          inFlightCount: nextInFlight,
+          hadNetworkError: true,
+          status: 'uncertain',
+        }
       }
-      const nextKeys = { ...prev.payloadKeys }
-      delete nextKeys[options.dropKeyForFingerprint]
-      return { uncertainAttempt: null, payloadKeys: nextKeys }
+
+      const nextAttempts = { ...prev.attempts, [idempotencyKey]: nextRec }
+      return {
+        draftKeys: nextDrafts,
+        attempts: nextAttempts,
+        uncertainAttempt: deriveUncertainAttempt(nextAttempts),
+        confirmIdenticalFingerprint: nextConfirmFp,
+      }
+    })
+    return true
+  },
+
+  settleAttemptFromRefresh: (idempotencyKey, status) =>
+    set((prev) => {
+      const rec = prev.attempts[idempotencyKey]
+      if (!rec) return prev
+      const nextDrafts = { ...prev.draftKeys }
+      if (status === 'saved') {
+        delete nextDrafts[rec.fingerprint]
+      }
+      const nextAttempts = {
+        ...prev.attempts,
+        [idempotencyKey]: { ...rec, status },
+      }
+      return {
+        draftKeys: nextDrafts,
+        attempts: nextAttempts,
+        uncertainAttempt: deriveUncertainAttempt(nextAttempts),
+        confirmIdenticalFingerprint:
+          status === 'saved' ? rec.fingerprint : prev.confirmIdenticalFingerprint,
+      }
+    }),
+
+  clearConfirmIdenticalFingerprint: () => set({ confirmIdenticalFingerprint: null }),
+
+  recordUncertainAttempt: (attempt) =>
+    set((prev) => {
+      const nextRec: UncertainCaptureAttempt = {
+        ...attempt,
+        inFlightCount: 0,
+        hadNetworkError: true,
+        status: 'uncertain',
+      }
+      const nextAttempts = { ...prev.attempts, [attempt.idempotencyKey]: nextRec }
+      return {
+        draftKeys: { ...prev.draftKeys, [attempt.fingerprint]: attempt.idempotencyKey },
+        attempts: nextAttempts,
+        uncertainAttempt: deriveUncertainAttempt(nextAttempts),
+      }
+    }),
+
+  clearUncertainAttempt: () =>
+    set((prev) => {
+      const nextAttempts = { ...prev.attempts }
+      for (const [key, rec] of Object.entries(nextAttempts)) {
+        if (rec.status === 'uncertain') {
+          nextAttempts[key] = { ...rec, status: 'rejected' }
+        }
+      }
+      return {
+        attempts: nextAttempts,
+        uncertainAttempt: null,
+      }
     }),
 
   resetCaptureAttempts: () =>
-    set({ payloadKeys: {}, uncertainAttempt: null, inFlightAttempt: null }),
+    set((prev) => ({
+      authEpoch: prev.authEpoch + 1,
+      draftKeys: {},
+      attempts: {},
+      uncertainAttempt: null,
+      confirmIdenticalFingerprint: null,
+    })),
 }))
 
-// M6: Wipe in-memory capture attempts on explicit sign-out or user switch (never on transient 401)
+// M6 & P3r4 M3: Wipe capture attempts and advance authEpoch on explicit sign-out or user switch
 let lastObservedUserId: string | null = useAuth.getState().user?.id ?? null
 useAuth.subscribe((state) => {
   const nextUserId = state.user?.id ?? null

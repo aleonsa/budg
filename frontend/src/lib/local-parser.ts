@@ -209,9 +209,14 @@ const UNIT_WORDS = new Set([
   'minuto',
   'minutos',
   'min',
+  'dia',
+  'dias',
+  'semana',
+  'semanas',
+  'mes',
+  'ano',
+  'anos',
 ])
-
-const DURATION_WORDS = new Set(['dia', 'dias', 'semana', 'semanas', 'mes', 'meses', 'ano', 'anos'])
 
 const ATTACHED_UNIT_RE =
   /^\d+(?:[.,]\d+)?(?:ml|l|lt|lts|g|gr|kg|mg|cm|mm|km|mts|mt|oz|lb|pza|pzas|hrs|hr|min)$/i
@@ -229,7 +234,6 @@ const FOREIGN_CURRENCY_WORDS = new Set([
   'cad',
   'cop',
   'clp',
-  'pen',
   'euro',
   'euros',
   'eur',
@@ -1041,13 +1045,25 @@ function extractAmount(
 
     const nextClean = next ? next.raw.replace(/[.,;:!?)]+$/, '') : ''
 
-    if (
-      nextClean &&
-      (MILLION_WORDS.has(nextClean) ||
-        FOREIGN_CURRENCY_WORDS.has(nextClean) ||
-        DURATION_WORDS.has(nextClean))
-    ) {
+    if (nextClean && (MILLION_WORDS.has(nextClean) || FOREIGN_CURRENCY_WORDS.has(nextClean))) {
       sawInvalidOrExcluded = true
+      continue
+    }
+
+    if (nextClean === 'meses') {
+      // Trailing "N meses" (2..60) after an amount candidate (e.g. "tele 8999 12 meses") may be
+      // an unintended MSI term missing "a"/"msi" -> flag ambiguous; leading "renta 3 meses 9000" is a duration unit.
+      const n = Number(core)
+      if (
+        candidates.length > 0 &&
+        Number.isInteger(n) &&
+        n >= MIN_MSI_MONTHS &&
+        n <= MAX_MSI_MONTHS
+      ) {
+        sawInvalidOrExcluded = true
+      } else {
+        sawUnitNumber = true
+      }
       continue
     }
 

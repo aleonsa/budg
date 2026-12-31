@@ -1109,4 +1109,20 @@ describe('parseCaptureText — P3 round 3 regressions (Minors 1, 2, 9, 10)', () 
     expect(result.ambiguous.msi).toBe(false)
     expect(result.description).toBe('Tele')
   })
+
+  it.each([
+    ['gym 500 1 mes', 50_000],
+    ['renta 3 meses 9000', 900_000],
+    ['comida 3 dias 450', 45_000],
+    ['2 semanas despensa 800', 80_000],
+    ['1 dia estacionamiento 200', 20_000],
+    ['20 pen drive', 2_000],
+  ])(
+    'P3r4 M5: resolves clear amount in "%s" (%i cents) while keeping "tele 8999 12 meses" ambiguous',
+    (input, expectedCents) => {
+      const result = parseCaptureText(input, ctx)
+      expect(result.amountCents).toBe(expectedCents)
+      expect(result.ambiguous.amount).toBe(false)
+    },
+  )
 })

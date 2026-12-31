@@ -19,8 +19,10 @@ import type { Account, Category, Cents, Rule, Transaction, TransactionType } fro
 export type SubmitErrorKind = 'client' | 'uncertain' | null
 
 export interface RefreshTransactionsResult {
-  matchStatus: 'matched' | 'not_found' | 'unknown' | 'still_in_flight'
+  matchStatus:
+    'matched' | 'not_found' | 'unknown' | 'still_in_flight' | 'resolved_rejected' | 'no_attempt'
   summaryLabel?: string
+  targetFingerprint?: string
 }
 
 export interface CaptureSubmitPayload {
@@ -48,7 +50,9 @@ interface CaptureSheetProps {
   submitting: boolean
   submitError: string | null
   submitErrorKind?: SubmitErrorKind
-  onRefreshTransactions?: () => Promise<RefreshTransactionsResult | void> | void
+  onRefreshTransactions?: (
+    targetKeyHint?: string,
+  ) => Promise<RefreshTransactionsResult | void> | void
   onClose: () => void
   onSubmit: (payload: CaptureSubmitPayload) => boolean | void
 }
@@ -218,13 +222,18 @@ export function CaptureSheet({
   const id = useId()
   const titleId = `${id}-title`
   const dialogRef = useRef<HTMLDivElement>(null)
-  const lastSubmittedAttemptRef = useRef<UncertainCaptureAttempt | null>(null)
+  const lastSubmittedAttemptRef = useRef<Omit<
+    UncertainCaptureAttempt,
+    'inFlightCount' | 'hadNetworkError' | 'status'
+  > | null>(null)
+  const trackedUncertainKeyRef = useRef<string | null>(null)
   const submitLockRef = useRef(false)
   const prevSubmittingRef = useRef(submitting)
   const prevSubmitErrorRef = useRef(submitError)
   const todayIso = useMemo(() => today(), [])
 
   const uncertainAttempt = useQuickActionStore((s) => s.uncertainAttempt)
+  const storeConfirmIdenticalFp = useQuickActionStore((s) => s.confirmIdenticalFingerprint)
 
   const activeAccounts = useMemo(() => accounts.filter((a) => a.isActive), [accounts])
   const selectableAccounts = activeAccounts.length > 0 ? activeAccounts : accounts
@@ -392,6 +401,26 @@ export function CaptureSheet({
     }
   }, [submitErrorKind])
 
+  // B1: When a slow background request settles while the sheet is open, clear stale warning immediately
+  useEffect(() => {
+    if (uncertainAttempt) {
+      trackedUncertainKeyRef.current = uncertainAttempt.idempotencyKey
+      return
+    }
+    const prevKey = trackedUncertainKeyRef.current
+    if (!prevKey) return
+    trackedUncertainKeyRef.current = null
+    setUncertainEditWarning(false)
+    const settled = useQuickActionStore.getState().attempts[prevKey]
+    if (settled?.status === 'saved') {
+      setConfirmIdenticalFingerprint(settled.fingerprint)
+      setShowIdenticalConfirmPrompt(false)
+      setRefreshNotice(
+        `El movimiento anterior (${formatMoney(settled.payload.amount)} en ${settled.toastLabel}) ya se guardó. Ya puedes continuar.`,
+      )
+    }
+  }, [uncertainAttempt])
+
   const hasUncertainFailure = uncertainAttempt !== null
 
   // Body scroll lock
@@ -550,12 +579,15 @@ export function CaptureSheet({
 
   const handleRefreshAfterUncertain = async () => {
     if (refreshing) return
-    const targetFp = useQuickActionStore.getState().uncertainAttempt?.fingerprint ?? null
+    const currentUncertain = useQuickActionStore.getState().uncertainAttempt
+    const targetKeyHint =
+      currentUncertain?.idempotencyKey ?? trackedUncertainKeyRef.current ?? undefined
+    const targetFp = currentUncertain?.fingerprint ?? null
     setRefreshing(true)
     setRefreshError(null)
     setRefreshNotice(null)
     try {
-      const outcome = await onRefreshTransactions?.()
+      const outcome = await onRefreshTransactions?.(targetKeyHint)
       releaseSubmitLockIfIdle()
       if (outcome && typeof outcome === 'object' && 'matchStatus' in outcome) {
         if (outcome.matchStatus === 'still_in_flight') {
@@ -564,20 +596,30 @@ export function CaptureSheet({
           )
           return
         }
+        trackedUncertainKeyRef.current = null
         lastSubmittedAttemptRef.current = null
         setUncertainEditWarning(false)
+        const resolvedFp = outcome.targetFingerprint ?? targetFp
         if (outcome.matchStatus === 'matched') {
-          setConfirmIdenticalFingerprint(targetFp)
+          setConfirmIdenticalFingerprint(resolvedFp)
           setShowIdenticalConfirmPrompt(false)
           setRefreshNotice(
             `El movimiento anterior${outcome.summaryLabel ? ` (${outcome.summaryLabel})` : ''} ya se había guardado. Revisa antes de guardar otro.`,
           )
         } else if (outcome.matchStatus === 'unknown') {
-          setConfirmIdenticalFingerprint(targetFp)
+          setConfirmIdenticalFingerprint(resolvedFp)
           setShowIdenticalConfirmPrompt(false)
           setRefreshNotice(
             'Movimientos actualizados: hay un movimiento igual, pero no pudimos confirmar si era previo. Revisa antes de guardar otro.',
           )
+        } else if (outcome.matchStatus === 'resolved_rejected') {
+          setConfirmIdenticalFingerprint(null)
+          setShowIdenticalConfirmPrompt(false)
+          setRefreshNotice('El intento anterior fue rechazado y no se guardó. Ya puedes continuar.')
+        } else if (outcome.matchStatus === 'no_attempt') {
+          setConfirmIdenticalFingerprint(null)
+          setShowIdenticalConfirmPrompt(false)
+          setRefreshNotice('Movimientos actualizados.')
         } else {
           setConfirmIdenticalFingerprint(null)
           setShowIdenticalConfirmPrompt(false)
@@ -587,6 +629,7 @@ export function CaptureSheet({
         }
       } else {
         useQuickActionStore.getState().clearUncertainAttempt()
+        trackedUncertainKeyRef.current = null
         lastSubmittedAttemptRef.current = null
         setUncertainEditWarning(false)
       }
@@ -724,16 +767,18 @@ export function CaptureSheet({
     }
 
     // M4: After confirming a matching record already exists, require explicit confirmation before creating a second identical one
+    const activeConfirmFp = confirmIdenticalFingerprint ?? storeConfirmIdenticalFp
     if (
       !override?.forceDuplicateConfirmed &&
-      confirmIdenticalFingerprint !== null &&
-      fingerprint === confirmIdenticalFingerprint
+      activeConfirmFp !== null &&
+      fingerprint === activeConfirmFp
     ) {
       setShowIdenticalConfirmPrompt(true)
       return
     }
 
     setConfirmIdenticalFingerprint(null)
+    useQuickActionStore.getState().clearConfirmIdenticalFingerprint()
     setShowIdenticalConfirmPrompt(false)
 
     const idempotencyKey = useQuickActionStore.getState().getOrCreateIdempotencyKey(fingerprint)
@@ -902,7 +947,7 @@ export function CaptureSheet({
     amountCents === 0 &&
     !freeText.trim() &&
     frequentExpenses.length > 0 &&
-    manual.categoryId === undefined
+    !effectiveCategoryId
 
   // B3 & M2: Show MSI pill & escape panel whenever credit accounts exist OR text contains MSI / MSI ambiguity
   const canShowMsiControls =
