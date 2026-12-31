@@ -111,7 +111,7 @@ export function SegmentedPill<T extends string>({
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              'relative z-10 flex min-h-[44px] items-center justify-center gap-1 rounded-full px-2 text-[12px] font-semibold whitespace-nowrap transition-colors duration-200 sm:px-3 sm:text-[13px] motion-reduce:transition-none',
+              'relative z-10 flex min-h-[44px] items-center justify-center gap-1 rounded-full px-1.5 text-[11.5px] font-semibold tracking-[-0.01em] whitespace-nowrap transition-colors duration-200 sm:px-3 sm:text-[13px] sm:tracking-normal motion-reduce:transition-none',
               tone === 'inverted'
                 ? selected
                   ? 'text-[var(--inv)]'

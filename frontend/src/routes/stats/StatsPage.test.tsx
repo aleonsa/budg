@@ -850,15 +850,17 @@ describe('StatsPage', () => {
     const incomeSection = screen.getByRole('heading', {
       name: 'Ingresos por categoría',
     }).parentElement!
-    expect(within(incomeSection).getByText('$500.00')).toBeInTheDocument()
-    expect(within(incomeSection).getByText('$500.00')).not.toHaveClass('hidden')
-    expect(within(incomeSection).getByText('50%')).toBeInTheDocument()
+    expect(within(incomeSection).getAllByText('$500.00')).toHaveLength(2)
+    expect(within(incomeSection).getAllByText('$500.00')[0]).not.toHaveClass('hidden')
+    expect(within(incomeSection).getByText('Sin categoría')).toBeInTheDocument()
+    expect(within(incomeSection).getAllByText('50%')).toHaveLength(2)
 
     const expenseSection = screen.getByRole('heading', {
       name: 'Gastos por categoría',
     }).parentElement!
-    expect(within(expenseSection).getByText('$300.00')).toBeInTheDocument()
-    expect(within(expenseSection).getByText('$300.00')).not.toHaveClass('hidden')
-    expect(within(expenseSection).getByText('50%')).toBeInTheDocument()
+    expect(within(expenseSection).getAllByText('$300.00')).toHaveLength(2)
+    expect(within(expenseSection).getAllByText('$300.00')[0]).not.toHaveClass('hidden')
+    expect(within(expenseSection).getByText('Sin categoría')).toBeInTheDocument()
+    expect(within(expenseSection).getAllByText('50%')).toHaveLength(2)
   })
 })

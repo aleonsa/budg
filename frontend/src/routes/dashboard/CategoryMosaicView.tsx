@@ -3,7 +3,7 @@ import { ChevronLeft } from 'lucide-react'
 import { CategoryAvatar } from '@/components/common/CategoryIcon'
 import { categoryPalette } from '@/lib/colors'
 import { formatMoney, formatMoneyWhole } from '@/lib/format'
-import type { BudgetPeriod, BudgetWithProgress, Category, Cents, Transaction } from '@/types'
+import type { BudgetWithProgress, Category, Cents, Transaction } from '@/types'
 
 export interface MosaicCategoryItem {
   id: string
@@ -12,6 +12,7 @@ export interface MosaicCategoryItem {
   amount: Cents
   transactions: Transaction[]
   budget?: BudgetWithProgress
+  budgetPeriodSuffix?: string
 }
 
 interface CategoryMosaicViewProps {
@@ -39,12 +40,6 @@ function formatShortDay(iso: string): string {
   })
 }
 
-function periodQualifier(period: BudgetPeriod): string {
-  if (period === 'weekly') return ' esta semana'
-  if (period === 'yearly') return ' este año'
-  return ''
-}
-
 export function CategoryMosaicView({
   monthLabel,
   items,
@@ -53,21 +48,23 @@ export function CategoryMosaicView({
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const tileRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map())
-  const lastExpandedIdRef = useRef<string | null>(null)
+  const prevExpandedIdRef = useRef<string | null>(null)
 
   const expandedItem = expandedId ? items.find((item) => item.id === expandedId) : undefined
 
-  // m3: preserve focus when opening or closing a mosaic tile
+  // R1: move focus ONLY when expandedId transitions (never on data refresh or month change)
   useEffect(() => {
-    if (expandedItem) {
-      lastExpandedIdRef.current = expandedItem.id
+    const prev = prevExpandedIdRef.current
+    if (expandedId === prev) return
+    prevExpandedIdRef.current = expandedId
+
+    if (expandedId !== null) {
       closeButtonRef.current?.focus()
-    } else if (lastExpandedIdRef.current) {
-      const target = tileRefs.current.get(lastExpandedIdRef.current)
-      lastExpandedIdRef.current = null
+    } else if (prev !== null) {
+      const target = tileRefs.current.get(prev)
       if (target?.isConnected) target.focus()
     }
-  }, [expandedItem])
+  }, [expandedId])
 
   if (items.length === 0) {
     return (
@@ -93,7 +90,7 @@ export function CategoryMosaicView({
     const budgetRemaining = budget ? budget.remaining : 0
     const budgetPct =
       budget && budget.amount > 0 ? Math.min(100, (budget.spent / budget.amount) * 100) : 0
-    const periodText = budget ? periodQualifier(budget.period) : ''
+    const periodText = expandedItem.budgetPeriodSuffix ?? ''
 
     return (
       <div className="space-y-3">

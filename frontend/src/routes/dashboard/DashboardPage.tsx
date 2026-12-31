@@ -5,12 +5,16 @@ import { BudgLogo } from '@/components/common/BudgLogo'
 import { HeroAmount } from '@/components/common/HeroAmount'
 import { SegmentedPill } from '@/components/ui'
 import { useAccounts, useBudgets, useCategories, useTransactions } from '@/hooks/useQueries'
-import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
+import {
+  deriveBudgetProgressForDate,
+  getBudgetCycle,
+  selectApplicableBudgets,
+} from '@/lib/budget-period'
 import { today } from '@/lib/date'
 import { formatMoneyWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useQuickActionStore } from '@/stores/quickAction'
-import type { Account, Budget, BudgetPeriod, Category, Cents, Transaction } from '@/types'
+import type { Account, Budget, Category, Cents, Transaction } from '@/types'
 import { CalendarView } from './CalendarView'
 import { CategoryMosaicView, type MosaicCategoryItem } from './CategoryMosaicView'
 import { DailySpendingView, UNCATEGORIZED_KEY, type DailyCategoryChip } from './DailySpendingView'
@@ -40,10 +44,12 @@ function toIsoDate(year: number, month: number, day: number): string {
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
-function periodQualifier(period: BudgetPeriod): string {
-  if (period === 'weekly') return ' esta semana'
-  if (period === 'yearly') return ' este año'
-  return ''
+function formatBudgetPeriodSuffix(budget: Budget, asOfIso: string, todayIso: string): string {
+  if (budget.period === 'monthly') return ''
+  const cycle = getBudgetCycle(budget, asOfIso)
+  const isCurrentCycle = Boolean(cycle && todayIso >= cycle.start && todayIso <= cycle.end)
+  if (budget.period === 'weekly') return isCurrentCycle ? ' esta semana' : ' en esa semana'
+  return isCurrentCycle ? ' este año' : ' en ese año'
 }
 
 interface MonthContext {
@@ -200,16 +206,22 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
   )
 
-  // B3 + m12: Monthly budgets only for monthly pace (so weekly/yearly global doesn't suppress monthly category budgets)
-  const applicableMonthlyBudgetsUntil = useMemo(
+  // B3 + m12 + n4: Use global monthly if present; otherwise select each category's MOST RECENT
+  // applicable budget first (matching BudgetsPage) and keep only those whose active period is monthly.
+  const applicableMonthlyGlobalUntil = useMemo(
     () =>
       monthCtx.isFutureMonth
-        ? []
+        ? undefined
         : selectApplicableBudgets(
-            untilBudgetProgress.filter((b) => b.period === 'monthly'),
+            untilBudgetProgress.filter((b) => b.categoryId === null && b.period === 'monthly'),
             untilIso,
-          ),
+          )[0],
     [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
+  )
+
+  const applicableMonthlyCategoryUntil = useMemo(
+    () => applicableCategoryBudgetsUntil.filter((b) => b.period === 'monthly'),
+    [applicableCategoryBudgetsUntil],
   )
 
   // Category spend totals for chips (includes "Sin categoría" per m10) and mosaic
@@ -236,13 +248,18 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     const mosaic: MosaicCategoryItem[] = Array.from(byCat.entries())
       .map(([id, { amount, txs }]) => {
         const cat = id === UNCATEGORIZED_KEY ? null : (categoryMap.get(id) ?? null)
+        const budget = cat ? budgetByCategory.get(cat.id) : undefined
         return {
           id,
           category: cat,
           name: cat?.name ?? 'Sin categoría',
           amount,
           transactions: txs,
-          budget: cat ? budgetByCategory.get(cat.id) : undefined,
+          budget,
+          budgetPeriodSuffix:
+            budget && monthCtx.asOfIso
+              ? formatBudgetPeriodSuffix(budget, monthCtx.asOfIso, todayIso)
+              : '',
         }
       })
       .sort((a, b) => b.amount - a.amount)
@@ -256,7 +273,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     }))
 
     return { categoryChips: chips, mosaicItems: mosaic, totalMonthExpenseCents: total }
-  }, [monthExpenses, categoryMap, applicableCategoryBudgetsAsOf])
+  }, [monthExpenses, categoryMap, applicableCategoryBudgetsAsOf, monthCtx.asOfIso, todayIso])
 
   const effectiveCategoryFilter =
     selectedCategoryId && categoryChips.some((c) => c.categoryId === selectedCategoryId)
@@ -285,7 +302,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     categoryMap,
   ])
 
-  // B2 + B3 + m12: Cycle-accurate category budget or pace line (only global OR budgeted categories)
+  // B2 + B3 + m12 + n1 + n3 + n4: Cycle-accurate category budget or pace line
   const paceSummary = useMemo(() => {
     if (monthCtx.isFutureMonth) return null
 
@@ -295,7 +312,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
         (b) => b.categoryId === effectiveCategoryFilter,
       )
       if (!catBudget || catBudget.amount <= 0) return null
-      const suffix = periodQualifier(catBudget.period)
+      const suffix = formatBudgetPeriodSuffix(catBudget, untilIso, todayIso)
       return {
         prefix: catBudget.remaining >= 0 ? 'Te quedan ' : 'Te pasaste por ',
         highlight: `${formatMoneyWhole(Math.abs(catBudget.remaining))} de ${formatMoneyWhole(catBudget.amount)}${suffix}`,
@@ -303,27 +320,28 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
       }
     }
 
-    if (applicableMonthlyBudgetsUntil.length === 0) return null
-
-    const globalMonthly = applicableMonthlyBudgetsUntil.find((b) => b.categoryId === null)
     let monthlyBudgetTotal: Cents = 0
     let comparedSpent: Cents = 0
+    let scopeSuffix = ''
 
-    if (globalMonthly) {
-      monthlyBudgetTotal = globalMonthly.amount
+    if (applicableMonthlyGlobalUntil) {
+      monthlyBudgetTotal = applicableMonthlyGlobalUntil.amount
       comparedSpent = heroSpentCents
-    } else {
+    } else if (applicableMonthlyCategoryUntil.length > 0) {
       const budgetedIds = new Set(
-        applicableMonthlyBudgetsUntil
+        applicableMonthlyCategoryUntil
           .map((b) => b.categoryId)
           .filter((id): id is string => id !== null),
       )
-      monthlyBudgetTotal = applicableMonthlyBudgetsUntil.reduce((sum, b) => sum + b.amount, 0)
+      monthlyBudgetTotal = applicableMonthlyCategoryUntil.reduce((sum, b) => sum + b.amount, 0)
       comparedSpent = monthExpenses
         .filter(
           (tx) => tx.date <= untilIso && tx.categoryId !== null && budgetedIds.has(tx.categoryId),
         )
         .reduce((sum, tx) => sum + tx.amount, 0)
+      scopeSuffix = ' en lo presupuestado'
+    } else {
+      return null
     }
 
     if (monthlyBudgetTotal <= 0) return null
@@ -334,8 +352,8 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
       prefix: delta >= 0 ? 'Vas bien: ' : 'Vas rápido: ',
       highlight:
         delta >= 0
-          ? `${formatMoneyWhole(delta)} por debajo de tu ritmo`
-          : `${formatMoneyWhole(-delta)} por encima de tu ritmo`,
+          ? `${formatMoneyWhole(delta)} por debajo de tu ritmo${scopeSuffix}`
+          : `${formatMoneyWhole(-delta)} por encima de tu ritmo${scopeSuffix}`,
       positive: delta >= 0,
     }
   }, [
@@ -344,11 +362,13 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     effectiveCategoryFilter,
     primaryView,
     applicableCategoryBudgetsUntil,
-    applicableMonthlyBudgetsUntil,
+    applicableMonthlyGlobalUntil,
+    applicableMonthlyCategoryUntil,
     heroSpentCents,
     monthExpenses,
     untilIso,
     untilDay,
+    todayIso,
   ])
 
   const filteredChip = effectiveCategoryFilter
@@ -380,10 +400,10 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     setSelectedCategoryId(null)
   }
 
-  // B4: Fits cleanly at 320px (no MobileUserMenu; Préstamos, Ajustes & Cerrar sesión reachable via Más/Ajustes)
+  // B4 + n2: Fits cleanly at 320px with breathing room on both tabs
   const topBar = (
-    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-1.5 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90">
-      <BudgLogo size={28} />
+    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-1 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90 sm:gap-2">
+      <BudgLogo size={26} />
 
       <SegmentedPill
         options={VIEW_OPTIONS}
@@ -551,10 +571,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
 
             {monthCtx.isFutureMonth ? (
               <div className="rounded-[22px] bg-[var(--surf)] p-6 text-center">
-                <p className="text-sm font-semibold text-[var(--fg)]">
-                  Sin gastos registrados en {monthCtx.shortLabel}
-                </p>
-                <p className="mt-1 text-xs text-[var(--mut)]">
+                <p className="text-xs text-[var(--mut)]">
                   Los cargos programados aparecerán conforme avance el mes.
                 </p>
               </div>

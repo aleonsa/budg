@@ -100,29 +100,52 @@ interface CatBreakdown {
   pct: number
 }
 
-/** Spending per category inside a date range, sorted desc. Denominator includes uncategorized. */
+/** Spending per category inside a date range, sorted desc. Includes "Sin categoría" row so shares sum to 100%. */
 function spendingByCategory(
   txs: Transaction[],
   categories: Category[],
   type: 'expense' | 'income',
 ): CatBreakdown[] {
+  const categoryIds = new Set(categories.map((c) => c.id))
   const totals = new Map<string, Cents>()
   let total = 0
+  let uncategorized = 0
   for (const t of txs) {
     if (t.type !== type) continue
     total += t.amount
-    if (!t.categoryId) continue
+    if (!t.categoryId || !categoryIds.has(t.categoryId)) {
+      uncategorized += t.amount
+      continue
+    }
     totals.set(t.categoryId, (totals.get(t.categoryId) ?? 0) + t.amount)
   }
 
-  return categories
+  const rows: CatBreakdown[] = categories
     .filter((c) => totals.has(c.id))
     .map((c) => ({
       category: c,
       amount: totals.get(c.id) ?? 0,
       pct: total > 0 ? (totals.get(c.id) ?? 0) / total : 0,
     }))
-    .sort((a, b) => b.amount - a.amount)
+
+  if (rows.length > 0 && uncategorized > 0) {
+    rows.push({
+      category: {
+        id: '__uncategorized__',
+        name: 'Sin categoría',
+        kind: type,
+        color: 'gray',
+        icon: 'Tag',
+        parentId: null,
+        isSystem: false,
+        order: Number.MAX_SAFE_INTEGER,
+      },
+      amount: uncategorized,
+      pct: total > 0 ? uncategorized / total : 0,
+    })
+  }
+
+  return rows.sort((a, b) => b.amount - a.amount)
 }
 
 interface MerchantTotal {
@@ -221,7 +244,7 @@ function CategoryBarRow({
       <span className="w-8 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
         {Math.round(pct * 100)}%
       </span>
-      <span className="shrink-0 text-right text-[11px] font-medium tabular-nums text-foreground">
+      <span className="w-[76px] shrink-0 text-right text-[11px] font-medium tabular-nums text-foreground sm:w-[88px]">
         {formatMoney(amount)}
       </span>
     </div>
@@ -437,7 +460,7 @@ export default function StatsPage() {
     .reduce((sum, account) => sum + estimateAccountYield(account, currentDate).monthly, 0)
 
   // Insights
-  const topCat = expenseDist[0]
+  const topCat = expenseDist.find((item) => item.category.id !== '__uncategorized__')
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
   const accountUsage = new Map<string, number>()
   for (const t of rangeTxs) {

@@ -344,11 +344,12 @@ describe('DashboardPage', () => {
     expect(screen.getByText('Tacos')).toBeInTheDocument()
     expect(screen.queryByText('MSI futuro')).not.toBeInTheDocument()
 
-    // Future month (August): $0.00 with clear note that month hasn't started yet
+    // Future month (August): $0.00 with clear note that month hasn't started yet (n5: no "Sin gastos registrados")
     await user.click(screen.getByRole('button', { name: /Gastado en julio/i }))
     await user.click(screen.getByRole('button', { name: 'Mes siguiente' }))
     expect(screen.getByLabelText('$0.00')).toBeInTheDocument()
     expect(screen.getByText(/Este mes aún no empieza/i)).toBeInTheDocument()
+    expect(screen.queryByText(/Sin gastos registrados/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/ritmo/i)).not.toBeInTheDocument()
   })
 
@@ -385,26 +386,37 @@ describe('DashboardPage', () => {
 
     renderPage()
 
-    // Filtering by Comida chip: $800 this week vs $500 limit -> exceeded by $300 esta semana (NOT $1,100)
+    // Filtering by Comida chip on day 20 (current week): $800 this week vs $500 limit -> "esta semana"
     await user.click(screen.getByRole('button', { name: 'Comida' }))
     expect(screen.getByText(/Te pasaste por/)).toBeInTheDocument()
     expect(screen.getByText(/\$300 de \$500 esta semana/)).toBeInTheDocument()
 
-    // Filtering by Viajes chip: $700 this year vs $2,000 limit -> $1,300 remaining este año
+    // n1: scrubbing to earlier week (July 8) must say "en esa semana", NOT "esta semana"
+    fireEvent.change(screen.getByRole('slider', { name: 'Día del mes' }), {
+      target: { value: '8' },
+    })
+    expect(screen.getByText(/\$100 de \$500 en esa semana/)).toBeInTheDocument()
+    expect(screen.queryByText(/esta semana/)).not.toBeInTheDocument()
+
+    // Return to day 20 and check Viajes yearly budget ("este año")
+    fireEvent.change(screen.getByRole('slider', { name: 'Día del mes' }), {
+      target: { value: '20' },
+    })
     await user.click(screen.getByRole('button', { name: 'Viajes' }))
     expect(screen.getByText(/Te quedan/)).toBeInTheDocument()
     expect(screen.getByText(/\$1,300 de \$2,000 este año/)).toBeInTheDocument()
 
-    // Mosaic expanded tile also states "esta semana"
+    // Mosaic expanded tile also states "esta semana" for current week
     await user.click(screen.getByRole('tab', { name: 'Por categoría' }))
     await user.click(screen.getByRole('button', { name: /Comida/ }))
     expect(screen.getByText(/Te pasaste por \$300 de \$500 esta semana/)).toBeInTheDocument()
   })
 
-  it('B3/m12: partial monthly budgets compare only budgeted categories and ignore weekly/yearly global budgets', () => {
+  it('B3/m12/n3/n4/n8: partial monthly budgets compare only budgeted categories with exact delta and ignore superseded older monthly budgets', () => {
     const food = makeCategory('cat-food', 'Comida', 'expense', 'orange')
     const rent = makeCategory('cat-rent', 'Renta', 'expense', 'yellow')
-    state.categories.data = [food, rent]
+    const superCat = makeCategory('cat-super', 'Súper', 'expense', 'green')
+    state.categories.data = [food, rent, superCat]
     state.budgets.data = [
       {
         id: 'bud-global-yearly',
@@ -416,21 +428,37 @@ describe('DashboardPage', () => {
       {
         id: 'bud-food-monthly',
         categoryId: 'cat-food',
-        amount: 300_000, // $3,000 monthly
+        amount: 300_000, // $3,000 monthly -> expected at day 20/31 = $1,935 -> minus $100 = $1,835
         period: 'monthly',
         startDate: '2026-07-01',
       },
+      {
+        id: 'bud-super-old-monthly',
+        categoryId: 'cat-super',
+        amount: 500_000, // old monthly superseded by newer weekly below -> MUST NOT enter monthly pace (n4)
+        period: 'monthly',
+        startDate: '2026-01-01',
+      },
+      {
+        id: 'bud-super-new-weekly',
+        categoryId: 'cat-super',
+        amount: 100_000,
+        period: 'weekly',
+        startDate: '2026-07-06',
+      },
     ]
-    // Unbudgeted rent $15,000 + budgeted food $100 -> pace for budgeted categories must be WELL BELOW pace!
     state.transactions.data = [
       makeTx('tx-rent', 'expense', 1_500_000, 'cat-rent', '2026-07-01', 'Renta'),
       makeTx('tx-food', 'expense', 10_000, 'cat-food', '2026-07-10', 'Tacos'),
+      makeTx('tx-super', 'expense', 50_000, 'cat-super', '2026-07-10', 'Chedraui'),
     ]
 
     renderPage()
 
     expect(screen.getByText(/Vas bien:/)).toBeInTheDocument()
-    expect(screen.getByText(/por debajo de tu ritmo/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/\$1,835 por debajo de tu ritmo en lo presupuestado/),
+    ).toBeInTheDocument()
   })
 
   it('B4/m6/m7/m8: omits MobileUserMenu from Inicio, preserves calendar tab state, syncs month, and renders h1 in all states', async () => {
@@ -493,9 +521,11 @@ describe('DashboardPage', () => {
 
     // m10: "Sin categoría" chip appears for orphan/uncategorized expense
     expect(screen.getByRole('button', { name: 'Sin categoría' })).toBeInTheDocument()
-    // m11: merchant appears in receipt and transfer is labeled "Entre cuentas" & excluded from Gasto del día ($400.00)
+    // m11: merchant appears in receipt and transfer is labeled "Entre cuentas", shows "$500.00" without "+", & excluded from Gasto del día ($400.00)
     expect(screen.getByText(/El Güero/)).toBeInTheDocument()
     expect(screen.getByText(/Entre cuentas/)).toBeInTheDocument()
+    expect(screen.getByText('$500.00')).toBeInTheDocument()
+    expect(screen.queryByText('+$500.00')).not.toBeInTheDocument()
     expect(screen.getByText('Gasto del día').parentElement).toHaveTextContent('$400.00')
 
     // m3/m4: opening and closing a mosaic tile moves focus into expanded region and restores it to tile button
@@ -575,5 +605,45 @@ describe('DashboardPage', () => {
       3,
     )
     expect(totalHeight).toBeLessThanOrEqual(136)
+  })
+
+  it('R1: does not steal focus when new transactions arrive while a mosaic category is open', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const food = makeCategory('cat-food', 'Comida', 'expense', 'orange')
+    state.categories.data = [food]
+    state.transactions.data = [makeTx('tx-1', 'expense', 25_000, 'cat-food', '2026-07-10', 'Tacos')]
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <DashboardPage initialView="categories" />
+      </MemoryRouter>,
+    )
+
+    await user.click(screen.getByRole('button', { name: /Comida/ }))
+    const closeBtn = screen.getByRole('button', { name: /Volver a categorías desde Comida/i })
+    expect(closeBtn).toHaveFocus()
+
+    // Move focus elsewhere (e.g. title button or chat input)
+    const titleBtn = screen.getByRole('button', { name: /Gastado en julio/i })
+    titleBtn.focus()
+    expect(titleBtn).toHaveFocus()
+
+    // New transaction arrives -> component re-renders with fresh data
+    state.transactions = {
+      ...state.transactions,
+      data: [
+        ...state.transactions.data,
+        makeTx('tx-2', 'expense', 15_000, 'cat-food', '2026-07-12', 'Café'),
+      ],
+    }
+    rerender(
+      <MemoryRouter>
+        <DashboardPage initialView="categories" />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByText('Café')).toBeInTheDocument()
+    expect(titleBtn).toHaveFocus()
+    expect(closeBtn).not.toHaveFocus()
   })
 })
