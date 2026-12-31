@@ -94,6 +94,16 @@ Use static loading states for initial queries. Short CSS/React micro-animations 
 - Ambiguous parsed fields (`ambiguous.*`) are named explicitly and block submission until resolved by the user.
 - Every submit payload is bound to a deterministic `Idempotency-Key` in the current attempt so identical retries reuse the same key. If a network/5xx error occurs and the user modifies the payload, the sheet warns and refreshes transactions before allowing a different write.
 
+## Inicio (`/`)
+
+`DashboardPage` implements the redesigned home view:
+
+- Header contains `BudgLogo`, `SegmentedPill` (`Por día` | `Por categoría`), a `Calendario` toggle button (preserving `CalendarView` and `+ Agregar` with prefilled date, synced to the selected month), and `Habla con budg` on mobile (fitting 320px without `MobileUserMenu`; `Préstamos`, `Ajustes`, and `Cerrar sesión` remain accessible from `Más` and `/settings`).
+- Tapping the spending heading opens the month selector governing `Por día`, `Por categoría`, and `Calendario`.
+- All expenses on `/` are strictly cut off at `asOf` (today in the current month, full month in past months, `$0.00` with a notice in future months).
+- Pace compares against an applicable monthly global budget (total spend) or partial monthly category budgets (only spend in those budgeted categories); weekly/yearly category budgets compare against their own cycle and state `"esta semana"` / `"este año"`.
+- Prior summary cards live in their domain pages with exact amounts: operating funds, debt, net worth, and MSI burden in `/accounts`; income, savings, net worth timeline, and category breakdowns (denominators including uncategorized) in `/stats`; critical budget alerts in `/budgets`; goals in `/goals`; full ledger in `/transactions`.
+
 ## Testing Status
 
 Vitest and Testing Library cover business logic and observable behavior across:

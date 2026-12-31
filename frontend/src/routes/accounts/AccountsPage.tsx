@@ -153,19 +153,19 @@ function NetWorthHero({
         {formatMoney(netWorth)}
       </p>
 
-      <div className="mt-3 grid grid-cols-3 gap-2">
+      <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
         <div className="rounded-md bg-[hsl(var(--color-green-soft))] px-2.5 py-1.5">
           <p className="text-[10px] leading-tight text-[hsl(var(--color-green))]">
             Fondos operativos
           </p>
           <p className="mt-0.5 text-xs font-semibold tabular-nums text-[hsl(var(--color-green))]">
-            {formatMoneyCompact(operatingFunds)}
+            {formatMoney(operatingFunds)}
           </p>
         </div>
         <div className="rounded-md bg-[hsl(var(--color-red-soft))] px-2.5 py-1.5">
           <p className="text-[10px] leading-tight text-[hsl(var(--color-red))]">Deuda total</p>
           <p className="mt-0.5 text-xs font-semibold tabular-nums text-[hsl(var(--color-red))]">
-            {formatMoneyCompact(totalDebt)}
+            {formatMoney(totalDebt)}
           </p>
         </div>
         <div className="rounded-md bg-[hsl(var(--color-blue-soft))] px-2.5 py-1.5">
@@ -173,7 +173,7 @@ function NetWorthHero({
             Crédito disponible
           </p>
           <p className="mt-0.5 text-xs font-semibold tabular-nums text-[hsl(var(--color-blue))]">
-            {formatMoneyCompact(availableCredit)}
+            {formatMoney(availableCredit)}
           </p>
         </div>
       </div>

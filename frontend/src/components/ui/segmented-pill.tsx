@@ -9,7 +9,8 @@ export interface SegmentedOption<T extends string> {
 
 interface SegmentedPillProps<T extends string> {
   options: readonly SegmentedOption<T>[]
-  value: T
+  /** Null represents no active selection (e.g. when an alternate view like Calendar is open). */
+  value: T | null
   onChange: (value: T) => void
   ariaLabel: string
   /**
@@ -39,10 +40,7 @@ export function SegmentedPill<T extends string>({
   className,
 }: SegmentedPillProps<T>) {
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([])
-  const activeIndex = Math.max(
-    0,
-    options.findIndex((option) => option.value === value),
-  )
+  const activeIndex = value === null ? -1 : options.findIndex((option) => option.value === value)
 
   const moveFocus = (nextIndex: number) => {
     const nextOption = options[nextIndex]
@@ -81,20 +79,22 @@ export function SegmentedPill<T extends string>({
       )}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
     >
-      <div
-        aria-hidden="true"
-        className={cn(
-          'pointer-events-none absolute inset-y-1 left-1 rounded-full transition-transform duration-300 ease-[cubic-bezier(0.3,1.25,0.5,1)] motion-reduce:transition-none',
-          tone === 'inverted' ? 'bg-[var(--fg)]' : 'bg-[var(--thumb)] shadow-xs',
-        )}
-        style={{
-          width: `calc((100% - 0.5rem) / ${count})`,
-          transform: `translateX(${activeIndex * 100}%)`,
-        }}
-      />
+      {activeIndex >= 0 && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute inset-y-1 left-1 rounded-full transition-transform duration-300 ease-[cubic-bezier(0.3,1.25,0.5,1)] motion-reduce:transition-none',
+            tone === 'inverted' ? 'bg-[var(--fg)]' : 'bg-[var(--thumb)] shadow-xs',
+          )}
+          style={{
+            width: `calc((100% - 0.5rem) / ${count})`,
+            transform: `translateX(${activeIndex * 100}%)`,
+          }}
+        />
+      )}
 
       {options.map((option, index) => {
-        const selected = option.value === value
+        const selected = value !== null && option.value === value
         return (
           <button
             key={option.value}
@@ -105,11 +105,13 @@ export function SegmentedPill<T extends string>({
             role={mode === 'tabs' ? 'tab' : undefined}
             aria-selected={mode === 'tabs' ? selected : undefined}
             aria-pressed={mode === 'group' ? selected : undefined}
-            tabIndex={mode === 'tabs' ? (selected ? 0 : -1) : 0}
+            tabIndex={
+              mode === 'tabs' ? (selected || (activeIndex === -1 && index === 0) ? 0 : -1) : 0
+            }
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              'relative z-10 flex min-h-[44px] items-center justify-center gap-1.5 rounded-full px-3 text-[13px] font-semibold transition-colors duration-200 motion-reduce:transition-none',
+              'relative z-10 flex min-h-[44px] items-center justify-center gap-1 rounded-full px-2 text-[12px] font-semibold whitespace-nowrap transition-colors duration-200 sm:px-3 sm:text-[13px] motion-reduce:transition-none',
               tone === 'inverted'
                 ? selected
                   ? 'text-[var(--inv)]'
@@ -120,7 +122,7 @@ export function SegmentedPill<T extends string>({
             )}
           >
             {option.icon}
-            <span className="truncate">{option.label}</span>
+            <span>{option.label}</span>
           </button>
         )
       })}

@@ -100,19 +100,21 @@ interface CatBreakdown {
   pct: number
 }
 
-/** Spending per category inside a date range, sorted desc. */
+/** Spending per category inside a date range, sorted desc. Denominator includes uncategorized. */
 function spendingByCategory(
   txs: Transaction[],
   categories: Category[],
   type: 'expense' | 'income',
 ): CatBreakdown[] {
   const totals = new Map<string, Cents>()
+  let total = 0
   for (const t of txs) {
-    if (t.type !== type || !t.categoryId) continue
+    if (t.type !== type) continue
+    total += t.amount
+    if (!t.categoryId) continue
     totals.set(t.categoryId, (totals.get(t.categoryId) ?? 0) + t.amount)
   }
 
-  const total = Array.from(totals.values()).reduce((s, v) => s + v, 0)
   return categories
     .filter((c) => totals.has(c.id))
     .map((c) => ({
@@ -219,8 +221,8 @@ function CategoryBarRow({
       <span className="w-8 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
         {Math.round(pct * 100)}%
       </span>
-      <span className="hidden w-16 shrink-0 text-right text-[11px] tabular-nums sm:block">
-        {formatMoneyCompact(amount)}
+      <span className="shrink-0 text-right text-[11px] font-medium tabular-nums text-foreground">
+        {formatMoney(amount)}
       </span>
     </div>
   )

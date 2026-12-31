@@ -822,4 +822,15 @@ describe('AccountsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Conciliar rendimientos' }))
     expect(screen.getByRole('dialog', { name: 'Conciliar rendimientos' })).toBeInTheDocument()
   })
+
+  it('B5: shows exact non-compact amounts for operating funds and total debt in NetWorthHero', () => {
+    state.accounts.data = [
+      debit({ balance: 1_234_567 }), // $12,345.67
+      credit({ creditLimit: 2_000_000, availableCredit: 1_543_210 }), // debt $4,567.90
+    ]
+    renderPage()
+
+    expect(screen.getByText('Fondos operativos').parentElement).toHaveTextContent('$12,345.67')
+    expect(screen.getByText('Deuda total').parentElement).toHaveTextContent('$4,567.90')
+  })
 })

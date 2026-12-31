@@ -4,11 +4,15 @@ import { MovementRow } from '@/components/common/MovementRow'
 import { categoryPalette } from '@/lib/colors'
 import { formatMoney } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import type { Account, Category, Cents, Transaction } from '@/types'
+import type { AccentColor, Account, Category, Cents, Transaction } from '@/types'
 
-interface CategorySpendSummary {
+export const UNCATEGORIZED_KEY = '__uncategorized__'
+
+export interface DailyCategoryChip {
   categoryId: string
-  category: Category
+  name: string
+  icon: string
+  color: AccentColor
   amount: Cents
 }
 
@@ -16,19 +20,21 @@ interface DailySpendingViewProps {
   year: number
   month: number // 0-indexed
   daysInMonth: number
+  maxSelectableDay: number
   selectedDay: number
   /** Today's day number if viewing the current month, null for past/future months. */
   todayDayInMonth: number | null
   transactions: readonly Transaction[]
   categories: ReadonlyMap<string, Category>
   accounts: ReadonlyMap<string, Account>
-  categoryTotals: readonly CategorySpendSummary[]
+  categoryChips: readonly DailyCategoryChip[]
   selectedCategoryId: string | null
   onSelectDay: (day: number) => void
   onToggleCategory: (categoryId: string) => void
 }
 
 const WEEKDAYS_ES = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado']
+const MAX_BAR_STACK_PX = 124
 
 function formatDayHeading(
   year: number,
@@ -47,29 +53,72 @@ function formatDayHeading(
   return `${weekday} ${day}`
 }
 
+function resolveCategoryKey(
+  categoryId: string | null,
+  categories: ReadonlyMap<string, Category>,
+): string {
+  return categoryId && categories.has(categoryId) ? categoryId : UNCATEGORIZED_KEY
+}
+
+function computeCappedSegments(
+  rawSegments: Array<{ key: string; amount: Cents; color: string }>,
+  maxDaySpend: Cents,
+): { gapPx: number; segments: Array<{ key: string; height: number; color: string }> } {
+  if (rawSegments.length === 0 || maxDaySpend <= 0) {
+    return { gapPx: 2, segments: [] }
+  }
+
+  const gapPx = rawSegments.length > 10 ? 0 : rawSegments.length > 6 ? 1 : 2
+  const totalGap = gapPx * rawSegments.length
+  const availablePx = Math.max(rawSegments.length, MAX_BAR_STACK_PX - totalGap)
+  const floorPx = rawSegments.length > 8 ? 2 : 4
+
+  const heights = rawSegments.map((seg) =>
+    Math.max(floorPx, Math.round((seg.amount / maxDaySpend) * availablePx)),
+  )
+  const sumHeights = heights.reduce((sum, h) => sum + h, 0)
+
+  const scaledHeights =
+    sumHeights > availablePx
+      ? heights.map((h) => Math.max(1, Math.floor((h / sumHeights) * availablePx)))
+      : heights
+
+  return {
+    gapPx,
+    segments: rawSegments.map((seg, i) => ({
+      key: seg.key,
+      height: scaledHeights[i],
+      color: seg.color,
+    })),
+  }
+}
+
 export function DailySpendingView({
   year,
   month,
   daysInMonth,
+  maxSelectableDay,
   selectedDay,
   todayDayInMonth,
   transactions,
   categories,
   accounts,
-  categoryTotals,
+  categoryChips,
   selectedCategoryId,
   onSelectDay,
   onToggleCategory,
 }: DailySpendingViewProps) {
   const draggingRef = useRef(false)
+  const clampedMaxDay = Math.max(1, Math.min(daysInMonth, maxSelectableDay))
+  const clampedSelectedDay = Math.min(clampedMaxDay, Math.max(1, selectedDay))
 
-  // Group daily expenses by day -> categoryId -> cents
+  // Group daily expenses by day -> normalized category key -> cents
   const byDay = new Map<number, Map<string, Cents>>()
   for (const tx of transactions) {
     if (tx.type !== 'expense') continue
     const dayNum = Number(tx.date.slice(8, 10))
-    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > daysInMonth) continue
-    const key = tx.categoryId ?? '__uncategorized__'
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > clampedMaxDay) continue
+    const key = resolveCategoryKey(tx.categoryId, categories)
     let dayMap = byDay.get(dayNum)
     if (!dayMap) {
       dayMap = new Map()
@@ -89,25 +138,28 @@ export function DailySpendingView({
     if (daySum > maxDaySpend) maxDaySpend = daySum
   }
 
-  const orderedCategoryIds = categoryTotals.map((item) => item.categoryId)
-  if (!orderedCategoryIds.includes('__uncategorized__')) {
-    orderedCategoryIds.push('__uncategorized__')
+  const orderedCategoryIds = categoryChips.map((item) => item.categoryId)
+  if (!orderedCategoryIds.includes(UNCATEGORIZED_KEY)) {
+    orderedCategoryIds.push(UNCATEGORIZED_KEY)
   }
 
   const scrubFromPointer = (event: PointerEvent<HTMLInputElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
     if (rect.width <= 0) return
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-    const nextDay = Math.min(daysInMonth, Math.max(1, Math.floor(ratio * daysInMonth) + 1))
+    const nextDay = Math.min(clampedMaxDay, Math.max(1, Math.floor(ratio * daysInMonth) + 1))
     onSelectDay(nextDay)
   }
 
-  const selectedDayPrefix = `${year}-${String(month + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`
+  const selectedDayPrefix = `${year}-${String(month + 1).padStart(2, '0')}-${String(clampedSelectedDay).padStart(2, '0')}`
   const dayTransactions = transactions
     .filter((tx) => {
       if (tx.date !== selectedDayPrefix) return false
       if (selectedCategoryId) {
-        return tx.type === 'expense' && tx.categoryId === selectedCategoryId
+        return (
+          tx.type === 'expense' &&
+          resolveCategoryKey(tx.categoryId, categories) === selectedCategoryId
+        )
       }
       return true
     })
@@ -118,50 +170,58 @@ export function DailySpendingView({
     .filter((tx) => tx.type === 'expense')
     .reduce((sum, tx) => sum + tx.amount, 0)
 
-  const activeCategory = selectedCategoryId ? categories.get(selectedCategoryId) : undefined
-  const pillPercent = daysInMonth > 1 ? ((selectedDay - 1) / (daysInMonth - 1)) * 100 : 0
+  const activeChip = selectedCategoryId
+    ? categoryChips.find((chip) => chip.categoryId === selectedCategoryId)
+    : undefined
+  const dayHeading = formatDayHeading(year, month, clampedSelectedDay, todayDayInMonth)
+  const pillPercent = daysInMonth > 1 ? ((clampedSelectedDay - 1) / (daysInMonth - 1)) * 100 : 0
 
   return (
     <div className="space-y-4">
       {/* Interactive Stacked-Bar Daily Scrubber */}
       <div className="relative h-[168px] rounded-2xl focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--bg)]">
-        <div aria-hidden="true" className="flex h-[136px] items-end gap-[3px] px-0.5">
+        <div
+          aria-hidden="true"
+          data-testid="daily-bars"
+          className="flex h-[136px] items-end gap-[3px] overflow-hidden px-0.5"
+        >
           {Array.from({ length: daysInMonth }, (_, index) => {
             const dayNum = index + 1
             const dayMap = byDay.get(dayNum)
             const isFuture = todayDayInMonth !== null && dayNum > todayDayInMonth
-            const isAfterSelected = dayNum > selectedDay && !isFuture
+            const isAfterSelected = dayNum > clampedSelectedDay && !isFuture
 
-            const segments = dayMap
+            const rawSegments = dayMap
               ? orderedCategoryIds
                   .map((catId) => {
                     const amount = dayMap.get(catId) ?? 0
                     if (amount <= 0) return null
                     if (selectedCategoryId && selectedCategoryId !== catId) return null
-                    const height =
-                      maxDaySpend > 0 ? Math.max(4, Math.round((amount / maxDaySpend) * 120)) : 0
                     const cat = categories.get(catId)
                     const color = categoryPalette(cat?.color ?? 'gray').vivid
-                    return { key: catId, height, color }
+                    return { key: catId, amount, color }
                   })
-                  .filter((seg): seg is { key: string; height: number; color: string } =>
+                  .filter((seg): seg is { key: string; amount: Cents; color: string } =>
                     Boolean(seg),
                   )
               : []
 
+            const { gapPx, segments } = computeCappedSegments(rawSegments, maxDaySpend)
+
             return (
               <div
                 key={dayNum}
+                data-day={dayNum}
                 className={cn(
                   'flex flex-1 flex-col-reverse items-stretch transition-opacity duration-150 motion-reduce:transition-none',
                   isAfterSelected ? 'opacity-25' : 'opacity-100',
                 )}
               >
                 <div
-                  className="h-[3px] rounded-full"
+                  className="h-[3px] shrink-0 rounded-full"
                   style={{
                     backgroundColor:
-                      dayNum === selectedDay
+                      dayNum === clampedSelectedDay
                         ? 'var(--fg)'
                         : isFuture
                           ? 'var(--track)'
@@ -171,8 +231,13 @@ export function DailySpendingView({
                 {segments.map((seg) => (
                   <div
                     key={seg.key}
-                    className="mb-[2px] rounded-[3px] transition-[height] duration-300 motion-reduce:transition-none"
-                    style={{ height: `${seg.height}px`, backgroundColor: seg.color }}
+                    data-bar-seg="true"
+                    className="shrink-0 rounded-[3px] transition-[height] duration-300 motion-reduce:transition-none"
+                    style={{
+                      height: `${seg.height}px`,
+                      marginBottom: `${gapPx}px`,
+                      backgroundColor: seg.color,
+                    }}
                   />
                 ))}
               </div>
@@ -193,16 +258,17 @@ export function DailySpendingView({
               left: `clamp(18px, ${pillPercent}%, calc(100% - 18px))`,
             }}
           >
-            {selectedDay}
+            {clampedSelectedDay}
           </span>
         </div>
 
         <input
           type="range"
           min={1}
-          max={daysInMonth}
-          value={selectedDay}
+          max={clampedMaxDay}
+          value={clampedSelectedDay}
           aria-label="Día del mes"
+          aria-valuetext={`${dayHeading}, gasto del día ${formatMoney(dayExpenseTotal)}`}
           onChange={(event) => {
             if (!draggingRef.current) onSelectDay(Number(event.target.value))
           }}
@@ -229,21 +295,21 @@ export function DailySpendingView({
         />
       </div>
 
-      {/* Category Filter Chips */}
-      {categoryTotals.length > 0 && (
+      {/* Category Filter Chips (includes "Sin categoría" when present) */}
+      {categoryChips.length > 0 && (
         <div
           role="group"
           aria-label="Filtrar por categoría"
           className="scrollbar-hide -mx-3 flex gap-2 overflow-x-auto px-3 py-0.5"
         >
-          {categoryTotals.map(({ categoryId, category }) => {
-            const active = selectedCategoryId === categoryId
+          {categoryChips.map((chip) => {
+            const active = selectedCategoryId === chip.categoryId
             return (
               <button
-                key={categoryId}
+                key={chip.categoryId}
                 type="button"
                 aria-pressed={active}
-                onClick={() => onToggleCategory(categoryId)}
+                onClick={() => onToggleCategory(chip.categoryId)}
                 className={cn(
                   'inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-full pl-1.5 pr-3.5 text-[13px] font-semibold transition-colors',
                   active
@@ -251,8 +317,8 @@ export function DailySpendingView({
                     : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]',
                 )}
               >
-                <CategoryAvatar name={category.icon} color={category.color} size="sm" />
-                <span className="whitespace-nowrap">{category.name}</span>
+                <CategoryAvatar name={chip.icon} color={chip.color} size="sm" />
+                <span className="whitespace-nowrap">{chip.name}</span>
               </button>
             )
           })}
@@ -270,7 +336,7 @@ export function DailySpendingView({
             <div className="bg-[var(--surf)] px-4 pb-3 pt-5">
               <div className="flex items-baseline justify-between gap-2">
                 <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-                  {formatDayHeading(year, month, selectedDay, todayDayInMonth)}
+                  {dayHeading}
                 </h2>
                 <span className="text-[13px] text-[var(--mut)]">
                   {dayTransactions.length === 1
@@ -283,8 +349,8 @@ export function DailySpendingView({
 
               {dayTransactions.length === 0 ? (
                 <p className="py-3 text-sm text-[var(--mut)]">
-                  {activeCategory
-                    ? `Sin gastos de ${activeCategory.name} este día.`
+                  {activeChip
+                    ? `Sin gastos de ${activeChip.name} este día.`
                     : 'Este día no registraste movimientos.'}
                 </p>
               ) : (
@@ -292,10 +358,29 @@ export function DailySpendingView({
                   {dayTransactions.map((tx) => {
                     const cat = tx.categoryId ? categories.get(tx.categoryId) : undefined
                     const acc = accounts.get(tx.accountId)
-                    const subtitleParts = [
-                      cat?.name && cat.name !== tx.description ? cat.name : null,
-                      acc?.name ?? null,
-                    ].filter(Boolean)
+                    const targetAcc = tx.transferToAccountId
+                      ? accounts.get(tx.transferToAccountId)
+                      : undefined
+                    const isTransfer = tx.type === 'transfer'
+                    const merchantText =
+                      tx.merchant?.trim() &&
+                      tx.merchant.trim().toLowerCase() !== tx.description.trim().toLowerCase()
+                        ? tx.merchant.trim()
+                        : null
+
+                    const subtitleParts = isTransfer
+                      ? [
+                          acc && targetAcc
+                            ? `${acc.name} → ${targetAcc.name}`
+                            : (acc?.name ?? null),
+                          merchantText,
+                          'No cuenta como gasto',
+                        ].filter(Boolean)
+                      : [
+                          cat?.name && cat.name !== tx.description ? cat.name : null,
+                          merchantText,
+                          acc?.name ?? null,
+                        ].filter(Boolean)
 
                     return (
                       <MovementRow
@@ -304,9 +389,10 @@ export function DailySpendingView({
                         subtitle={subtitleParts.join(' · ') || undefined}
                         amount={tx.amount}
                         type={tx.type}
-                        iconName={cat?.icon ?? 'Repeat'}
-                        color={cat?.color ?? 'gray'}
-                        badge={tx.msiPurchaseId ? 'MSI' : undefined}
+                        iconName={isTransfer ? 'Repeat' : (cat?.icon ?? 'Tag')}
+                        color={isTransfer ? 'gray' : (cat?.color ?? 'gray')}
+                        badge={tx.msiPurchaseId ? 'MSI' : isTransfer ? 'Entre cuentas' : undefined}
+                        className={isTransfer ? 'opacity-80' : undefined}
                       />
                     )
                   })}

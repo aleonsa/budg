@@ -3,7 +3,6 @@ import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight } from
 import { ChatTriggerButton } from '@/components/agent/ChatTriggerButton'
 import { BudgLogo } from '@/components/common/BudgLogo'
 import { HeroAmount } from '@/components/common/HeroAmount'
-import { MobileUserMenu } from '@/components/layout/MobileUserMenu'
 import { SegmentedPill } from '@/components/ui'
 import { useAccounts, useBudgets, useCategories, useTransactions } from '@/hooks/useQueries'
 import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
@@ -11,17 +10,18 @@ import { today } from '@/lib/date'
 import { formatMoneyWhole } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { useQuickActionStore } from '@/stores/quickAction'
-import type { Account, Budget, Category, Cents, Transaction } from '@/types'
+import type { Account, Budget, BudgetPeriod, Category, Cents, Transaction } from '@/types'
 import { CalendarView } from './CalendarView'
 import { CategoryMosaicView, type MosaicCategoryItem } from './CategoryMosaicView'
-import { DailySpendingView } from './DailySpendingView'
+import { DailySpendingView, UNCATEGORIZED_KEY, type DailyCategoryChip } from './DailySpendingView'
+
+type PrimaryHomeView = 'days' | 'categories'
+type InitialHomeView = PrimaryHomeView | 'calendar'
 
 const EMPTY_ACCOUNTS: Account[] = []
 const EMPTY_TRANSACTIONS: Transaction[] = []
 const EMPTY_BUDGETS: Budget[] = []
 const EMPTY_CATEGORIES: Category[] = []
-
-type HomeView = 'days' | 'categories' | 'calendar'
 
 const VIEW_OPTIONS = [
   { value: 'days' as const, label: 'Por día' },
@@ -40,6 +40,12 @@ function toIsoDate(year: number, month: number, day: number): string {
   return `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
 }
 
+function periodQualifier(period: BudgetPeriod): string {
+  if (period === 'weekly') return ' esta semana'
+  if (period === 'yearly') return ' este año'
+  return ''
+}
+
 interface MonthContext {
   year: number
   month: number
@@ -47,7 +53,8 @@ interface MonthContext {
   startIso: string
   endIso: string
   asOfIso: string
-  defaultDay: number
+  maxSelectableDay: number
+  isFutureMonth: boolean
   todayDayInMonth: number | null
   shortLabel: string
   fullLabel: string
@@ -60,10 +67,15 @@ function getMonthContext(offset: number, todayIso: string): MonthContext {
   const month = target.getMonth()
   const daysInMonth = new Date(year, month + 1, 0).getDate()
   const isCurrentMonth = offset === 0
-  const defaultDay = isCurrentMonth ? Math.min(base.getDate(), daysInMonth) : daysInMonth
+  const isFutureMonth = offset > 0
+  const maxSelectableDay = isFutureMonth
+    ? 0
+    : isCurrentMonth
+      ? Math.min(base.getDate(), daysInMonth)
+      : daysInMonth
   const startIso = toIsoDate(year, month, 1)
   const endIso = toIsoDate(year, month, daysInMonth)
-  const asOfIso = isCurrentMonth ? todayIso : endIso
+  const asOfIso = isFutureMonth ? '' : isCurrentMonth ? todayIso : endIso
   const shortLabel =
     year === base.getFullYear()
       ? monthNameFormatter.format(target)
@@ -76,7 +88,8 @@ function getMonthContext(offset: number, todayIso: string): MonthContext {
     startIso,
     endIso,
     asOfIso,
-    defaultDay,
+    maxSelectableDay,
+    isFutureMonth,
     todayDayInMonth: isCurrentMonth ? base.getDate() : null,
     shortLabel,
     fullLabel: monthYearFormatter.format(target),
@@ -84,11 +97,14 @@ function getMonthContext(offset: number, todayIso: string): MonthContext {
 }
 
 interface DashboardPageProps {
-  initialView?: HomeView
+  initialView?: InitialHomeView
 }
 
 export default function DashboardPage({ initialView = 'days' }: DashboardPageProps = {}) {
-  const [view, setView] = useState<HomeView>(initialView)
+  const [primaryView, setPrimaryView] = useState<PrimaryHomeView>(
+    initialView === 'categories' ? 'categories' : 'days',
+  )
+  const [calendarOpen, setCalendarOpen] = useState(initialView === 'calendar')
   const [monthOffset, setMonthOffset] = useState(0)
   const [monthPickerOpen, setMonthPickerOpen] = useState(false)
   const [selectedDayOverride, setSelectedDayOverride] = useState<{
@@ -103,12 +119,14 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
   const categoriesQ = useCategories()
 
   const todayIso = today()
+  const baseDate = useMemo(() => parseLocalDate(todayIso), [todayIso])
   const monthCtx = useMemo(() => getMonthContext(monthOffset, todayIso), [monthOffset, todayIso])
 
-  const selectedDay =
-    selectedDayOverride && selectedDayOverride.offset === monthOffset
-      ? Math.min(monthCtx.daysInMonth, Math.max(1, selectedDayOverride.day))
-      : monthCtx.defaultDay
+  const selectedDay = monthCtx.isFutureMonth
+    ? 1
+    : selectedDayOverride && selectedDayOverride.offset === monthOffset
+      ? Math.min(monthCtx.maxSelectableDay, Math.max(1, selectedDayOverride.day))
+      : monthCtx.maxSelectableDay
 
   const isLoading =
     accountsQ.isLoading || transactionsQ.isLoading || budgetsQ.isLoading || categoriesQ.isLoading
@@ -129,44 +147,80 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     [accounts],
   )
 
-  const monthTransactions = useMemo(
-    () => transactions.filter((tx) => tx.date >= monthCtx.startIso && tx.date <= monthCtx.endIso),
-    [transactions, monthCtx.startIso, monthCtx.endIso],
-  )
+  // B1: Strictly cut transactions at asOf (today for current month, full month for past, empty for future)
+  const monthTransactions = useMemo(() => {
+    if (monthCtx.isFutureMonth) return EMPTY_TRANSACTIONS
+    return transactions.filter((tx) => tx.date >= monthCtx.startIso && tx.date <= monthCtx.asOfIso)
+  }, [transactions, monthCtx.isFutureMonth, monthCtx.startIso, monthCtx.asOfIso])
 
   const monthExpenses = useMemo(
     () => monthTransactions.filter((tx) => tx.type === 'expense'),
     [monthTransactions],
   )
 
-  const allBudgetProgress = useMemo(
-    () => deriveBudgetProgressForDate(budgets, transactions, monthCtx.asOfIso),
-    [budgets, transactions, monthCtx.asOfIso],
-  )
+  const untilDay = primaryView === 'categories' ? monthCtx.maxSelectableDay : selectedDay
+  const untilIso = monthCtx.isFutureMonth
+    ? ''
+    : toIsoDate(monthCtx.year, monthCtx.month, Math.max(1, untilDay))
 
-  const applicableBudgets = useMemo(
-    () => selectApplicableBudgets(allBudgetProgress, monthCtx.asOfIso),
-    [allBudgetProgress, monthCtx.asOfIso],
-  )
-
-  const applicableCategoryBudgets = useMemo(
+  // Compute budget progress as of asOfIso (for mosaic) and untilIso (for scrubber/chip pace)
+  const asOfBudgetProgress = useMemo(
     () =>
-      selectApplicableBudgets(
-        allBudgetProgress.filter((b) => b.categoryId !== null),
-        monthCtx.asOfIso,
-      ),
-    [allBudgetProgress, monthCtx.asOfIso],
+      monthCtx.isFutureMonth
+        ? []
+        : deriveBudgetProgressForDate(budgets, transactions, monthCtx.asOfIso),
+    [budgets, transactions, monthCtx.isFutureMonth, monthCtx.asOfIso],
   )
 
-  // Category spend totals for chips (only known categories) and mosaic (includes uncategorized)
-  const { chipCategories, mosaicItems, totalMonthExpenseCents } = useMemo(() => {
+  const untilBudgetProgress = useMemo(
+    () =>
+      monthCtx.isFutureMonth ? [] : deriveBudgetProgressForDate(budgets, transactions, untilIso),
+    [budgets, transactions, monthCtx.isFutureMonth, untilIso],
+  )
+
+  const applicableCategoryBudgetsAsOf = useMemo(
+    () =>
+      monthCtx.isFutureMonth
+        ? []
+        : selectApplicableBudgets(
+            asOfBudgetProgress.filter((b) => b.categoryId !== null),
+            monthCtx.asOfIso,
+          ),
+    [asOfBudgetProgress, monthCtx.isFutureMonth, monthCtx.asOfIso],
+  )
+
+  const applicableCategoryBudgetsUntil = useMemo(
+    () =>
+      monthCtx.isFutureMonth
+        ? []
+        : selectApplicableBudgets(
+            untilBudgetProgress.filter((b) => b.categoryId !== null),
+            untilIso,
+          ),
+    [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
+  )
+
+  // B3 + m12: Monthly budgets only for monthly pace (so weekly/yearly global doesn't suppress monthly category budgets)
+  const applicableMonthlyBudgetsUntil = useMemo(
+    () =>
+      monthCtx.isFutureMonth
+        ? []
+        : selectApplicableBudgets(
+            untilBudgetProgress.filter((b) => b.period === 'monthly'),
+            untilIso,
+          ),
+    [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
+  )
+
+  // Category spend totals for chips (includes "Sin categoría" per m10) and mosaic
+  const { categoryChips, mosaicItems, totalMonthExpenseCents } = useMemo(() => {
     const byCat = new Map<string, { amount: Cents; txs: Transaction[] }>()
     let total = 0
 
     for (const tx of monthExpenses) {
       total += tx.amount
       const key =
-        tx.categoryId && categoryMap.has(tx.categoryId) ? tx.categoryId : '__uncategorized__'
+        tx.categoryId && categoryMap.has(tx.categoryId) ? tx.categoryId : UNCATEGORIZED_KEY
       const bucket = byCat.get(key) ?? { amount: 0, txs: [] }
       bucket.amount += tx.amount
       bucket.txs.push(tx)
@@ -174,14 +228,14 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     }
 
     const budgetByCategory = new Map(
-      applicableCategoryBudgets
+      applicableCategoryBudgetsAsOf
         .filter((b) => b.categoryId !== null)
         .map((b) => [b.categoryId as string, b]),
     )
 
     const mosaic: MosaicCategoryItem[] = Array.from(byCat.entries())
       .map(([id, { amount, txs }]) => {
-        const cat = id === '__uncategorized__' ? null : (categoryMap.get(id) ?? null)
+        const cat = id === UNCATEGORIZED_KEY ? null : (categoryMap.get(id) ?? null)
         return {
           id,
           category: cat,
@@ -193,64 +247,89 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
       })
       .sort((a, b) => b.amount - a.amount)
 
-    const chips = mosaic
-      .filter((item): item is MosaicCategoryItem & { category: Category } => item.category !== null)
-      .map((item) => ({
-        categoryId: item.id,
-        category: item.category,
-        amount: item.amount,
-      }))
+    const chips: DailyCategoryChip[] = mosaic.map((item) => ({
+      categoryId: item.id,
+      name: item.name,
+      icon: item.category?.icon ?? 'Tag',
+      color: item.category?.color ?? 'gray',
+      amount: item.amount,
+    }))
 
-    return { chipCategories: chips, mosaicItems: mosaic, totalMonthExpenseCents: total }
-  }, [monthExpenses, categoryMap, applicableCategoryBudgets])
+    return { categoryChips: chips, mosaicItems: mosaic, totalMonthExpenseCents: total }
+  }, [monthExpenses, categoryMap, applicableCategoryBudgetsAsOf])
 
   const effectiveCategoryFilter =
-    selectedCategoryId && chipCategories.some((c) => c.categoryId === selectedCategoryId)
+    selectedCategoryId && categoryChips.some((c) => c.categoryId === selectedCategoryId)
       ? selectedCategoryId
       : null
 
-  const untilDay = view === 'categories' ? monthCtx.defaultDay : selectedDay
-  const untilIso = toIsoDate(monthCtx.year, monthCtx.month, untilDay)
-
   const heroSpentCents = useMemo(() => {
-    if (view === 'categories') return totalMonthExpenseCents
+    if (monthCtx.isFutureMonth) return 0
+    if (primaryView === 'categories') return totalMonthExpenseCents
     return monthExpenses
-      .filter(
-        (tx) =>
-          tx.date <= untilIso &&
-          (!effectiveCategoryFilter || tx.categoryId === effectiveCategoryFilter),
-      )
+      .filter((tx) => {
+        if (tx.date > untilIso) return false
+        if (!effectiveCategoryFilter) return true
+        const key =
+          tx.categoryId && categoryMap.has(tx.categoryId) ? tx.categoryId : UNCATEGORIZED_KEY
+        return key === effectiveCategoryFilter
+      })
       .reduce((sum, tx) => sum + tx.amount, 0)
-  }, [view, totalMonthExpenseCents, monthExpenses, untilIso, effectiveCategoryFilter])
+  }, [
+    monthCtx.isFutureMonth,
+    primaryView,
+    totalMonthExpenseCents,
+    monthExpenses,
+    untilIso,
+    effectiveCategoryFilter,
+    categoryMap,
+  ])
 
-  // Pace calculation using budget-period.ts; hidden when no applicable budget exists
+  // B2 + B3 + m12: Cycle-accurate category budget or pace line (only global OR budgeted categories)
   const paceSummary = useMemo(() => {
-    if (effectiveCategoryFilter && view === 'days') {
-      const catBudget = applicableCategoryBudgets.find(
+    if (monthCtx.isFutureMonth) return null
+
+    if (effectiveCategoryFilter && primaryView === 'days') {
+      if (effectiveCategoryFilter === UNCATEGORIZED_KEY) return null
+      const catBudget = applicableCategoryBudgetsUntil.find(
         (b) => b.categoryId === effectiveCategoryFilter,
       )
       if (!catBudget || catBudget.amount <= 0) return null
-      const remaining = catBudget.amount - heroSpentCents
+      const suffix = periodQualifier(catBudget.period)
       return {
-        prefix: remaining >= 0 ? 'Te quedan ' : 'Te pasaste por ',
-        highlight: `${formatMoneyWhole(Math.abs(remaining))} de ${formatMoneyWhole(catBudget.amount)}`,
-        positive: remaining >= 0,
+        prefix: catBudget.remaining >= 0 ? 'Te quedan ' : 'Te pasaste por ',
+        highlight: `${formatMoneyWhole(Math.abs(catBudget.remaining))} de ${formatMoneyWhole(catBudget.amount)}${suffix}`,
+        positive: catBudget.remaining >= 0,
       }
     }
 
-    const globalMonthly = applicableBudgets.find(
-      (b) => b.categoryId === null && b.period === 'monthly',
-    )
-    const monthlyBudgetTotal = globalMonthly
-      ? globalMonthly.amount
-      : applicableBudgets
-          .filter((b) => b.categoryId !== null && b.period === 'monthly')
-          .reduce((sum, b) => sum + b.amount, 0)
+    if (applicableMonthlyBudgetsUntil.length === 0) return null
+
+    const globalMonthly = applicableMonthlyBudgetsUntil.find((b) => b.categoryId === null)
+    let monthlyBudgetTotal: Cents = 0
+    let comparedSpent: Cents = 0
+
+    if (globalMonthly) {
+      monthlyBudgetTotal = globalMonthly.amount
+      comparedSpent = heroSpentCents
+    } else {
+      const budgetedIds = new Set(
+        applicableMonthlyBudgetsUntil
+          .map((b) => b.categoryId)
+          .filter((id): id is string => id !== null),
+      )
+      monthlyBudgetTotal = applicableMonthlyBudgetsUntil.reduce((sum, b) => sum + b.amount, 0)
+      comparedSpent = monthExpenses
+        .filter(
+          (tx) => tx.date <= untilIso && tx.categoryId !== null && budgetedIds.has(tx.categoryId),
+        )
+        .reduce((sum, tx) => sum + tx.amount, 0)
+    }
 
     if (monthlyBudgetTotal <= 0) return null
 
     const expectedAtDay = Math.round((monthlyBudgetTotal / monthCtx.daysInMonth) * untilDay)
-    const delta = expectedAtDay - heroSpentCents
+    const delta = expectedAtDay - comparedSpent
     return {
       prefix: delta >= 0 ? 'Vas bien: ' : 'Vas rápido: ',
       highlight:
@@ -260,24 +339,31 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
       positive: delta >= 0,
     }
   }, [
-    applicableBudgets,
-    applicableCategoryBudgets,
-    effectiveCategoryFilter,
-    view,
-    heroSpentCents,
+    monthCtx.isFutureMonth,
     monthCtx.daysInMonth,
+    effectiveCategoryFilter,
+    primaryView,
+    applicableCategoryBudgetsUntil,
+    applicableMonthlyBudgetsUntil,
+    heroSpentCents,
+    monthExpenses,
+    untilIso,
     untilDay,
   ])
 
-  const filteredCategory = effectiveCategoryFilter
-    ? categoryMap.get(effectiveCategoryFilter)
+  const filteredChip = effectiveCategoryFilter
+    ? categoryChips.find((c) => c.categoryId === effectiveCategoryFilter)
     : undefined
 
   const headingText = `${
-    filteredCategory && view === 'days'
-      ? `${filteredCategory.name} en ${monthCtx.shortLabel}`
+    filteredChip && primaryView === 'days'
+      ? `${filteredChip.name} en ${monthCtx.shortLabel}`
       : `Gastado en ${monthCtx.shortLabel}`
-  }${view === 'days' && untilDay < monthCtx.defaultDay ? `, hasta el ${untilDay}` : ''}`
+  }${
+    !monthCtx.isFutureMonth && primaryView === 'days' && untilDay < monthCtx.maxSelectableDay
+      ? `, hasta el ${untilDay}`
+      : ''
+  }`
 
   const handleShiftMonth = (delta: number) => {
     setMonthOffset((prev) => prev + delta)
@@ -285,43 +371,51 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     setSelectedCategoryId(null)
   }
 
+  const handleCalendarMonthChange = (nextDate: Date) => {
+    const nextOffset =
+      (nextDate.getFullYear() - baseDate.getFullYear()) * 12 +
+      (nextDate.getMonth() - baseDate.getMonth())
+    setMonthOffset(nextOffset)
+    setSelectedDayOverride(null)
+    setSelectedCategoryId(null)
+  }
+
+  // B4: Fits cleanly at 320px (no MobileUserMenu; Préstamos, Ajustes & Cerrar sesión reachable via Más/Ajustes)
   const topBar = (
-    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-2 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90">
-      <BudgLogo size={32} />
+    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-1.5 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90">
+      <BudgLogo size={28} />
 
-      <div className="ml-auto flex items-center gap-1.5">
-        <SegmentedPill
-          options={VIEW_OPTIONS}
-          value={view === 'categories' ? 'categories' : 'days'}
-          onChange={(next) => {
-            setView(next)
-            if (next === 'categories') setSelectedCategoryId(null)
-          }}
-          ariaLabel="Vista de inicio"
-          mode="tabs"
-          tone="surface"
-          className="w-[210px] sm:w-[230px]"
-        />
+      <SegmentedPill
+        options={VIEW_OPTIONS}
+        value={calendarOpen ? null : primaryView}
+        onChange={(next) => {
+          setCalendarOpen(false)
+          setPrimaryView(next)
+          if (next === 'categories') setSelectedCategoryId(null)
+        }}
+        ariaLabel="Vista de inicio"
+        mode="tabs"
+        tone="surface"
+        className="ml-auto min-w-0 flex-1 max-w-[232px]"
+      />
 
-        <button
-          type="button"
-          onClick={() => setView((prev) => (prev === 'calendar' ? 'days' : 'calendar'))}
-          aria-label="Calendario"
-          aria-pressed={view === 'calendar'}
-          title="Calendario"
-          className={cn(
-            'flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors',
-            view === 'calendar'
-              ? 'bg-[var(--fg)] text-[var(--inv)]'
-              : 'bg-[var(--seg)] text-[var(--fg)] hover:bg-[var(--ctrl)]',
-          )}
-        >
-          <CalendarIcon className="h-5 w-5" aria-hidden="true" />
-        </button>
+      <button
+        type="button"
+        onClick={() => setCalendarOpen((open) => !open)}
+        aria-label="Calendario"
+        aria-pressed={calendarOpen}
+        title="Calendario"
+        className={cn(
+          'flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-colors',
+          calendarOpen
+            ? 'bg-[var(--fg)] text-[var(--inv)]'
+            : 'bg-[var(--seg)] text-[var(--fg)] hover:bg-[var(--ctrl)]',
+        )}
+      >
+        <CalendarIcon className="h-5 w-5" aria-hidden="true" />
+      </button>
 
-        <ChatTriggerButton className="sm:hidden" />
-        <MobileUserMenu />
-      </div>
+      <ChatTriggerButton className="sm:hidden" />
     </header>
   )
 
@@ -329,6 +423,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     return (
       <>
         {topBar}
+        <h1 className="sr-only">Inicio</h1>
         <div className="flex h-64 items-center justify-center">
           <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
@@ -340,6 +435,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     return (
       <>
         {topBar}
+        <h1 className="sr-only">Inicio</h1>
         <div role="alert" className="py-10 text-center text-sm text-[var(--neg)]">
           No se pudo cargar el inicio.
         </div>
@@ -347,19 +443,26 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     )
   }
 
+  const calendarMonthDate = new Date(monthCtx.year, monthCtx.month, monthCtx.todayDayInMonth ?? 1)
+
   return (
     <>
       {topBar}
 
       <div className="mx-auto max-w-2xl space-y-4 py-3">
-        {view === 'calendar' ? (
-          <CalendarView
-            transactions={transactions}
-            categories={categoryMap}
-            onAddTransactionForDate={(dateStr) =>
-              useQuickActionStore.getState().openQuickAction('movement', dateStr)
-            }
-          />
+        {calendarOpen ? (
+          <>
+            <h1 className="sr-only">Calendario de {monthCtx.fullLabel}</h1>
+            <CalendarView
+              transactions={transactions}
+              categories={categoryMap}
+              monthDate={calendarMonthDate}
+              onMonthChange={handleCalendarMonthChange}
+              onAddTransactionForDate={(dateStr) =>
+                useQuickActionStore.getState().openQuickAction('movement', dateStr)
+              }
+            />
+          </>
         ) : (
           <>
             {/* Hero Header with Month Picker on Title Tap */}
@@ -427,32 +530,46 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
 
               <HeroAmount value={heroSpentCents} size="lg" className="mt-0.5" />
 
-              {paceSummary && (
-                <p className="mt-1.5 text-[14px] text-[var(--mut)]">
-                  {paceSummary.prefix}
-                  <span
-                    className={cn(
-                      'font-semibold',
-                      paceSummary.positive ? 'text-[var(--pos)]' : 'text-[var(--neg)]',
-                    )}
-                  >
-                    {paceSummary.highlight}
-                  </span>
-                </p>
+              {monthCtx.isFutureMonth ? (
+                <p className="mt-1.5 text-[14px] text-[var(--mut)]">Este mes aún no empieza.</p>
+              ) : (
+                paceSummary && (
+                  <p className="mt-1.5 text-[14px] text-[var(--mut)]">
+                    {paceSummary.prefix}
+                    <span
+                      className={cn(
+                        'font-semibold',
+                        paceSummary.positive ? 'text-[var(--pos)]' : 'text-[var(--neg)]',
+                      )}
+                    >
+                      {paceSummary.highlight}
+                    </span>
+                  </p>
+                )
               )}
             </div>
 
-            {view === 'days' ? (
+            {monthCtx.isFutureMonth ? (
+              <div className="rounded-[22px] bg-[var(--surf)] p-6 text-center">
+                <p className="text-sm font-semibold text-[var(--fg)]">
+                  Sin gastos registrados en {monthCtx.shortLabel}
+                </p>
+                <p className="mt-1 text-xs text-[var(--mut)]">
+                  Los cargos programados aparecerán conforme avance el mes.
+                </p>
+              </div>
+            ) : primaryView === 'days' ? (
               <DailySpendingView
                 year={monthCtx.year}
                 month={monthCtx.month}
                 daysInMonth={monthCtx.daysInMonth}
+                maxSelectableDay={monthCtx.maxSelectableDay}
                 selectedDay={selectedDay}
                 todayDayInMonth={monthCtx.todayDayInMonth}
                 transactions={monthTransactions}
                 categories={categoryMap}
                 accounts={accountMap}
-                categoryTotals={chipCategories}
+                categoryChips={categoryChips}
                 selectedCategoryId={effectiveCategoryFilter}
                 onSelectDay={(day) => setSelectedDayOverride({ offset: monthOffset, day })}
                 onToggleCategory={(catId) =>

@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { ChevronLeft } from 'lucide-react'
 import { CategoryAvatar } from '@/components/common/CategoryIcon'
 import { categoryPalette } from '@/lib/colors'
 import { formatMoney, formatMoneyWhole } from '@/lib/format'
-import type { BudgetWithProgress, Category, Cents, Transaction } from '@/types'
+import type { BudgetPeriod, BudgetWithProgress, Category, Cents, Transaction } from '@/types'
 
 export interface MosaicCategoryItem {
   id: string
@@ -38,12 +39,35 @@ function formatShortDay(iso: string): string {
   })
 }
 
+function periodQualifier(period: BudgetPeriod): string {
+  if (period === 'weekly') return ' esta semana'
+  if (period === 'yearly') return ' este año'
+  return ''
+}
+
 export function CategoryMosaicView({
   monthLabel,
   items,
   totalExpenseCents,
 }: CategoryMosaicViewProps) {
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const tileRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map())
+  const lastExpandedIdRef = useRef<string | null>(null)
+
+  const expandedItem = expandedId ? items.find((item) => item.id === expandedId) : undefined
+
+  // m3: preserve focus when opening or closing a mosaic tile
+  useEffect(() => {
+    if (expandedItem) {
+      lastExpandedIdRef.current = expandedItem.id
+      closeButtonRef.current?.focus()
+    } else if (lastExpandedIdRef.current) {
+      const target = tileRefs.current.get(lastExpandedIdRef.current)
+      lastExpandedIdRef.current = null
+      if (target?.isConnected) target.focus()
+    }
+  }, [expandedItem])
 
   if (items.length === 0) {
     return (
@@ -56,8 +80,6 @@ export function CategoryMosaicView({
     )
   }
 
-  const expandedItem = expandedId ? items.find((item) => item.id === expandedId) : undefined
-
   if (expandedItem) {
     const tone = categoryPalette(expandedItem.category?.color ?? 'gray')
     const sharePct =
@@ -68,32 +90,44 @@ export function CategoryMosaicView({
       .slice(0, 3)
 
     const budget = expandedItem.budget
-    const budgetRemaining = budget ? budget.amount - budget.spent : 0
+    const budgetRemaining = budget ? budget.remaining : 0
     const budgetPct =
       budget && budget.amount > 0 ? Math.min(100, (budget.spent / budget.amount) * 100) : 0
+    const periodText = budget ? periodQualifier(budget.period) : ''
 
     return (
       <div className="space-y-3">
-        <button
-          type="button"
-          aria-expanded="true"
-          onClick={() => setExpandedId(null)}
-          className="budg-anim-rise flex w-full flex-col rounded-[22px] p-5 text-left transition-transform active:scale-[0.99] motion-reduce:transition-none"
+        {/* m4: valid HTML — region container with a focused collapse button, no nested blocks inside button */}
+        <div
+          role="region"
+          aria-label={expandedItem.name}
+          className="budg-anim-rise flex w-full flex-col rounded-[22px] p-5 text-left"
           style={{ backgroundColor: tone.soft, color: tone.ink }}
         >
           <div className="flex items-center justify-between gap-2">
-            <CategoryAvatar
-              name={expandedItem.category?.icon ?? 'Tag'}
-              color={expandedItem.category?.color ?? 'gray'}
-              size="md"
-            />
+            <button
+              ref={closeButtonRef}
+              type="button"
+              aria-expanded="true"
+              aria-label={`Volver a categorías desde ${expandedItem.name}`}
+              onClick={() => setExpandedId(null)}
+              className="-ml-2 inline-flex min-h-[44px] items-center gap-2 rounded-full px-2 text-xs font-semibold transition-opacity hover:opacity-80"
+            >
+              <ChevronLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <CategoryAvatar
+                name={expandedItem.category?.icon ?? 'Tag'}
+                color={expandedItem.category?.color ?? 'gray'}
+                size="sm"
+              />
+              <span>Volver</span>
+            </button>
             <span className="text-xs font-semibold tabular-nums">{sharePct}% del mes</span>
           </div>
 
-          <span className="mt-4 text-[14px] font-semibold">{expandedItem.name}</span>
-          <span className="mt-0.5 text-[36px] font-semibold leading-tight tracking-[-0.03em] tabular-nums">
+          <h2 className="mt-3 text-[14px] font-semibold">{expandedItem.name}</h2>
+          <p className="mt-0.5 text-[36px] font-semibold leading-tight tracking-[-0.03em] tabular-nums">
             {formatMoney(expandedItem.amount)}
-          </span>
+          </p>
 
           {budget && (
             <div className="mt-4">
@@ -108,8 +142,8 @@ export function CategoryMosaicView({
               </div>
               <p className="mt-2 text-[13px] font-medium">
                 {budgetRemaining >= 0
-                  ? `Te quedan ${formatMoneyWhole(budgetRemaining)} de ${formatMoneyWhole(budget.amount)}`
-                  : `Te pasaste por ${formatMoneyWhole(-budgetRemaining)} de ${formatMoneyWhole(budget.amount)}`}
+                  ? `Te quedan ${formatMoneyWhole(budgetRemaining)} de ${formatMoneyWhole(budget.amount)}${periodText}`
+                  : `Te pasaste por ${formatMoneyWhole(-budgetRemaining)} de ${formatMoneyWhole(budget.amount)}${periodText}`}
               </p>
             </div>
           )}
@@ -135,9 +169,9 @@ export function CategoryMosaicView({
               ))}
             </div>
           )}
-        </button>
+        </div>
 
-        <p className="text-center text-xs text-[var(--mut)]">Toca otra vez para volver</p>
+        <p className="text-center text-xs text-[var(--mut)]">Toca Volver para ver todas</p>
       </div>
     )
   }
@@ -162,6 +196,9 @@ export function CategoryMosaicView({
                 return (
                   <button
                     key={item.id}
+                    ref={(el) => {
+                      tileRefs.current.set(item.id, el)
+                    }}
                     type="button"
                     aria-expanded="false"
                     onClick={() => setExpandedId(item.id)}
@@ -177,7 +214,7 @@ export function CategoryMosaicView({
                       color={item.category?.color ?? 'gray'}
                       size="sm"
                     />
-                    <div className="mt-auto min-w-0 pt-3">
+                    <span className="mt-auto block min-w-0 pt-3">
                       <span className="block truncate text-[13px] font-medium">{item.name}</span>
                       <span
                         className={`block truncate font-semibold leading-tight tracking-[-0.03em] tabular-nums ${
@@ -186,7 +223,7 @@ export function CategoryMosaicView({
                       >
                         {formatMoneyWhole(item.amount)}
                       </span>
-                    </div>
+                    </span>
                   </button>
                 )
               })}

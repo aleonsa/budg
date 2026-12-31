@@ -43,6 +43,9 @@ export interface CalendarViewProps {
   transactions: Transaction[]
   categories: Map<string, Category>
   initialDate?: Date
+  /** Optional controlled month synced with parent (e.g. Inicio month selector). */
+  monthDate?: Date
+  onMonthChange?: (date: Date) => void
   onAddTransactionForDate?: (dateStr: string, type?: TransactionType) => void
 }
 
@@ -50,11 +53,16 @@ export function CalendarView({
   transactions,
   categories,
   initialDate,
+  monthDate,
+  onMonthChange,
   onAddTransactionForDate,
 }: CalendarViewProps) {
-  const [currentDate, setCurrentDate] = useState(() => initialDate ?? new Date())
+  const [uncontrolledDate, setUncontrolledDate] = useState(
+    () => monthDate ?? initialDate ?? new Date(),
+  )
+  const currentDate = monthDate ?? uncontrolledDate
   const [selectedDate, setSelectedDate] = useState<string>(() => {
-    const init = initialDate ?? new Date()
+    const init = monthDate ?? initialDate ?? new Date()
     return toLocalDateStr(init.getFullYear(), init.getMonth(), init.getDate())
   })
 
@@ -64,12 +72,17 @@ export function CalendarView({
   const monthLabel = formatMonthLabel(currentDate)
 
   // Navigate months
+  const updateMonth = (next: Date) => {
+    if (onMonthChange) onMonthChange(next)
+    else setUncontrolledDate(next)
+  }
+
   const handlePrevMonth = () => {
-    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
+    updateMonth(new Date(year, month - 1, 1))
   }
 
   const handleNextMonth = () => {
-    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
+    updateMonth(new Date(year, month + 1, 1))
   }
 
   // Days calculations for calendar grid
@@ -165,7 +178,7 @@ export function CalendarView({
           <Button
             variant="ghost"
             size="icon"
-            className="h-9 w-9 rounded-lg border border-border bg-background"
+            className="h-11 w-11 rounded-full border border-border bg-background"
             onClick={handlePrevMonth}
             aria-label="Mes anterior"
           >
@@ -180,7 +193,7 @@ export function CalendarView({
           <Button
             variant="ghost"
             size="icon"
-            className="h-9 w-9 rounded-lg border border-border bg-background"
+            className="h-11 w-11 rounded-full border border-border bg-background"
             onClick={handleNextMonth}
             aria-label="Mes siguiente"
           >
@@ -388,7 +401,7 @@ export function CalendarView({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 gap-1 text-xs"
+              className="min-h-[44px] gap-1.5 rounded-full px-3.5 text-xs"
               onClick={() => onAddTransactionForDate(selectedDate)}
             >
               <Plus className="h-3.5 w-3.5" />
