@@ -236,9 +236,19 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
         })
         .catch((err: unknown) => {
           const outcome = classifySubmitError(err) === 'client' ? 'client_error' : 'network_error'
-          useQuickActionStore
+          const wasSlowClosed =
+            useQuickActionStore.getState().attempts[payload.idempotencyKey]?.status === 'uncertain'
+          const accepted = useQuickActionStore
             .getState()
             .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+          if (
+            accepted &&
+            outcome === 'client_error' &&
+            wasSlowClosed &&
+            !useQuickActionStore.getState().isOpen
+          ) {
+            showToast(`No se pudo guardar ${toastMessage} (${payload.msiInstallmentCount} MSI).`)
+          }
         })
       return true
     }
@@ -292,7 +302,19 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
       })
       .catch((err: unknown) => {
         const outcome = classifySubmitError(err) === 'client' ? 'client_error' : 'network_error'
-        useQuickActionStore.getState().settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+        const wasSlowClosed =
+          useQuickActionStore.getState().attempts[payload.idempotencyKey]?.status === 'uncertain'
+        const accepted = useQuickActionStore
+          .getState()
+          .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+        if (
+          accepted &&
+          outcome === 'client_error' &&
+          wasSlowClosed &&
+          !useQuickActionStore.getState().isOpen
+        ) {
+          showToast(`No se pudo guardar ${toastMessage}.`)
+        }
       })
     return true
   }

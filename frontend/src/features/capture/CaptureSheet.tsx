@@ -342,23 +342,29 @@ export function CaptureSheet({
   const eligibleAccounts =
     type !== 'transfer' && effectiveMsiEnabled ? trackedCreditAccounts : selectableAccounts
 
-  const rawAccountId =
+  // P3r5 B1: With MSI, never swap a user-chosen ineligible account to another card, and only
+  // auto-select when there is a single eligible card AND the user did not pick another account.
+  const nonMsiCandidateAccountId =
     manual.accountId !== undefined
       ? manual.accountId
-      : type !== 'transfer' && effectiveMsiEnabled && activeAmbiguous.account
-        ? ''
-        : (parsed?.accountId ?? prefill?.accountId ?? eligibleAccounts[0]?.id ?? '')
+      : (parsed?.accountId ?? prefill?.accountId ?? selectableAccounts[0]?.id ?? '')
 
   const effectiveAccountId =
-    type === 'transfer'
-      ? selectableAccounts.some((a) => a.id === rawAccountId)
-        ? rawAccountId
+    type === 'transfer' || !effectiveMsiEnabled
+      ? selectableAccounts.some((a) => a.id === nonMsiCandidateAccountId)
+        ? nonMsiCandidateAccountId
         : (selectableAccounts[0]?.id ?? '')
-      : rawAccountId && eligibleAccounts.some((a) => a.id === rawAccountId)
-        ? rawAccountId
-        : effectiveMsiEnabled && (activeAmbiguous.account || eligibleAccounts.length === 0)
-          ? ''
-          : (eligibleAccounts[0]?.id ?? '')
+      : manual.accountId !== undefined
+        ? eligibleAccounts.some((a) => a.id === manual.accountId)
+          ? manual.accountId
+          : ''
+        : !activeAmbiguous.account &&
+            parsed?.accountId &&
+            eligibleAccounts.some((a) => a.id === parsed.accountId)
+          ? parsed.accountId
+          : !activeAmbiguous.account && eligibleAccounts.length === 1
+            ? eligibleAccounts[0].id
+            : ''
 
   // B5: Never silently substitute transfer destination if user chose the same account as origin
   const defaultTransferToId = selectableAccounts[1]?.id ?? ''
@@ -431,6 +437,12 @@ export function CaptureSheet({
       setShowIdenticalConfirmPrompt(false)
       setRefreshNotice(
         `El movimiento anterior (${formatMoney(settled.payload.amount)} en ${settled.toastLabel}) ya se guardó. Ya puedes continuar.`,
+      )
+    } else if (settled?.status === 'rejected') {
+      setConfirmIdenticalFingerprint(null)
+      setShowIdenticalConfirmPrompt(false)
+      setRefreshNotice(
+        `El movimiento anterior (${formatMoney(settled.payload.amount)} en ${settled.toastLabel}) fue rechazado y no se guardó. Ya puedes continuar.`,
       )
     }
   }, [uncertainAttempt])
@@ -707,7 +719,7 @@ export function CaptureSheet({
 
     if (override?.accountId === undefined && activeAmbiguous.account) {
       nextErrors.accountId = 'Confirma la cuenta antes de guardar.'
-    } else if (!targetAccountId) {
+    } else if (!targetAccountId && !isMsi) {
       nextErrors.accountId = 'Selecciona una cuenta.'
     }
 
@@ -990,8 +1002,10 @@ export function CaptureSheet({
     ? `1a: ${formatShortDatePill(effectiveDate, todayIso)}`
     : formatShortDatePill(effectiveDate, todayIso)
 
+  const needsMsiAccountPick = type === 'expense' && effectiveMsiEnabled && effectiveAccountId === ''
+
   const showAccountConfirmation =
-    (activeAmbiguous.account || Boolean(errors.accountId)) &&
+    (activeAmbiguous.account || needsMsiAccountPick || Boolean(errors.accountId)) &&
     type !== 'transfer' &&
     (eligibleAccounts.length > 0 || Boolean(errors.accountId))
 
@@ -1381,12 +1395,6 @@ export function CaptureSheet({
                           ...prev,
                           msiEnabled: true,
                           msiInput: String(months),
-                          ...(selectedAccount?.type !== 'credit' ||
-                          !selectedAccount.balanceTrackingEnabled
-                            ? trackedCreditAccounts[0]
-                              ? { accountId: trackedCreditAccounts[0].id }
-                              : {}
-                            : {}),
                         }))
                         setErrors((prev) => ({
                           ...prev,

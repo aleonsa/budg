@@ -878,4 +878,75 @@ describe('QuickActionModal', () => {
     expect(useQuickActionStore.getState().uncertainAttempt).toBeNull()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
+
+  it('P3r5 M1: notifies user when a slow (>4s) request is rejected late (replaces still-in-flight notice if sheet is open, or shows toast if closed)', async () => {
+    // Case A: Sheet reopened and showing "no aparece todavía", then 400 arrives
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const client = createTestClient(FREQUENT_TRANSACTIONS)
+
+    let rejectSlowOpen!: (err: Error) => void
+    createTransactionMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSlowOpen = reject
+        }),
+    )
+
+    useQuickActionStore.getState().openQuickAction('movement')
+    renderWithClient(client)
+
+    fireEvent.click(screen.getByRole('button', { name: /Cafetería/ }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      vi.advanceTimersByTime(4_100)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    vi.useRealTimers()
+
+    act(() => {
+      useQuickActionStore.getState().openQuickAction('movement')
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '5' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comida' }))
+    getTransactionsMock.mockResolvedValueOnce(FREQUENT_TRANSACTIONS)
+    fireEvent.click(screen.getByRole('button', { name: /Actualizar movimientos/i }))
+    expect(await screen.findByText(/no aparece todavía/i)).toBeInTheDocument()
+
+    await act(async () => {
+      rejectSlowOpen(new Error('Request failed: 400'))
+    })
+    expect(screen.queryByText(/no aparece todavía/i)).not.toBeInTheDocument()
+    expect(await screen.findByText(/fue rechazado y no se guardó/i)).toBeInTheDocument()
+
+    // Case B: Sheet stays closed when late 400 arrives -> shows toast notification
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let rejectSlowClosed!: (err: Error) => void
+    createTransactionMock.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectSlowClosed = reject
+        }),
+    )
+    act(() => {
+      useQuickActionStore.getState().openQuickAction('movement')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '8' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Comida' }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledTimes(2)
+    })
+    act(() => {
+      vi.advanceTimersByTime(4_100)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    vi.useRealTimers()
+
+    await act(async () => {
+      rejectSlowClosed(new Error('Request failed: 400'))
+    })
+    expect(await screen.findByRole('status')).toHaveTextContent(/No se pudo guardar/i)
+  })
 })

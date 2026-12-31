@@ -729,4 +729,87 @@ describe('CaptureSheet', () => {
       }),
     )
   })
+
+  it('P3r5 B1: never silently swaps a user-chosen ineligible account (untracked TDC or debit) to another credit card on MSI', async () => {
+    const user = userEvent.setup()
+    const accountsWithUntrackedAndTwoTracked: Account[] = [
+      {
+        id: 'acc-nomina',
+        name: 'Nómina',
+        type: 'debit',
+        institution: 'BBVA',
+        last4: '4021',
+        currency: 'MXN',
+        balance: 900_000,
+        isActive: true,
+      },
+      {
+        id: 'acc-oro',
+        name: 'Oro',
+        type: 'credit',
+        institution: 'Banamex',
+        last4: '8830',
+        currency: 'MXN',
+        creditLimit: 3_000_000,
+        availableCredit: 2_500_000,
+        balanceTrackingEnabled: true,
+        isActive: true,
+      },
+      {
+        id: 'acc-nu',
+        name: 'Nu',
+        type: 'credit',
+        institution: 'Nu',
+        last4: '9911',
+        currency: 'MXN',
+        creditLimit: 2_000_000,
+        availableCredit: 1_800_000,
+        balanceTrackingEnabled: true,
+        isActive: true,
+      },
+      {
+        id: 'acc-vieja',
+        name: 'Vieja',
+        type: 'credit',
+        institution: 'HSBC',
+        last4: '7777',
+        currency: 'MXN',
+        creditLimit: 1_000_000,
+        availableCredit: 1_000_000,
+        balanceTrackingEnabled: false,
+        isActive: true,
+      },
+    ]
+
+    // 1. User chooses "Vieja" (untracked credit), types "tele 8999 a 12 msi", presses Guardar -> MUST NOT submit on Oro!
+    const { onSubmit, unmount } = renderSheet({
+      accounts: accountsWithUntrackedAndTwoTracked,
+      transactions: [],
+    })
+    await user.selectOptions(screen.getByLabelText('Cuenta'), 'acc-vieja')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
+      'tele 8999 a 12 msi',
+    )
+    expect((screen.getByLabelText('Cuenta') as HTMLSelectElement).value).toBe('')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText(/tarjeta de crédito con saldo automático/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Usar Oro' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Usar Nu' })).toBeInTheDocument()
+    unmount()
+
+    // 2. Even with ONLY ONE tracked credit card (ACCOUNTS), if user explicitly chose debit ("Débito BBVA"), MSI must NOT swap to Crédito Oro!
+    const singleTracked = renderSheet({ accounts: ACCOUNTS, transactions: [] })
+    await user.selectOptions(screen.getByLabelText('Cuenta'), 'acc-debit')
+    await user.type(
+      screen.getByRole('textbox', { name: 'Escribe tu movimiento' }),
+      'tele 8999 a 12 msi',
+    )
+    expect((screen.getByLabelText('Cuenta') as HTMLSelectElement).value).toBe('')
+    await user.click(screen.getByRole('button', { name: 'Guardar' }))
+    expect(singleTracked.onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText(/tarjeta de crédito con saldo automático/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Usar Crédito Oro' })).toBeInTheDocument()
+  })
 })
