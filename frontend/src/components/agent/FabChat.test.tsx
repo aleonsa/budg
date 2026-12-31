@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAgentStore } from '@/stores/agent'
 import { queryKeys } from '@/lib/query-keys'
 import { Header } from '@/components/layout/Header'
-import { BottomNav } from '@/components/layout/BottomNav'
+import MorePage from '@/routes/more/MorePage'
 import { FabChat } from './FabChat'
 
 describe('FabChat', () => {
@@ -97,26 +97,26 @@ describe('FabChat', () => {
     expect(trigger).toHaveFocus()
   })
 
-  it('restores focus to Más button when opening chat from BottomNav Más sheet and closing with Escape', async () => {
+  it('restores focus to MorePage trigger when opening chat from /more and closing with Escape', async () => {
     const user = userEvent.setup()
     useAgentStore.getState().setOpen(false)
     render(
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter>
-          <BottomNav />
+        <MemoryRouter initialEntries={['/more']}>
+          <MorePage />
           <FabChat />
         </MemoryRouter>
       </QueryClientProvider>,
     )
 
-    const moreBtn = screen.getByRole('button', { name: 'Más' })
-    await user.click(moreBtn)
-    await user.click(screen.getByRole('button', { name: 'Habla con budg' }))
+    const assistantButtons = screen.getAllByRole('button', { name: 'Habla con budg' })
+    const moreChatBtn = assistantButtons[assistantButtons.length - 1]
+    await user.click(moreChatBtn)
     expect(screen.getByRole('dialog', { name: 'Asistente budg' })).toBeInTheDocument()
 
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-    expect(moreBtn).toHaveFocus()
+    expect(moreChatBtn).toHaveFocus()
   })
 
   it('invalidates React Query caches when agent executes a confirmed mutation', () => {

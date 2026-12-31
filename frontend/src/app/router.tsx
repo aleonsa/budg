@@ -11,6 +11,7 @@ import {
   GoalsPage,
   LoansPage,
   LoginPage,
+  MorePage,
   OAuthConsentPage,
   RouteSuspense,
   RecurringTransactionsPage,
@@ -54,6 +55,7 @@ export const router = createBrowserRouter([
       { path: 'rules', element: withSuspense(<RulesPage />) },
       { path: 'stats', element: withSuspense(<StatsPage />) },
       { path: 'subscriptions', element: withSuspense(<RecurringTransactionsPage />) },
+      { path: 'more', element: withSuspense(<MorePage />) },
     ],
   },
 ])

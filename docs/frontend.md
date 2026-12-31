@@ -77,9 +77,9 @@ Style direction:
 
 ## Navigation
 
-Desktop sidebar includes primary and secondary modules plus the "Habla con budg" assistant toggle. Mobile bottom navigation has five items (`Inicio`, `Mov.`, `+`, `Cuentas`, `Más`) where `Más` opens a bottom sheet with secondary routes (including `Préstamos`) and `Habla con budg`. Primary screens (`Inicio`, `Movimientos`, `Cuentas`) also expose the top-right `Habla con budg` button on mobile.
+Desktop sidebar includes primary and secondary modules plus the "Habla con budg" assistant toggle. Mobile bottom navigation has five items (`Inicio`, `Mov.`, `+`, `Cuentas`, `Más`) where `Más` navigates to `/more` with secondary routes (including `Préstamos`) and `Habla con budg`. Primary screens (`Inicio`, `Movimientos`, `Cuentas`) also expose the top-right `Habla con budg` button on mobile.
 
-If adding a new secondary module, add it to the sidebar and expose it from the `Más` sheet or contextual links rather than adding a sixth item to the bottom nav.
+If adding a new secondary module, add it to the sidebar and expose it from `/more` or contextual links rather than adding a sixth item to the bottom nav.
 
 ## Loading, Motion And Empty States
 
