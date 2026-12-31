@@ -264,9 +264,7 @@ export default function GoalsPage() {
       await invalidateGoalQueries()
       setSliderDraft(null)
     },
-    onError: () => {
-      void invalidateGoalQueries()
-    },
+    onError: () => invalidateGoalQueries(),
   })
 
   function invalidateGoalQueries() {
@@ -606,9 +604,12 @@ export default function GoalsPage() {
 
   const accountsMap = new Map(accounts.map((account) => [account.id, account]))
   const overviewAccountsMap = new Map(overview.accounts.map((item) => [item.accountId, item]))
-  const effectiveSavingsAccounts = [
+  const savingsEligibleMxnAccounts = savingsEligibleAccounts.filter(
+    (account) => account.currency === 'MXN',
+  )
+  const sliderEligibleAccounts = [
     ...overview.accounts,
-    ...savingsEligibleAccounts
+    ...savingsEligibleMxnAccounts
       .filter((acc) => !overviewAccountsMap.has(acc.id))
       .map((acc) => {
         const balance = acc.balance ?? 0
@@ -621,17 +622,7 @@ export default function GoalsPage() {
         }
       }),
   ]
-  const effectiveAccountsMap = new Map(
-    effectiveSavingsAccounts.map((item) => [item.accountId, item]),
-  )
-  const effectiveTotalAccountBalance =
-    effectiveSavingsAccounts.length > 0
-      ? effectiveSavingsAccounts.reduce((sum, item) => sum + item.balance, 0)
-      : overview.totalAccountBalance
-  const effectiveTotalUnallocated =
-    effectiveSavingsAccounts.length > 0
-      ? effectiveSavingsAccounts.reduce((sum, item) => sum + item.unallocatedAmount, 0)
-      : overview.totalUnallocated
+  const sliderAccountsMap = new Map(sliderEligibleAccounts.map((item) => [item.accountId, item]))
 
   const goalsWithProgress = deriveGoalProgress(goals).sort((a, b) => {
     if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1
@@ -653,10 +644,34 @@ export default function GoalsPage() {
     .filter((goal) => Boolean(goal.targetDate))
     .sort((a, b) => getDaysUntil(a.targetDate ?? '') - getDaysUntil(b.targetDate ?? ''))[0]
 
+  // Keep top totals anchored to backend overview when available; only fall back to
+  // linked/eligible MXN debit accounts when overview.accounts is empty (first allocation).
+  const linkedGoalAccountIds = new Set(
+    goals.map((g) => g.accountId).filter((id): id is string => Boolean(id)),
+  )
+  const fallbackPoolAccounts = (() => {
+    const linked = sliderEligibleAccounts.filter((a) => linkedGoalAccountIds.has(a.accountId))
+    return linked.length > 0 ? linked : sliderEligibleAccounts
+  })()
+  const poolAccounts = overview.accounts.length > 0 ? overview.accounts : fallbackPoolAccounts
+  const poolAccountsMap = new Map(poolAccounts.map((item) => [item.accountId, item]))
+  const effectiveTotalAccountBalance =
+    overview.accounts.length > 0
+      ? overview.totalAccountBalance
+      : poolAccounts.length > 0
+        ? poolAccounts.reduce((sum, item) => sum + item.balance, 0)
+        : overview.totalAccountBalance
+  const effectiveTotalUnallocated =
+    overview.accounts.length > 0
+      ? overview.totalUnallocated
+      : poolAccounts.length > 0
+        ? poolAccounts.reduce((sum, item) => sum + item.unallocatedAmount, 0)
+        : overview.totalUnallocated
+
   const activePoolAccount = selectedPoolAccountId
-    ? effectiveAccountsMap.get(selectedPoolAccountId)
-    : effectiveSavingsAccounts.length === 1
-      ? effectiveSavingsAccounts[0]
+    ? poolAccountsMap.get(selectedPoolAccountId)
+    : poolAccounts.length === 1
+      ? poolAccounts[0]
       : undefined
 
   const draftGoal = sliderDraft
@@ -667,8 +682,11 @@ export default function GoalsPage() {
   const basePoolUnallocated = activePoolAccount
     ? activePoolAccount.unallocatedAmount
     : effectiveTotalUnallocated
-  const draftAffectsActivePool =
-    !activePoolAccount || sliderDraft?.accountId === activePoolAccount.accountId
+  const draftAffectsActivePool = activePoolAccount
+    ? sliderDraft?.accountId === activePoolAccount.accountId
+    : sliderDraft
+      ? poolAccountsMap.has(sliderDraft.accountId)
+      : false
   const displayedPoolUnallocated = Math.max(
     0,
     basePoolUnallocated - (draftAffectsActivePool ? activeDraftDelta : 0),
@@ -679,7 +697,10 @@ export default function GoalsPage() {
     : 'Sin asignar en Ahorro'
 
   const defaultSliderAccountId =
-    activePoolAccount?.accountId ?? effectiveSavingsAccounts[0]?.accountId ?? ''
+    activePoolAccount?.accountId ??
+    poolAccounts[0]?.accountId ??
+    sliderEligibleAccounts[0]?.accountId ??
+    ''
 
   return (
     <div className="space-y-3 pb-6">
@@ -687,7 +708,7 @@ export default function GoalsPage() {
 
       {/* Top Unallocated Savings Card */}
       <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
-        {effectiveSavingsAccounts.length > 1 && (
+        {poolAccounts.length > 1 && (
           <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar cuenta">
             <button
               type="button"
@@ -700,7 +721,7 @@ export default function GoalsPage() {
             >
               Todas
             </button>
-            {effectiveSavingsAccounts.map((acc) => (
+            {poolAccounts.map((acc) => (
               <button
                 key={acc.accountId}
                 type="button"
@@ -794,12 +815,12 @@ export default function GoalsPage() {
             const displayedProgress =
               goal.targetAmount > 0 ? displayedCurrent / goal.targetAmount : 0
             const sliderAccountId = goal.accountId
-              ? effectiveAccountsMap.has(goal.accountId)
+              ? sliderAccountsMap.has(goal.accountId)
                 ? goal.accountId
                 : ''
               : defaultSliderAccountId
             const sliderAccountOverview = sliderAccountId
-              ? effectiveAccountsMap.get(sliderAccountId)
+              ? sliderAccountsMap.get(sliderAccountId)
               : undefined
             const accountFree = sliderAccountOverview ? sliderAccountOverview.unallocatedAmount : 0
             const maxAllowedCents = Math.min(

@@ -448,6 +448,99 @@ describe('GoalsPage', () => {
     )
   })
 
+  it('keeps overview totals free of unrelated payroll and USD accounts and excludes USD from sliders (R2-1)', () => {
+    const payrollAccount: Account = {
+      ...account,
+      id: 'payroll',
+      name: 'Nómina',
+      balance: 3_000_000,
+    }
+    const usdAccount: Account = {
+      ...account,
+      id: 'usd-acc',
+      name: 'Dólares',
+      currency: 'USD',
+      balance: 500_000,
+    }
+    state.accounts.data = [{ ...account, balance: 175_000 }, payrollAccount, usdAccount]
+    state.overview.data = {
+      totalAllocated: 0,
+      totalAccountBalance: 175_000,
+      totalUnallocated: 175_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 175_000,
+          allocatedAmount: 0,
+          unallocatedAmount: 175_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [
+      goal({ id: 'g-mxn', name: 'Emergencias', accountId: 'account-1', currentAmount: 0 }),
+      goal({ id: 'g-usd', name: 'Meta USD', accountId: 'usd-acc', currentAmount: 0, order: 1 }),
+    ]
+
+    renderPage()
+
+    // Totals must stay at overview ($1,750), never summing Nómina ($30,000) or USD ($5,000)
+    expect(screen.getByText('$1,750')).toBeInTheDocument()
+    expect(screen.queryByText('$36,750')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Dólares' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nómina' })).not.toBeInTheDocument()
+    // USD-linked goal must not render an allocation slider
+    expect(
+      screen.queryByRole('slider', { name: 'Repartir ahorro en Meta USD' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps slider locked while error refetch is in flight so a lost response cannot double allocate (R2-2)', async () => {
+    const resolvers: Array<() => void> = []
+    state.invalidate.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+    vi.mocked(api.allocateSavings).mockRejectedValueOnce(new Error('lost response'))
+    state.accounts.data = [account]
+    state.overview.data = {
+      totalAllocated: 25_000,
+      totalAccountBalance: 100_000,
+      totalUnallocated: 75_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 100_000,
+          allocatedAmount: 25_000,
+          unallocatedAmount: 75_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [goal({ currentAmount: 25_000, targetAmount: 100_000 })]
+
+    renderPage()
+
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Emergencias' })
+    fireEvent.change(slider, { target: { value: '500' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar $250 desde Ahorro' }))
+    await flushMutation()
+
+    // Slider must remain disabled while error-triggered invalidation/refetch is pending
+    expect(slider).toBeDisabled()
+
+    await act(async () => {
+      for (const resolve of resolvers) resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(slider).not.toBeDisabled()
+  })
+
   it('opens quick capture in transfer mode when tapping Pasar dinero', () => {
     state.accounts.data = [account]
     state.goals.data = [goal()]
