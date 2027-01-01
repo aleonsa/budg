@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CaptureSheet } from './CaptureSheet'
+import { today } from '@/lib/date'
 import { useAgentStore } from '@/stores/agent'
 import { usePreferences } from '@/stores/preferences'
 import { useQuickActionStore } from '@/stores/quickAction'
@@ -457,7 +458,7 @@ describe('CaptureSheet', () => {
     const firstPayload = onSubmit.mock.calls[0][0]
     expect(firstPayload.accountId).toBe('acc-credit')
     expect(firstPayload.date).not.toBe(
-      new Date().toISOString().slice(0, 10), // must be Ayer, not reset to Hoy
+      today(), // must be Ayer, not reset to Hoy
     )
 
     // Simulate 400/error retry: pressing Guardar must still send the exact same Ayer date, account, and key
