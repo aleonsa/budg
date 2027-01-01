@@ -97,7 +97,7 @@ export default function SettingsPage() {
   const handleProfileSave = async () => {
     const trimmed = profileName.trim()
     if (!trimmed) {
-      closeProfilePanel()
+      setProfileError('Ingresa tu nombre.')
       return
     }
     setProfileError(null)
@@ -335,6 +335,8 @@ export default function SettingsPage() {
             placeholder="Tu nombre"
             className={FIELD_INPUT_CLASS}
             value={profileName}
+            aria-invalid={Boolean(profileError) || undefined}
+            aria-describedby={profileError ? 'settings-profile-error' : undefined}
             onChange={(e) => {
               setProfileName(e.target.value)
               if (profileError) setProfileError(null)
@@ -354,7 +356,7 @@ export default function SettingsPage() {
           />
         </div>
         {profileError && (
-          <p role="alert" className={FORM_ALERT_CLASS}>
+          <p id="settings-profile-error" role="alert" className={FORM_ALERT_CLASS}>
             {profileError}
           </p>
         )}
@@ -366,9 +368,8 @@ export default function SettingsPage() {
         title="Exportar CSV"
         description="Descarga tus movimientos en formato CSV UTF-8 compatible con hojas de cálculo."
         submitLabel="Descargar CSV"
-        submitting={exportLoading}
         onClose={() => setPanel(null)}
-        onSubmit={handleExportCsv}
+        onSubmit={exportLoading || exportError ? undefined : handleExportCsv}
       >
         <div className="space-y-1.5">
           <Label htmlFor="export-range" className={FIELD_LABEL_CLASS}>

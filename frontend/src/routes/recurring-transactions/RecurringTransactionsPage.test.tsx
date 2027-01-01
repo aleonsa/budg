@@ -10,6 +10,7 @@ import {
   useTransactions,
 } from '@/hooks/useQueries'
 import { api } from '@/lib/api'
+import { useToastStore } from '@/stores/toast'
 import type { Account, Category, RecurringTransaction, Transaction } from '@/types'
 import RecurringTransactionsPage from './RecurringTransactionsPage'
 
@@ -292,6 +293,21 @@ describe('RecurringTransactionsPage', () => {
       expect(vi.mocked(api.createRecurringTransaction).mock.calls[2][0].startDate).toBe(
         '2026-03-31',
       )
+      cleanup()
+
+      // M3 partial failure: if anchor realignment PUT fails, warn user to review start date
+      vi.setSystemTime(new Date(2026, 0, 31, 12))
+      vi.mocked(api.updateRecurringTransaction).mockRejectedValueOnce(new Error('network'))
+      useToastStore.getState().dismiss()
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(4))
+      await waitFor(() => {
+        expect(useToastStore.getState().current?.message).toMatch(/revisa la fecha.*31/i)
+      })
     } finally {
       vi.useRealTimers()
     }
@@ -488,7 +504,8 @@ describe('RecurringTransactionsPage', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
   })
 
-  it('renders loading and query-error states without false empty data', () => {
+  it('renders loading and query-error states without false empty data or dead create button, and degrades on secondary errors (B1)', async () => {
+    const user = userEvent.setup()
     vi.mocked(useRecurringTransactions).mockReturnValue({
       data: undefined,
       isLoading: true,
@@ -497,6 +514,7 @@ describe('RecurringTransactionsPage', () => {
 
     expect(screen.getByText('Cargando…')).toBeInTheDocument()
     expect(screen.queryByText('Sin suscripciones registradas')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agregar suscripción' })).not.toBeInTheDocument()
     cleanup()
 
     const refetch = vi.fn()
@@ -509,7 +527,28 @@ describe('RecurringTransactionsPage', () => {
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las suscripciones')
-    screen.getByRole('button', { name: 'Reintentar' }).click()
+    expect(screen.queryByRole('button', { name: 'Agregar suscripción' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
     expect(refetch).toHaveBeenCalledOnce()
+    cleanup()
+
+    // Secondary failure (accounts/categories) must NOT hide loaded subscriptions or switches
+    const refetchAccounts = vi.fn()
+    setQueries()
+    vi.mocked(useAccounts).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchAccounts,
+    } as unknown as ReturnType<typeof useAccounts>)
+    renderPage()
+
+    expect(screen.getByText('Membresía del gym')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Membresía del gym' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar cuentas o categorías.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchAccounts).toHaveBeenCalledOnce()
   })
 })

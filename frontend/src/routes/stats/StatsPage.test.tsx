@@ -330,6 +330,25 @@ describe('StatsPage', () => {
     expect(screen.queryByText('Presupuesto más excedido')).not.toBeInTheDocument()
   })
 
+  it('degrades gracefully with an inline retry banner when budgets query fails instead of hiding Stats (B1)', () => {
+    const refetchBudgets = vi.fn()
+    vi.mocked(useBudgets).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchBudgets,
+    } as unknown as ReturnType<typeof useBudgets>)
+    renderPage()
+
+    expect(screen.getByText('Te sobró en julio, hasta hoy')).toBeInTheDocument()
+    expect(metric('Ingresos')).toHaveTextContent('$1,000.00')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Algunas secciones (categorías, cuentas o presupuestos) no se pudieron cargar.',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchBudgets).toHaveBeenCalledOnce()
+  })
+
   it('calculates current-month metrics and excludes transfers from movement averages', () => {
     renderPage()
 
@@ -790,6 +809,8 @@ describe('StatsPage', () => {
     expect(screen.getByText('25 jul')).toBeInTheDocument()
     expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(2)
     expect(dot.style.left).not.toBe(initialLeft)
+    expect(scrubber.getAttribute('aria-valuetext')).toContain('25 jul')
+    expect(scrubber.getAttribute('aria-valuetext')).toContain('Internet Fibra')
   })
 
   it('compares month hero against the exact previous calendar month without bleeding into two months back (B4-1)', () => {
@@ -995,8 +1016,20 @@ describe('StatsPage', () => {
         },
       ],
     })
-    // Overdue unpaid statement (due 2026-07-15 < today 2026-07-20) must NOT vanish from forecast (A2)
-    const overdueStatement: CreditCardStatement = {
+    // Multiple statements on the same card: an older unlinked overdue cycle (May) MUST NOT stack
+    // on top of the latest cycle (June); only the latest cycleEndDate statement counts (R2).
+    const oldOverdueStatement: CreditCardStatement = {
+      id: 'st-old-overdue',
+      accountId: 'card',
+      cycleStartDate: '2026-05-01',
+      cycleEndDate: '2026-05-31',
+      paymentDueDate: '2026-06-15',
+      statementBalance: 80_000,
+      paidAmount: 0,
+      status: 'overdue',
+      confirmedAt: '2026-06-01T00:00:00Z',
+    }
+    const latestOverdueStatement: CreditCardStatement = {
       id: 'st-overdue',
       accountId: 'card',
       cycleStartDate: '2026-06-01',
@@ -1007,15 +1040,18 @@ describe('StatsPage', () => {
       status: 'overdue',
       confirmedAt: '2026-07-01T00:00:00Z',
     }
-    vi.mocked(api.getCreditCardStatements).mockResolvedValue([overdueStatement])
+    vi.mocked(api.getCreditCardStatements).mockResolvedValue([
+      oldOverdueStatement,
+      latestOverdueStatement,
+    ])
     renderPage()
 
     await waitFor(() => {
       expect(screen.getByText('Pagas Tarjeta Azul (vencido)')).toBeInTheDocument()
       expect(screen.getByText('Pagas Auto K4 (vencido)')).toBeInTheDocument()
     })
-    // Early-paid Jul 25 installment must NOT be counted; exactly 3 scheduled events total:
-    // overdue loan ($450) + overdue card ($300) + 1 final loan installment ($1,005) = $1,755.00
+    // Early-paid Jul 25 installment and old May statement must NOT be counted; exactly 3 scheduled events:
+    // overdue loan ($450) + latest overdue card ($300) + 1 final loan installment ($1,005) = $1,755.00
     expect(screen.getByText('Calendario de pagos (3)')).toBeInTheDocument()
     expect(screen.getByText('Pagas Auto K4')).toBeInTheDocument()
     expect(screen.getByText('-$1,755.00')).toBeInTheDocument()

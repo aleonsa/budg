@@ -452,7 +452,7 @@ export default function StatsPage() {
     )
   }
 
-  if (txQ.isError || catQ.isError || accQ.isError || budQ.isError) {
+  if (txQ.isError) {
     return (
       <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
@@ -463,10 +463,7 @@ export default function StatsPage() {
           <button
             type="button"
             onClick={() => {
-              if (txQ.isError) void txQ.refetch?.()
-              if (catQ.isError) void catQ.refetch?.()
-              if (accQ.isError) void accQ.refetch?.()
-              if (budQ.isError) void budQ.refetch?.()
+              void txQ.refetch?.()
             }}
             className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
           >
@@ -572,21 +569,30 @@ export default function StatsPage() {
   })
   activeCreditAccounts.forEach((card, index) => {
     const statements = statementQueries[index]?.data ?? []
+    let latestStatement = statements[0]
     for (const st of statements) {
-      if (st.status === 'paid') continue
-      const remaining = Math.max(0, st.statementBalance - st.paidAmount)
-      if (remaining <= 0) continue
-      if (st.paymentDueDate > forecastEndDate) continue
-      const isOverdue = st.paymentDueDate < currentDate
-      const effectiveDate = isOverdue ? currentDate : st.paymentDueDate
-      extraScheduledEvents.push({
-        date: effectiveDate,
-        type: 'card',
-        description: isOverdue ? `Pagas ${card.name} (vencido)` : `Pagas ${card.name}`,
-        amountCents: remaining,
-        accountId: card.id,
-      })
+      if (
+        !latestStatement ||
+        st.cycleEndDate > latestStatement.cycleEndDate ||
+        (st.cycleEndDate === latestStatement.cycleEndDate &&
+          st.paymentDueDate > latestStatement.paymentDueDate)
+      ) {
+        latestStatement = st
+      }
     }
+    if (!latestStatement || latestStatement.status === 'paid') return
+    const remaining = Math.max(0, latestStatement.statementBalance - latestStatement.paidAmount)
+    if (remaining <= 0) return
+    if (latestStatement.paymentDueDate > forecastEndDate) return
+    const isOverdue = latestStatement.paymentDueDate < currentDate
+    const effectiveDate = isOverdue ? currentDate : latestStatement.paymentDueDate
+    extraScheduledEvents.push({
+      date: effectiveDate,
+      type: 'card',
+      description: isOverdue ? `Pagas ${card.name} (vencido)` : `Pagas ${card.name}`,
+      amountCents: remaining,
+      accountId: card.id,
+    })
   })
   const hasForecastSourceError =
     recQ.isError ||
@@ -757,6 +763,25 @@ export default function StatsPage() {
     <div className="mx-auto max-w-4xl space-y-4 pb-6">
       <StatsTopBar />
 
+      {(catQ.isError || accQ.isError || budQ.isError) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--surf)] px-4 py-3">
+          <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+            Algunas secciones (categorías, cuentas o presupuestos) no se pudieron cargar.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (catQ.isError) void catQ.refetch?.()
+              if (accQ.isError) void accQ.refetch?.()
+              if (budQ.isError) void budQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+
       {/* Range & Period Selector */}
       <section className="space-y-2.5">
         <div
@@ -882,10 +907,12 @@ export default function StatsPage() {
                   setPreset('month')
                   setMonthKey(col.key)
                 }}
-                className="flex h-[190px] min-w-0 flex-1 flex-col items-center justify-end transition-opacity duration-200 motion-reduce:transition-none"
-                style={{ opacity: selected ? 1 : 0.5 }}
+                className="flex h-[190px] min-w-0 flex-1 flex-col items-center justify-end"
               >
-                <span className="flex items-end gap-[2px]">
+                <span
+                  className="flex items-end gap-[2px] transition-opacity duration-200 motion-reduce:transition-none"
+                  style={{ opacity: selected ? 1 : 0.5 }}
+                >
                   <span
                     className="w-[9px] rounded-[3px] bg-[var(--salv)]"
                     style={{ height: `${incomeH}px` }}
@@ -897,7 +924,7 @@ export default function StatsPage() {
                 </span>
                 <span
                   className={`mt-2 grid h-6 w-6 place-items-center rounded-full text-xs font-semibold ${
-                    selected ? 'bg-[var(--fg)] text-[var(--inv)]' : 'text-[var(--fg)]'
+                    selected ? 'bg-[var(--fg)] text-[var(--inv)]' : 'text-[var(--mut)]'
                   }`}
                 >
                   {col.letter}
@@ -980,7 +1007,7 @@ export default function StatsPage() {
               )}
             </div>
           </div>
-          <div className="scrub relative h-[132px] w-full rounded-[10px] sm:h-[160px]">
+          <div className="scrub relative h-[132px] w-full rounded-[10px] focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--surf)] sm:h-[160px]">
             <svg
               aria-hidden="true"
               viewBox="0 0 314 110"
@@ -1025,6 +1052,11 @@ export default function StatsPage() {
               max={maxScrubIdx}
               value={activeScrubIdx}
               aria-label="Día proyectado"
+              aria-valuetext={
+                currentScrubPoint
+                  ? `${activeScrubIdx === 0 ? 'Hoy' : formatShortDayMonth(currentScrubPoint.date)}: ${formatStatAmount(currentScrubVal)}, ${scrubReason}`
+                  : undefined
+              }
               onChange={(e) => setScrubDay(Number(e.target.value))}
               className="absolute inset-0 m-0 h-full w-full cursor-ew-resize touch-pan-y opacity-0"
             />

@@ -280,12 +280,29 @@ describe('SettingsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Exportar CSV' }))
     expect(screen.getByText(/No se pudieron cargar tus datos para exportar/)).toBeInTheDocument()
     const dialog = screen.getByRole('dialog', { name: 'Exportar CSV' })
+    expect(within(dialog).queryByRole('button', { name: 'Descargar CSV' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Guardando…' })).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Reintentar' }))
     expect(refetch).toHaveBeenCalledOnce()
-    await user.click(screen.getByRole('button', { name: 'Descargar CSV' }))
     expect(createObjectURL).not.toHaveBeenCalled()
 
     vi.unstubAllGlobals()
+  })
+
+  it('validates non-empty profile name instead of closing silently (M2)', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Editar perfil' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar perfil' })
+    const nameInput = within(dialog).getByRole('textbox', { name: 'Nombre' })
+    await user.clear(nameInput)
+    await user.type(nameInput, '   ')
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar' }))
+
+    expect(authState.updateProfile).not.toHaveBeenCalled()
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('Ingresa tu nombre.')
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true')
   })
 
   it('sanitizes leading whitespace/newlines/pipes, clamps 3m on day 31, bounds month, and includes transfer destination (B3-4, B3-5)', () => {

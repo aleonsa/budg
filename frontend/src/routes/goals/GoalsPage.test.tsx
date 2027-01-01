@@ -168,6 +168,7 @@ describe('GoalsPage', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Metas' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nueva meta' })).not.toBeInTheDocument()
     expect(screen.queryByText('Sin metas activas')).not.toBeInTheDocument()
     expect(screen.queryByText('Sin asignar en Ahorro')).not.toBeInTheDocument()
   })

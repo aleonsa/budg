@@ -374,7 +374,7 @@ export default function BudgetsPage() {
   if (isLoading) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 pb-6">
-        <BudgetsTopBar onCreate={() => openPanel()} />
+        <BudgetsTopBar />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
           <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />

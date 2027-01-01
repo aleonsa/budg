@@ -475,7 +475,7 @@ export default function CategoriesPage() {
         </div>
       </div>
       <div className="space-y-1.5">
-        <Label className={FIELD_LABEL_CLASS}>Icono</Label>
+        <p className={FIELD_LABEL_CLASS}>Icono</p>
         <CategoryIconPicker value={fIcon} color={fColor} onChange={setFIcon} />
       </div>
     </MockActionPanel>
@@ -578,8 +578,14 @@ export default function CategoriesPage() {
             setFRuleValue(e.target.value)
             if (ruleFormError) setRuleFormError('')
           }}
-          aria-invalid={Boolean(ruleFormError || createRuleMut.error) || undefined}
-          aria-describedby={ruleFormError || createRuleMut.error ? 'rule-create-error' : undefined}
+          aria-invalid={
+            Boolean((ruleFormError && !fRuleValue.trim()) || createRuleMut.error) || undefined
+          }
+          aria-describedby={
+            (ruleFormError && !fRuleValue.trim()) || createRuleMut.error
+              ? 'rule-create-error'
+              : undefined
+          }
         />
       </div>
       <div className="space-y-1.5">
@@ -590,6 +596,14 @@ export default function CategoriesPage() {
           id="rule-category"
           className={FIELD_SELECT_CLASS}
           value={fRuleCategory}
+          aria-invalid={
+            Boolean((ruleFormError && !fRuleCategory) || createRuleMut.error) || undefined
+          }
+          aria-describedby={
+            (ruleFormError && !fRuleCategory) || createRuleMut.error
+              ? 'rule-create-error'
+              : undefined
+          }
           onChange={(e) => {
             setFRuleCategory(e.target.value)
             if (ruleFormError) setRuleFormError('')
@@ -616,19 +630,18 @@ export default function CategoriesPage() {
   if (isLoading) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 pb-6">
-        <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
+        <CategoriesTopBar />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
           <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
           <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
           <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
-        {categoryPanel}
       </div>
     )
   }
 
-  if (catQ.isError || txQ.isError || budQ.isError) {
+  if (catQ.isError) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <CategoriesTopBar />
@@ -639,9 +652,7 @@ export default function CategoriesPage() {
           <button
             type="button"
             onClick={() => {
-              if (catQ.isError) void catQ.refetch?.()
-              if (txQ.isError) void txQ.refetch?.()
-              if (budQ.isError) void budQ.refetch?.()
+              void catQ.refetch?.()
             }}
             className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
           >
@@ -790,12 +801,14 @@ export default function CategoriesPage() {
                   {catRules.map((rule) => (
                     <span
                       key={rule.id}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full pl-4 pr-0.5 text-[13px] font-semibold"
-                      style={{
-                        backgroundColor: tone.soft,
-                        color: tone.ink,
-                        opacity: rule.isActive ? 1 : 0.6,
-                      }}
+                      className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full pl-4 pr-0.5 text-[13px] font-semibold ${
+                        rule.isActive ? '' : 'border border-dashed border-[var(--line)]'
+                      }`}
+                      style={
+                        rule.isActive
+                          ? { backgroundColor: tone.soft, color: tone.ink }
+                          : { backgroundColor: 'var(--ctrl)', color: 'var(--mut)' }
+                      }
                     >
                       <button
                         type="button"
@@ -943,6 +956,24 @@ export default function CategoriesPage() {
                   : 'Ninguna regla aplica. Se queda sin categoría.'}
           </p>
         </section>
+      )}
+
+      {(txQ.isError || budQ.isError) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--surf)] px-4 py-3">
+          <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+            No se pudieron cargar los montos del mes o presupuestos.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (txQ.isError) void txQ.refetch?.()
+              if (budQ.isError) void budQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
+        </div>
       )}
 
       {toggleRuleMut.error && (

@@ -662,4 +662,29 @@ describe('CategoriesPage (unified Categorías y reglas)', () => {
     })
     expect(within(dialog).getByRole('alert')).toHaveTextContent('No se pudo eliminar la regla')
   })
+
+  it('keeps categories and rule tester usable when secondary transactions or budgets queries fail and hides create action while loading (B1)', async () => {
+    const user = userEvent.setup()
+    const refetchTx = vi.fn()
+    vi.mocked(useTransactions).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchTx,
+    } as unknown as ReturnType<typeof useTransactions>)
+    renderPage()
+
+    expect(screen.getByText('Comida')).toBeInTheDocument()
+    expect(screen.getByLabelText('Comercio de prueba')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar los montos del mes o presupuestos.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchTx).toHaveBeenCalledOnce()
+    cleanup()
+
+    setQueries({ loading: true })
+    renderPage()
+    expect(screen.queryByRole('button', { name: 'Crear categoría' })).not.toBeInTheDocument()
+  })
 })
