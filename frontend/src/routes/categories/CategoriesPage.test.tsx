@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -262,10 +262,251 @@ describe('CategoriesPage (unified Categorías y reglas)', () => {
     await user.click(screen.getByRole('button', { name: 'Desactivar regla uber eats' }))
     await waitFor(() => expect(api.toggleRule).toHaveBeenCalledWith('rule-uber-eats'))
 
-    // Delete existing rule chip
+    // Delete existing rule chip requires explicit confirmation (B4-3)
     await user.click(screen.getByRole('button', { name: 'Quitar uber eats' }))
+    expect(api.deleteRule).not.toHaveBeenCalled()
+    const deleteRuleDialog = screen.getByRole('dialog', { name: 'Eliminar regla' })
+    await user.click(within(deleteRuleDialog).getByRole('button', { name: 'Cancelar' }))
+    expect(api.deleteRule).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Quitar uber eats' }))
+    await user.click(
+      within(screen.getByRole('dialog', { name: 'Eliminar regla' })).getByRole('button', {
+        name: 'Eliminar regla',
+      }),
+    )
     await waitFor(() => expect(api.deleteRule).toHaveBeenCalledWith('rule-uber-eats'))
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['rules'] })
+  })
+
+  it('uses evaluateRules precedence (priority, ambiguity, startsWith, kind) in the live tester (B4-2)', async () => {
+    const user = userEvent.setup()
+    const transport: Category = {
+      id: 'transport',
+      name: 'Transporte',
+      kind: 'expense',
+      color: 'blue',
+      icon: 'Car',
+      parentId: null,
+      isSystem: false,
+      order: 4,
+    }
+    setQueries({
+      categoryData: [...categories, transport],
+      ruleData: [
+        {
+          id: 'r-uber-p1',
+          field: 'description',
+          operator: 'contains',
+          value: 'uber',
+          categoryId: 'transport',
+          isActive: true,
+          priority: 1,
+        },
+        {
+          id: 'r-uber-eats-p2',
+          field: 'description',
+          operator: 'contains',
+          value: 'uber eats',
+          categoryId: 'food',
+          isActive: true,
+          priority: 2,
+        },
+        {
+          id: 'r-tie-a',
+          field: 'description',
+          operator: 'contains',
+          value: 'cafe',
+          categoryId: 'food',
+          isActive: true,
+          priority: 1,
+        },
+        {
+          id: 'r-tie-b',
+          field: 'description',
+          operator: 'contains',
+          value: 'ruta',
+          categoryId: 'transport',
+          isActive: true,
+          priority: 1,
+        },
+        {
+          id: 'r-inc',
+          field: 'description',
+          operator: 'contains',
+          value: 'nomina',
+          categoryId: 'salary',
+          isActive: true,
+          priority: 1,
+        },
+      ],
+    })
+    renderPage()
+
+    const input = screen.getByRole('textbox', { name: 'Comercio de prueba' })
+    // Priority 1 ('uber' -> Transporte) beats priority 2 ('uber eats' -> Comida)
+    await user.type(input, 'uber eats')
+    expect(screen.getByText(/Va en Transporte porque dice “uber”\./)).toBeInTheDocument()
+
+    // Tie on priority + length + operator across categories -> ambiguous
+    await user.clear(input)
+    await user.type(input, 'cafe ruta')
+    expect(screen.getByText(/empatada/i)).toBeInTheDocument()
+
+    // Income rule clearly labeled as ingreso
+    await user.clear(input)
+    await user.type(input, 'pago nomina')
+    expect(screen.getByText(/Va en Sueldo \(ingreso\) porque dice “nomina”\./)).toBeInTheDocument()
+  })
+
+  it('rejects duplicate quick words inside a category without calling createRule (B4-12)', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: /Comida/i }))
+    await user.type(screen.getByRole('textbox', { name: 'Palabra nueva' }), 'Uber Eats')
+    await user.click(screen.getByRole('button', { name: 'Agregar' }))
+
+    expect(api.createRule).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('Esa palabra ya existe en esta categoría.')
+  })
+
+  it('invalidates cascaded rules, budgets, transactions, MSI, and recurring queries when deleting a category (B4-4)', async () => {
+    const user = userEvent.setup()
+    const queryClient = renderPage()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    await user.click(screen.getByRole('button', { name: /Comida/i }))
+    await user.click(screen.getByRole('button', { name: 'Eliminar Comida' }))
+    const deleteDialog = screen.getByRole('dialog', { name: 'Eliminar categoría' })
+    expect(deleteDialog).toHaveTextContent(/reglas y presupuestos/i)
+    await user.click(within(deleteDialog).getByRole('button', { name: 'Eliminar categoría' }))
+
+    await waitFor(() => expect(api.deleteCategory).toHaveBeenCalledWith('food'))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['categories'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['rules'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['budgets'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['transactions'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['msi'] })
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
+  })
+
+  it('shows an async category create failure, retains the form, and does not invalidate queries', async () => {
+    const user = userEvent.setup()
+    let rejectCreate!: (error: Error) => void
+    vi.mocked(api.createCategory).mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectCreate = reject
+        }),
+    )
+    const queryClient = renderPage()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    await user.click(screen.getByRole('button', { name: 'Crear categoría' }))
+    const dialog = screen.getByRole('dialog', { name: 'Crear categoría' })
+    const nameInput = within(dialog).getByRole('textbox', { name: 'Nombre' })
+    await user.type(nameInput, 'Mascotas')
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Tipo' }), 'income')
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Color' }), 'purple')
+    await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
+
+    expect(within(dialog).getByRole('button', { name: 'Guardando…' })).toBeDisabled()
+    rejectCreate(new Error('No se pudo crear la categoría.'))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+      'No se pudo crear la categoría.',
+    )
+    expect(nameInput).toHaveValue('Mascotas')
+    expect(within(dialog).getByRole('combobox', { name: 'Tipo' })).toHaveValue('income')
+    expect(within(dialog).getByRole('combobox', { name: 'Color' })).toHaveValue('purple')
+    expect(invalidate).not.toHaveBeenCalled()
+  })
+
+  it('selects the most recent active category budget, ignores future budgets, and applies a new monthly budget to earlier month expenses', () => {
+    setQueries({
+      budgetData: [
+        {
+          id: 'older-monthly',
+          categoryId: 'food',
+          amount: 10000,
+          period: 'monthly',
+          startDate: '2026-01-01',
+        },
+        {
+          id: 'newer-weekly',
+          categoryId: 'food',
+          amount: 5000,
+          period: 'weekly',
+          startDate: '2026-07-15',
+        },
+        {
+          id: 'future-budget',
+          categoryId: 'food',
+          amount: 100,
+          period: 'weekly',
+          startDate: '2026-07-21',
+        },
+        {
+          id: 'new-monthly-rent',
+          categoryId: 'rent',
+          amount: 10000,
+          period: 'monthly',
+          startDate: '2026-07-20',
+        },
+      ],
+    })
+    renderPage()
+
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.children.length === 0 && element?.textContent === '$60.00 / $50.00',
+        { selector: 'span' },
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        (_, element) =>
+          element?.children.length === 0 && element?.textContent === '$120.00 / $100.00',
+        { selector: 'span' },
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/\$1\.00/)).not.toBeInTheDocument()
+  })
+
+  it('ignores later transfers when selecting displayed month and uses local Auckland month without activity', () => {
+    setQueries({
+      transactionData: [
+        ...transactions,
+        {
+          id: 'august-transfer',
+          accountId: 'checking',
+          type: 'transfer',
+          amount: 50000,
+          categoryId: null,
+          date: '2026-08-01',
+          description: 'Transferencia futura',
+          transferToAccountId: 'savings',
+          isReconciled: true,
+          createdAt: '2026-08-01',
+        },
+      ],
+    })
+    renderPage()
+    expect(screen.getByText(/julio de 2026/i)).toBeInTheDocument()
+    cleanup()
+
+    try {
+      vi.stubEnv('TZ', 'Pacific/Auckland')
+      vi.setSystemTime(new Date('2026-07-31T12:30:00Z'))
+      setQueries({ transactionData: [], budgetData: [] })
+      renderPage()
+      expect(screen.getByText(/agosto de 2026/i)).toBeInTheDocument()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('opens the create panel from the empty state and creates a category', async () => {

@@ -24,7 +24,11 @@ import type {
   Rule,
   Transaction,
 } from '@/types'
-import { getFrequentMerchantSuggestions, matchRuleForQuery } from './rule-matcher'
+import {
+  getFrequentMerchantSuggestions,
+  matchRuleForQuery,
+  normalizeRuleText,
+} from './rule-matcher'
 
 const COLOR_OPTIONS: AccentColor[] = [
   'blue',
@@ -124,8 +128,9 @@ export default function CategoriesPage() {
   const [fIcon, setFIcon] = useState('Tag')
   const [formError, setFormError] = useState('')
 
-  // Advanced rule modal state
+  // Advanced rule modal & delete confirmation state
   const [isRulePanelOpen, setIsRulePanelOpen] = useState(false)
+  const [deletingRule, setDeletingRule] = useState<Rule | null>(null)
   const [fRuleField, setFRuleField] = useState<Rule['field']>('merchant')
   const [fRuleOperator, setFRuleOperator] = useState<Rule['operator']>('contains')
   const [fRuleValue, setFRuleValue] = useState('')
@@ -134,6 +139,15 @@ export default function CategoriesPage() {
   function invalidateCategoryQueries() {
     queryClient.invalidateQueries({ queryKey: queryKeys.categories })
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+  }
+
+  function invalidateAfterCategoryDelete() {
+    invalidateCategoryQueries()
+    queryClient.invalidateQueries({ queryKey: queryKeys.rules })
+    queryClient.invalidateQueries({ queryKey: queryKeys.budgets })
+    queryClient.invalidateQueries({ queryKey: queryKeys.transactions })
+    queryClient.invalidateQueries({ queryKey: queryKeys.msiPurchases })
+    queryClient.invalidateQueries({ queryKey: queryKeys.recurringTransactions })
   }
 
   function invalidateRuleQueries() {
@@ -151,7 +165,7 @@ export default function CategoriesPage() {
   })
   const deleteCatMut = useMutation({
     mutationFn: (id: string) => api.deleteCategory(id),
-    onSuccess: invalidateCategoryQueries,
+    onSuccess: invalidateAfterCategoryDelete,
   })
 
   const createRuleMut = useMutation({
@@ -185,8 +199,8 @@ export default function CategoriesPage() {
 
   const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories])
   const matchResult = useMemo(
-    () => matchRuleForQuery(testQuery, rules, categoryMap),
-    [testQuery, rules, categoryMap],
+    () => matchRuleForQuery(testQuery, rules, categories),
+    [testQuery, rules, categories],
   )
   const merchantSuggestions = useMemo(
     () => getFrequentMerchantSuggestions(transactions, rules),
@@ -298,6 +312,14 @@ export default function CategoriesPage() {
   const handleQuickAddWord = (categoryId: string) => {
     const word = quickWord.trim()
     if (!word || quickRuleMut.isPending) return
+    const normalizedWord = normalizeRuleText(word)
+    const duplicate = rules.some(
+      (r) => r.categoryId === categoryId && normalizeRuleText(r.value) === normalizedWord,
+    )
+    if (duplicate) {
+      setQuickRuleError('Esa palabra ya existe en esta categoría.')
+      return
+    }
     setQuickRuleError(null)
     quickRuleMut.mutate({
       field: 'description',
@@ -308,11 +330,26 @@ export default function CategoriesPage() {
     })
   }
 
-  const handleDeleteRule = (rule: Rule) => {
+  const openDeleteRulePanel = (rule: Rule) => {
+    deleteRuleMut.reset()
+    setDeletingRule(rule)
+  }
+
+  const closeDeleteRulePanel = () => {
     if (deleteRuleMut.isPending) return
     deleteRuleMut.reset()
-    deleteRuleMut.mutate(rule.id, {
-      onSuccess: () => showToast(`Quitaste ${capitalize(rule.value)}`),
+    setDeletingRule(null)
+  }
+
+  const confirmDeleteRule = () => {
+    if (!deletingRule || deleteRuleMut.isPending) return
+    const target = deletingRule
+    deleteRuleMut.reset()
+    deleteRuleMut.mutate(target.id, {
+      onSuccess: () => {
+        setDeletingRule(null)
+        showToast(`Quitaste ${capitalize(target.value)}`)
+      },
     })
   }
 
@@ -401,7 +438,7 @@ export default function CategoriesPage() {
     <MockActionPanel
       open={deletingCategory !== null}
       title="Eliminar categoría"
-      description={`¿Eliminar “${deletingCategory?.name ?? ''}”? Esta acción no se puede deshacer.`}
+      description={`¿Eliminar “${deletingCategory?.name ?? ''}”? También se eliminarán sus reglas y presupuestos asociados. Esta acción no se puede deshacer.`}
       submitLabel="Eliminar categoría"
       submitVariant="destructive"
       submitting={deleteCatMut.isPending}
@@ -417,6 +454,25 @@ export default function CategoriesPage() {
           {deleteCatMut.error instanceof Error
             ? deleteCatMut.error.message
             : 'No se pudo eliminar la categoría.'}
+        </p>
+      )}
+    </MockActionPanel>
+  )
+
+  const deleteRulePanel = (
+    <MockActionPanel
+      open={deletingRule !== null}
+      title="Eliminar regla"
+      description={`¿Eliminar la regla “${deletingRule?.value ?? ''}”? Los movimientos ya registrados no cambiarán.`}
+      submitLabel="Eliminar regla"
+      submitVariant="destructive"
+      submitting={deleteRuleMut.isPending}
+      onClose={closeDeleteRulePanel}
+      onSubmit={confirmDeleteRule}
+    >
+      {deleteRuleMut.error && (
+        <p role="alert" className="text-xs text-[var(--neg)]">
+          No se pudo eliminar la regla. Intenta de nuevo.
         </p>
       )}
     </MockActionPanel>
@@ -654,7 +710,7 @@ export default function CategoriesPage() {
                   {catRules.map((rule) => (
                     <span
                       key={rule.id}
-                      className="inline-flex min-h-[44px] items-center gap-1 rounded-full pl-4 pr-1 text-[13px] font-semibold"
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full pl-4 pr-0.5 text-[13px] font-semibold"
                       style={{
                         backgroundColor: tone.soft,
                         color: tone.ink,
@@ -672,7 +728,7 @@ export default function CategoriesPage() {
                           toggleRuleMut.reset()
                           toggleRuleMut.mutate(rule.id)
                         }}
-                        className="inline-flex min-h-[44px] items-center gap-1"
+                        className="inline-flex min-h-[44px] items-center gap-1 pr-1"
                         title={rule.isActive ? 'Pausar regla' : 'Activar regla'}
                       >
                         <span>{capitalize(rule.value)}</span>
@@ -682,8 +738,8 @@ export default function CategoriesPage() {
                         type="button"
                         aria-label={`Quitar ${rule.value}`}
                         disabled={deleteRuleMut.isPending}
-                        onClick={() => handleDeleteRule(rule)}
-                        className="grid h-9 w-9 place-items-center rounded-full hover:bg-[var(--well)] disabled:opacity-50"
+                        onClick={() => openDeleteRulePanel(rule)}
+                        className="grid h-11 w-11 place-items-center rounded-full hover:bg-[var(--well)] disabled:opacity-50"
                       >
                         ×
                       </button>
@@ -781,9 +837,11 @@ export default function CategoriesPage() {
         <p className="text-sm">
           {!testQuery.trim()
             ? 'Escribe un comercio y te digo dónde cae.'
-            : matchResult
-              ? `Va en ${matchResult.category.name} porque dice “${matchResult.rule.value}”.`
-              : 'Ninguna regla aplica. Se queda sin categoría.'}
+            : matchResult.status === 'match'
+              ? `Va en ${matchResult.category.name}${matchResult.kind === 'income' ? ' (ingreso)' : ''} porque dice “${matchResult.rule.value}”.`
+              : matchResult.status === 'ambiguous'
+                ? 'Hay más de una regla empatada. Se queda sin categoría hasta ajustar prioridad o texto.'
+                : 'Ninguna regla aplica. Se queda sin categoría.'}
         </p>
       </section>
 
@@ -879,7 +937,7 @@ export default function CategoriesPage() {
                   <button
                     type="button"
                     aria-label={`Quitar ${rule.value}`}
-                    onClick={() => handleDeleteRule(rule)}
+                    onClick={() => openDeleteRulePanel(rule)}
                     className="min-h-[44px] rounded-full px-3 text-xs font-semibold text-[var(--neg)] hover:bg-[var(--ros)]"
                   >
                     Eliminar
@@ -894,6 +952,7 @@ export default function CategoriesPage() {
       {categoryPanel}
       {deleteCategoryPanel}
       {rulePanel}
+      {deleteRulePanel}
     </div>
   )
 }

@@ -202,4 +202,97 @@ describe('RulesPage (unified route)', () => {
       'No se pudieron cargar las categorías y reglas.',
     )
   })
+
+  it('shows loading state while rules are pending', () => {
+    vi.mocked(useRules).mockReturnValue({
+      data: undefined,
+      isLoading: true,
+    } as ReturnType<typeof useRules>)
+    renderPage()
+
+    expect(screen.getByText('Cargando…')).toBeInTheDocument()
+    expect(screen.queryByText('Prueba una compra')).not.toBeInTheDocument()
+  })
+
+  it('requires value and category, trims value, and supports description + startsWith', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: /Transporte/i }))
+    await user.click(screen.getByRole('button', { name: 'Regla avanzada' }))
+    const dialog = screen.getByRole('dialog', { name: 'Crear regla' })
+
+    // Blank value does not submit
+    await user.type(within(dialog).getByRole('textbox', { name: 'Valor' }), '   ')
+    await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
+    expect(api.createRule).not.toHaveBeenCalled()
+
+    // Missing category does not submit
+    await user.clear(within(dialog).getByRole('textbox', { name: 'Valor' }))
+    await user.type(within(dialog).getByRole('textbox', { name: 'Valor' }), '  Nómina  ')
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Categoría destino' }),
+      '',
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
+    expect(api.createRule).not.toHaveBeenCalled()
+
+    // Complete with description + startsWith -> trimmed payload
+    await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Campo' }), 'description')
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Operador' }),
+      'startsWith',
+    )
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Categoría destino' }),
+      'transport',
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
+
+    await waitFor(() => expect(api.createRule).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.createRule).mock.calls[0][0]).toEqual({
+      field: 'description',
+      operator: 'startsWith',
+      value: 'Nómina',
+      categoryId: 'transport',
+      isActive: true,
+    })
+  })
+
+  it('keeps rejected rule creation open, invalidates only on retry, and surfaces toggle failure/retry', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.createRule)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(rules[0])
+    vi.mocked(api.toggleRule)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(undefined)
+    const queryClient = renderPage()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+    // Create rule fails -> stays open, no invalidation -> retry succeeds
+    await user.click(screen.getByRole('button', { name: 'Crear regla' }))
+    const dialog = screen.getByRole('dialog', { name: 'Crear regla' })
+    await user.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Categoría destino' }),
+      'food',
+    )
+    await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
+
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('No se pudo crear la regla')
+    expect(invalidate).not.toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
+    await waitFor(() => expect(api.createRule).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['rules'] }))
+
+    // Toggle rule fails -> alert shown -> retry clears alert and succeeds
+    await user.click(screen.getByRole('button', { name: /Transporte/i }))
+    const toggleBtn = screen.getByRole('button', { name: 'Desactivar regla UBER' })
+    await user.click(toggleBtn)
+    expect(await screen.findByRole('alert')).toHaveTextContent('No se pudo actualizar la regla')
+
+    await user.click(toggleBtn)
+    await waitFor(() => expect(api.toggleRule).toHaveBeenCalledTimes(2))
+  })
 })

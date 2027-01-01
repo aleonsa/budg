@@ -1,4 +1,5 @@
-import type { Category, Rule, Transaction } from '@/types'
+import { evaluateRules } from '@/lib/local-parser'
+import type { Category, CategoryKind, Rule, Transaction } from '@/types'
 
 export function normalizeRuleText(value: string): string {
   return value
@@ -9,46 +10,35 @@ export function normalizeRuleText(value: string): string {
     .replace(/\s+/g, ' ')
 }
 
-export interface RuleMatchResult {
-  rule: Rule
-  category: Category
-}
+export type RuleMatchResult =
+  | { status: 'match'; rule: Rule; category: Category; kind: CategoryKind }
+  | { status: 'ambiguous'; kind: CategoryKind }
+  | { status: 'none' }
 
 /**
- * Evaluate active categorization rules against a user-entered purchase/merchant query.
- * Respects operator (`startsWith` vs `contains`), accent-insensitive, breaking ties by
- * rule priority (ascending) then longest matched pattern.
+ * Evaluate active categorization rules using the exact same `evaluateRules` engine
+ * as CaptureSheet (priority ASC, value length DESC, startsWith before contains,
+ * ambiguity detection), checking expense rules first and income rules second.
  */
 export function matchRuleForQuery(
   query: string,
-  rules: Rule[],
-  categoryMap: Map<string, Category>,
-): RuleMatchResult | null {
-  const normalizedQuery = normalizeRuleText(query)
-  if (!normalizedQuery) return null
+  rules: readonly Rule[],
+  categories: readonly Category[],
+): RuleMatchResult {
+  if (!query.trim()) return { status: 'none' }
 
-  const active = [...rules]
-    .filter((r) => r.isActive && categoryMap.has(r.categoryId))
-    .sort((a, b) => {
-      const lenDiff = b.value.trim().length - a.value.trim().length
-      if (lenDiff !== 0) return lenDiff
-      return a.priority - b.priority
-    })
+  const categoryMap = new Map(categories.map((c) => [c.id, c]))
 
-  for (const rule of active) {
-    const needle = normalizeRuleText(rule.value)
-    if (!needle) continue
-    const matched =
-      rule.operator === 'startsWith'
-        ? normalizedQuery.startsWith(needle)
-        : normalizedQuery.includes(needle)
-    if (matched) {
-      const category = categoryMap.get(rule.categoryId)
-      if (category) return { rule, category }
+  for (const kind of ['expense', 'income'] as const) {
+    const res = evaluateRules(query, rules, categories, kind)
+    if (res.ambiguous) return { status: 'ambiguous', kind }
+    if (res.rule && res.categoryId) {
+      const category = categoryMap.get(res.categoryId)
+      if (category) return { status: 'match', rule: res.rule, category, kind }
     }
   }
 
-  return null
+  return { status: 'none' }
 }
 
 export interface MerchantSuggestion {

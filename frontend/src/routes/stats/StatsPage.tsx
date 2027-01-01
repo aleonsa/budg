@@ -47,6 +47,7 @@ interface PeriodData {
 const MONTH_LETTERS = ['E', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'] as const
 
 const monthOnlyFmt = new Intl.DateTimeFormat('es-MX', { month: 'long' })
+const monthYearFmt = new Intl.DateTimeFormat('es-MX', { month: 'long', year: 'numeric' })
 const shortDayMonthFmt = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short' })
 
 function formatStatAmount(cents: Cents): string {
@@ -65,6 +66,12 @@ function shiftMonth(monthKey: string, delta: number): string {
 function formatMonthOnly(monthKey: string): string {
   const [year, month] = monthKey.split('-').map(Number)
   return monthOnlyFmt.format(new Date(year, month - 1, 1))
+}
+
+function formatMonthForHero(monthKey: string, currentYear: string): string {
+  const [year, month] = monthKey.split('-').map(Number)
+  const d = new Date(year, month - 1, 1)
+  return String(year) !== currentYear ? monthYearFmt.format(d) : monthOnlyFmt.format(d)
 }
 
 function formatShortDayMonth(isoDate: string): string {
@@ -464,7 +471,11 @@ export default function StatsPage() {
   const max12BarCents = Math.max(1, ...rolling12Months.flatMap((m) => [m.income, m.expense]))
 
   const rangeTxs = inRange(historicalTransactions, range.start, range.end)
-  const prev = previousRange(range)
+  const prevMonthKey = shiftMonth(monthKey, -1)
+  const prev =
+    preset === 'month'
+      ? resolveRange('month', { anchor: currentDate, monthKey: prevMonthKey })
+      : previousRange(range)
   const prevTxs = inRange(historicalTransactions, prev.start, prev.end)
 
   const { income, expense, net } = sumPeriod(rangeTxs)
@@ -569,6 +580,9 @@ export default function StatsPage() {
   )
   const yieldYearToDate = sumYield(mxnYieldReconciliations, yearStart, currentDate)
   const yieldThisMonth = sumYield(mxnYieldReconciliations, monthStart, currentDate)
+  const yieldRangeEnd = range.end < currentDate ? range.end : currentDate
+  const yieldInSelectedRange =
+    range.start <= currentDate ? sumYield(mxnYieldReconciliations, range.start, yieldRangeEnd) : 0
   const yieldMonthlyEstimate = yieldAccounts
     .filter((account) => account.currency === 'MXN')
     .reduce((sum, account) => sum + estimateAccountYield(account, currentDate).monthly, 0)
@@ -615,18 +629,23 @@ export default function StatsPage() {
           .sort((a, b) => b.progress - a.progress)
   const topExceeded = exceededBudgets[0]
 
-  const monthOnly = formatMonthOnly(monthKey)
-  const prevMonthOnly = formatMonthOnly(shiftMonth(monthKey, -1))
+  const currentYear = currentDate.slice(0, 4)
+  const isFutureMonth = preset === 'month' && monthKey > currentMonthKey
+  const heroMonthLabel = formatMonthForHero(monthKey, currentYear)
+  const prevMonthLabel = formatMonthForHero(prevMonthKey, currentYear)
   const heroTitle =
     preset === 'month'
-      ? `${net >= 0 ? 'Te sobró en' : 'Te faltó en'} ${monthOnly}${monthKey === currentMonthKey ? ', hasta hoy' : ''}`
+      ? isFutureMonth
+        ? `Mes futuro sin movimientos (${heroMonthLabel})`
+        : `${net >= 0 ? 'Te sobró en' : 'Te faltó en'} ${heroMonthLabel}${monthKey === currentMonthKey ? ', hasta hoy' : ''}`
       : net >= 0
         ? 'Te sobró en el periodo'
         : 'Te faltó en el periodo'
   const netDiff = net - prevPeriod.net
-  const heroComparison =
-    preset === 'month'
-      ? `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más que en' : 'menos que en'} ${prevMonthOnly}`
+  const heroComparison = isFutureMonth
+    ? 'Aún no hay movimientos registrados'
+    : preset === 'month'
+      ? `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más que en' : 'menos que en'} ${prevMonthLabel}`
       : `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más' : 'menos'} que el periodo anterior`
 
   const isLiquidityRisk = includeDiscretionary
@@ -796,7 +815,7 @@ export default function StatsPage() {
                     setForecastHorizon(h)
                     setScrubDay((prevIdx) => Math.min(prevIdx, h))
                   }}
-                  className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                  className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
                     forecastHorizon === h
                       ? 'bg-[var(--fg)] text-[var(--inv)]'
                       : 'bg-[var(--ctrl)] text-[var(--fg)]'
@@ -810,7 +829,7 @@ export default function StatsPage() {
                 aria-pressed={includeDiscretionary}
                 onClick={() => setIncludeDiscretionary((v) => !v)}
                 title="Comparar compromisos con ingreso y gasto promedio de los últimos 90 días"
-                className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
                   includeDiscretionary
                     ? 'bg-[var(--piz)] text-[var(--pizi)]'
                     : 'bg-[var(--ctrl)] text-[var(--mut)]'
@@ -1011,10 +1030,15 @@ export default function StatsPage() {
               {biggestJump.topTx ? ` (${biggestJump.topTx})` : ''}.
             </p>
           )}
-          {yieldThisMonth > 0 && (
+          {yieldInSelectedRange > 0 && (
             <p>
-              Ahorro te dio <strong>{formatStatAmount(yieldThisMonth)}</strong> de rendimiento este
-              mes.
+              Ahorro te dio <strong>{formatStatAmount(yieldInSelectedRange)}</strong> de rendimiento{' '}
+              {preset === 'month' && monthKey === currentMonthKey
+                ? 'este mes'
+                : preset === 'month'
+                  ? `en ${heroMonthLabel}`
+                  : 'en este periodo'}
+              .
             </p>
           )}
         </div>
@@ -1068,7 +1092,7 @@ export default function StatsPage() {
               type="button"
               aria-pressed={preset === option.id}
               onClick={() => setPreset(option.id)}
-              className={`min-h-[38px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
+              className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
                 preset === option.id
                   ? 'bg-[var(--fg)] text-[var(--inv)]'
                   : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]'
@@ -1087,7 +1111,7 @@ export default function StatsPage() {
                 type="button"
                 aria-label="Mes anterior"
                 onClick={() => setMonthKey((month) => shiftMonth(month, -1))}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1105,7 +1129,7 @@ export default function StatsPage() {
                 type="button"
                 aria-label="Mes siguiente"
                 onClick={() => setMonthKey((month) => shiftMonth(month, 1))}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
               >
                 <ChevronRight className="h-4 w-4" aria-hidden="true" />
               </button>
