@@ -812,4 +812,26 @@ describe('AccountsPage', () => {
       '$7,777.78',
     )
   })
+
+  it('A2-7 & A2-11: surfaces loading/error state for recent movements and displays credit limit on card', () => {
+    state.accounts.data = [credit({ creditLimit: 2_000_000, availableCredit: 1_500_000 })]
+    state.transactions = { data: [], isLoading: false, isError: true }
+
+    const { rerender } = renderPage()
+
+    expect(screen.getByText(/Disp\. \$15,000 \/ \$20,000/)).toBeInTheDocument()
+    const recent = screen.getByRole('region', { name: 'Lo último en Tarjeta Oro' })
+    expect(within(recent).getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar los movimientos recientes.',
+    )
+    expect(within(recent).queryByText('Sin movimientos recientes.')).not.toBeInTheDocument()
+
+    state.transactions = { data: [], isLoading: true, isError: false }
+    rerender(
+      <MemoryRouter>
+        <AccountsPage />
+      </MemoryRouter>,
+    )
+    expect(within(recent).getByRole('status')).toHaveTextContent('Cargando movimientos…')
+  })
 })

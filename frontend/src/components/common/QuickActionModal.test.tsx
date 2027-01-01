@@ -949,4 +949,46 @@ describe('QuickActionModal', () => {
     })
     expect(await screen.findByRole('status')).toHaveTextContent(/No se pudo guardar/i)
   })
+
+  it('46-opus-r6 menor 1: does not show "No se pudo guardar" toast on late 429 when an earlier network failure kept the attempt uncertain', async () => {
+    const client = createTestClient(FREQUENT_TRANSACTIONS)
+    let rejectRetry!: (err: Error) => void
+    createTransactionMock
+      .mockRejectedValueOnce(new Error('Failed to fetch'))
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectRetry = reject
+          }),
+      )
+
+    useQuickActionStore.getState().openQuickAction('movement')
+    renderWithClient(client)
+
+    // 1. First submit fails with network error -> attempt stays uncertain
+    fireEvent.click(screen.getByRole('button', { name: /Cafetería/ }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledTimes(1)
+    })
+    expect(useQuickActionStore.getState().uncertainAttempt?.status).toBe('uncertain')
+
+    // 2. Retry stays slow -> close sheet -> late 429 arrives -> attempt MUST stay uncertain and NOT toast "No se pudo guardar"
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }))
+    await waitFor(() => {
+      expect(createTransactionMock).toHaveBeenCalledTimes(2)
+    })
+    act(() => {
+      vi.advanceTimersByTime(4_100)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+    vi.useRealTimers()
+
+    await act(async () => {
+      rejectRetry(new Error('Request failed: 429'))
+    })
+
+    expect(useQuickActionStore.getState().uncertainAttempt?.status).toBe('uncertain')
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
 })

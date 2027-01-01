@@ -134,6 +134,10 @@ describe('FilterBar', () => {
     expect(screen.queryByRole('button', { name: 'Nómina' })).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Transferencias' }))
+    expect(screen.getByRole('button', { name: 'Transferencias' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
     await user.click(screen.getByRole('button', { name: 'Cuenta Nómina · 1234' }))
     await user.click(screen.getByRole('button', { name: 'Alimentos' }))
     expect(useTransactionFilters.getState()).toMatchObject({

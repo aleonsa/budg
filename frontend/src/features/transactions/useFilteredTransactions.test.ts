@@ -234,4 +234,18 @@ describe('useFilteredTransactions', () => {
     rerender()
     expect(result.current.filtered.map((tx) => tx.id)).toEqual([])
   })
+
+  it('A1-5: keeps current month filter when search yields no active chips (1-char or stopword)', () => {
+    setFilters({ month: '2026-07', search: 'a' })
+    const { result } = renderHook(() => useFilteredTransactions(transactions))
+
+    expect(result.current.activeChips).toHaveLength(0)
+    expect(result.current.filtered.map((tx) => tx.id)).not.toContain('old')
+    expect(result.current.filtered.map((tx) => tx.id)).toEqual([
+      'groceries',
+      'coffee',
+      'salary',
+      'transfer',
+    ])
+  })
 })

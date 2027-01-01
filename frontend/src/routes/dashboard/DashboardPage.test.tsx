@@ -712,4 +712,29 @@ describe('DashboardPage', () => {
 
     expect(screen.queryByRole('link', { name: /Archivada/ })).not.toBeInTheDocument()
   })
+
+  it('33-opus-p4r3 s1 & s3: ignores superseded monthly global budget when a newer weekly global applies and keeps day-1 slider full-width', () => {
+    vi.setSystemTime(new Date(2026, 6, 1, 12)) // 2026-07-01 (day 1)
+    state.budgets.data = [
+      {
+        id: 'bud-global-old-monthly',
+        categoryId: null,
+        amount: 1_000_000,
+        period: 'monthly',
+        startDate: '2026-01-01',
+      },
+      {
+        id: 'bud-global-new-weekly',
+        categoryId: null,
+        amount: 200_000,
+        period: 'weekly',
+        startDate: '2026-07-01',
+      },
+    ]
+    renderPage()
+
+    expect(screen.queryByText(/de tu ritmo/)).not.toBeInTheDocument()
+    const slider = screen.getByRole('slider', { name: 'Día del mes' })
+    expect(slider).toHaveClass('w-full')
+  })
 })

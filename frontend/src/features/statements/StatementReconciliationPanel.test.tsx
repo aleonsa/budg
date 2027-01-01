@@ -430,6 +430,40 @@ describe('StatementReconciliationPanel', () => {
     expect(screen.getByText('2 de 2 movimientos cuadran')).toBeInTheDocument()
   })
 
+  it('66-opus-a3r2 menor: includes unmatched in-period transfer in the bank discrepancy amount', async () => {
+    const withTransferOnlyInBudg = reconciliation()
+    withTransferOnlyInBudg.statement.warnings = []
+    withTransferOnlyInBudg.movements = withTransferOnlyInBudg.movements.filter(
+      (m) => m.status === 'matched',
+    )
+    withTransferOnlyInBudg.onlyInBudg = [
+      {
+        id: 'tx-transfer-only',
+        type: 'transfer',
+        amount: 50_000,
+        date: '2026-07-02',
+        description: 'Pago duplicado',
+      },
+    ]
+    withTransferOnlyInBudg.summary = {
+      matched: 1,
+      missing: 0,
+      installmentsMatched: 0,
+      installmentsUnmatched: 0,
+      onlyInBudg: 1,
+      missingCharges: 0,
+      missingCredits: 0,
+    }
+    vi.mocked(api.reconcileStatement).mockResolvedValue(withTransferOnlyInBudg)
+    renderPanel()
+    await uploadPdf()
+
+    expect(await screen.findByText('$500.00')).toBeInTheDocument()
+    expect(
+      screen.getByText('Revisa mensualidades, sobrantes del periodo o totales del PDF'),
+    ).toBeInTheDocument()
+  })
+
   it('shows readable upload errors', async () => {
     vi.mocked(api.reconcileStatement).mockRejectedValue(
       new Error('Por ahora solo se soportan estados de cuenta de tarjeta Banamex.'),

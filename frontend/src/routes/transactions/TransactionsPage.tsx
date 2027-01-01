@@ -564,9 +564,12 @@ function TransactionsContent({
     { disabledChipKeys },
   )
 
-  const hasSearch = Boolean(filters.search.trim())
+  const hasActiveSearch = Boolean(filters.search.trim()) && activeChips.length > 0
   const hasAnyFilter =
-    hasSearch || filters.type !== 'all' || Boolean(filters.accountId) || Boolean(filters.categoryId)
+    hasActiveSearch ||
+    filters.type !== 'all' ||
+    Boolean(filters.accountId) ||
+    Boolean(filters.categoryId)
 
   const refToday = today()
   const expenses = filtered.filter((t) => t.type === 'expense')

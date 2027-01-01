@@ -344,11 +344,44 @@ describe('FabChat', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.transactions })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.dashboard })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.accounts })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.categories })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.rules })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.loans })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.budgets })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.savingsGoals })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.savingsOverview })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.recurringTransactions })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.msiPurchases })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.yieldReconciliations })
+  })
+
+  it('A4-5: disables confirmation button and alerts when pending confirmation has expired', () => {
+    useAgentStore.setState({
+      turns: [
+        {
+          id: 'a-exp',
+          role: 'assistant',
+          content: '¿Confirmas Pizza?',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            token: 'tok-expired',
+            resolution: 'pending',
+            data: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+          },
+        },
+      ],
+      pendingConfirmation: {
+        toolName: 'create_transaction',
+        token: 'tok-expired',
+        expiresAt: new Date(Date.now() - 60_000),
+        proposal: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+      },
+    })
+
+    renderWithProviders()
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Esta propuesta expiró. Pídelo de nuevo.')
+    expect(screen.getByRole('button', { name: 'Registrar' })).toBeDisabled()
   })
 })

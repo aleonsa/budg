@@ -222,18 +222,16 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
   )
 
-  // B3 + m12 + n4: Use global monthly if present; otherwise select each category's MOST RECENT
-  // applicable budget first (matching BudgetsPage) and keep only those whose active period is monthly.
-  const applicableMonthlyGlobalUntil = useMemo(
-    () =>
-      monthCtx.isFutureMonth
-        ? undefined
-        : selectApplicableBudgets(
-            untilBudgetProgress.filter((b) => b.categoryId === null && b.period === 'monthly'),
-            untilIso,
-          )[0],
-    [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
-  )
+  // B3 + m12 + n4 + s1: Select the MOST RECENT applicable global budget first (matching BudgetsPage)
+  // and use it for monthly pace only if its period is monthly; otherwise fall through to category monthly budgets.
+  const applicableMonthlyGlobalUntil = useMemo(() => {
+    if (monthCtx.isFutureMonth) return undefined
+    const latestGlobal = selectApplicableBudgets(
+      untilBudgetProgress.filter((b) => b.categoryId === null),
+      untilIso,
+    )[0]
+    return latestGlobal?.period === 'monthly' ? latestGlobal : undefined
+  }, [untilBudgetProgress, monthCtx.isFutureMonth, untilIso])
 
   const applicableMonthlyCategoryUntil = useMemo(
     () => applicableCategoryBudgetsUntil.filter((b) => b.period === 'monthly'),

@@ -291,7 +291,7 @@ export function DailySpendingView({
     const rect = event.currentTarget.getBoundingClientRect()
     if (rect.width <= 0) return
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-    const nextDay = Math.min(clampedMaxDay, Math.max(1, Math.floor(ratio * clampedMaxDay) + 1))
+    const nextDay = Math.min(clampedMaxDay, Math.max(1, Math.floor(ratio * daysInMonth) + 1))
     onSelectDay(nextDay)
   }
 
@@ -455,9 +455,8 @@ export function DailySpendingView({
           onPointerCancel={() => {
             draggingRef.current = false
           }}
-          className="absolute inset-y-0 left-0 m-0 h-full cursor-ew-resize opacity-0"
+          className="absolute inset-0 m-0 h-full w-full cursor-ew-resize opacity-0"
           style={{
-            width: `${(clampedMaxDay / daysInMonth) * 100}%`,
             touchAction: 'pan-y',
           }}
         />

@@ -242,9 +242,12 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
           const accepted = useQuickActionStore
             .getState()
             .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+          const settledStatus =
+            useQuickActionStore.getState().attempts[payload.idempotencyKey]?.status
           if (
             accepted &&
             outcome === 'client_error' &&
+            settledStatus === 'rejected' &&
             wasSlowClosed &&
             !useQuickActionStore.getState().isOpen
           ) {
@@ -308,9 +311,12 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
         const accepted = useQuickActionStore
           .getState()
           .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+        const settledStatus =
+          useQuickActionStore.getState().attempts[payload.idempotencyKey]?.status
         if (
           accepted &&
           outcome === 'client_error' &&
+          settledStatus === 'rejected' &&
           wasSlowClosed &&
           !useQuickActionStore.getState().isOpen
         ) {
