@@ -14,6 +14,7 @@ import { useTransactionFilters } from '@/stores/transactionFilters'
 import type { TransactionFilterType } from '@/stores/transactionFilters'
 import type { Account, Category } from '@/types'
 import { cn } from '@/lib/utils'
+import { capitalizeFirst } from '@/lib/date'
 
 const TYPE_TABS: { label: string; value: TransactionFilterType }[] = [
   { label: 'Todos', value: 'all' },
@@ -331,7 +332,7 @@ function MonthSelector({ value, onChange }: { value: string; onChange: (m: strin
       >
         <ChevronLeft className="h-4 w-4" aria-hidden="true" />
       </button>
-      <span className="text-[13px] font-semibold capitalize text-[var(--fg)]">{label}</span>
+      <span className="text-[13px] font-semibold text-[var(--fg)]">{capitalizeFirst(label)}</span>
       <button
         type="button"
         aria-label="Mes siguiente"

@@ -562,7 +562,7 @@ export default function AccountsPage() {
           </h1>
           <ChatTriggerButton className="sm:hidden" />
         </header>
-        <div className="flex h-64 items-center justify-center">
+        <div role="status" className="flex h-64 items-center justify-center">
           <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
       </div>
@@ -578,7 +578,10 @@ export default function AccountsPage() {
           </h1>
           <ChatTriggerButton className="sm:hidden" />
         </header>
-        <div role="alert" className="py-10 text-center text-sm text-[var(--neg)]">
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
           No se pudieron cargar las cuentas.
         </div>
       </div>

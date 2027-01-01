@@ -4,6 +4,7 @@ import { Card, Button } from '@/components/ui'
 import { Amount } from '@/components/common/Amount'
 import { CategoryIcon } from '@/components/common/CategoryIcon'
 import { formatMoney, formatMoneyCompact } from '@/lib/format'
+import { capitalizeFirst } from '@/lib/date'
 import { cn } from '@/lib/utils'
 import type { Category, Cents, Transaction, TransactionType } from '@/types'
 
@@ -185,9 +186,9 @@ export function CalendarView({
             <ChevronLeft className="h-4 w-4" />
           </Button>
 
-          <div className="flex items-center gap-1.5 text-sm font-semibold capitalize text-[var(--fg)]">
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-[var(--fg)]">
             <CalendarIcon className="h-4 w-4 text-[var(--pos)]" aria-hidden="true" />
-            <span>{monthLabel}</span>
+            <span>{capitalizeFirst(monthLabel)}</span>
           </div>
 
           <Button
@@ -380,8 +381,10 @@ export function CalendarView({
       <Card className="space-y-2.5 rounded-[20px] border-0 bg-[var(--surf)] p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <p className="text-sm font-semibold capitalize">{formatDayFullLabel(selectedDate)}</p>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm font-semibold text-[var(--fg)]">
+              {capitalizeFirst(formatDayFullLabel(selectedDate))}
+            </p>
+            <p className="text-xs text-[var(--mut)]">
               {selectedDayTxs.length} {selectedDayTxs.length === 1 ? 'movimiento' : 'movimientos'}
             </p>
           </div>
@@ -400,11 +403,11 @@ export function CalendarView({
         </div>
 
         {selectedDayTxs.length === 0 ? (
-          <p className="rounded-lg bg-muted/30 p-3 text-center text-xs text-muted-foreground">
+          <p className="rounded-[14px] bg-[var(--ctrl)]/60 p-3 text-center text-xs text-[var(--mut)]">
             Sin movimientos registrados este día.
           </p>
         ) : (
-          <div className="space-y-2 divide-y divide-border/50">
+          <div className="space-y-2 divide-y divide-[var(--line)]/50">
             {selectedDayTxs.map((tx) => {
               const category = tx.categoryId ? categories.get(tx.categoryId) : undefined
               const isIncome = tx.type === 'income'

@@ -16,7 +16,8 @@ import {
 } from '@/lib/yield'
 import type { Account, Category, YieldReconciliation } from '@/types'
 
-const selectClass = 'h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px]'
+const selectClass =
+  'h-11 min-h-[44px] w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20'
 const MONEY_PATTERN = /^-?\d+(?:\.\d{1,2})?$/
 
 function centsToInput(cents: number): string {
@@ -152,7 +153,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
         description={account.name}
         onClose={onClose}
       >
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-[var(--mut)]">
           Activa el seguimiento de saldo de esta cuenta para poder conciliar rendimientos.
         </p>
       </MockActionPanel>
@@ -168,7 +169,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
         description={account.name}
         onClose={onClose}
       >
-        <div className="space-y-1 text-xs">
+        <div className="space-y-1 text-xs text-[var(--fg)]">
           <p>
             Rendimiento registrado: <strong>{money(lastResult.yield)}</strong>
           </p>
@@ -176,7 +177,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
           <p>Saldo en budg: {money(lastResult.balanceAfter)}</p>
           {lastResult.allocations.length > 0 && (
             <div className="pt-1">
-              <p className="text-muted-foreground">{money(distributed)} repartidos a tus metas:</p>
+              <p className="text-[var(--mut)]">{money(distributed)} repartidos a tus metas:</p>
               {lastResult.allocations.map((allocation) => (
                 <p key={allocation.goalId}>
                   · {goalNames.get(allocation.goalId) ?? 'Meta'}: +{money(allocation.amount)}
@@ -204,9 +205,9 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
       onClose={onClose}
       onSubmit={submit}
     >
-      <div className="rounded-lg bg-muted p-2.5 text-[11px] text-muted-foreground">
+      <div className="rounded-[14px] bg-[var(--ctrl)] p-3 text-xs text-[var(--mut)]">
         <p>
-          Saldo en budg: <span className="font-medium text-foreground">{money(balance)}</span>
+          Saldo en budg: <span className="font-semibold text-[var(--fg)]">{money(balance)}</span>
         </p>
         <p>
           Tasa{' '}
@@ -218,7 +219,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <Label htmlFor="yield-bank-balance">Saldo en el banco</Label>
           <Input
@@ -243,11 +244,13 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
       </div>
 
       {bankValid && (
-        <p className="text-xs">
+        <p className="text-xs text-[var(--fg)]">
           Diferencia:{' '}
           <span
             className={
-              difference >= 0 ? 'text-[hsl(var(--color-green))]' : 'text-[hsl(var(--color-red))]'
+              difference >= 0
+                ? 'font-semibold text-[var(--pos)]'
+                : 'font-semibold text-[var(--neg)]'
             }
           >
             {difference >= 0 ? '+' : ''}
@@ -257,19 +260,19 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
       )}
 
       {bankValid && suggestion.suspicious && difference > 0 && (
-        <p role="alert" className="text-xs text-[hsl(var(--color-yellow))]">
+        <p role="alert" className="text-xs text-[var(--warn)]">
           La diferencia es mucho mayor que el rendimiento estimado. ¿Hubo depósitos o retiros sin
           registrar? Ajusta cuánto es rendimiento; el resto queda como ajuste.
         </p>
       )}
       {bankValid && difference < 0 && (
-        <p className="text-xs text-muted-foreground">
+        <p className="text-xs text-[var(--mut)]">
           El saldo bajó: se registrará como ajuste, sin rendimiento.
         </p>
       )}
 
       {bankValid && difference > 0 && (
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
             <Label htmlFor="yield-amount">Rendimiento</Label>
             <Input
@@ -301,16 +304,16 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
         </div>
       )}
       {bankValid && adjustment !== 0 && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-[11px] text-[var(--mut)]">
           Ajuste (no cuenta como ingreso): {money(adjustment)}
         </p>
       )}
 
       {latest && (
-        <div className="space-y-1 border-t border-border pt-2">
-          <p className="text-xs font-medium">Última conciliación</p>
+        <div className="space-y-1 border-t border-[var(--line)] pt-2">
+          <p className="text-xs font-semibold text-[var(--fg)]">Última conciliación</p>
           <div className="flex items-center justify-between gap-2 text-[11px]">
-            <span className="text-muted-foreground">
+            <span className="text-[var(--mut)]">
               {formatDate(latest.date)} · rendimiento {money(latest.yield)}
               {latest.adjustment !== 0 && ` · ajuste ${money(latest.adjustment)}`}
             </span>
@@ -324,7 +327,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
             </Button>
           </div>
           {undo.error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p role="alert" className="text-xs text-[var(--neg)]">
               {undo.error.message}
             </p>
           )}
@@ -332,7 +335,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
       )}
 
       {(formError || reconcile.error) && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-xs text-[var(--neg)]">
           {formError || reconcile.error?.message}
         </p>
       )}

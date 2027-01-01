@@ -18,7 +18,7 @@ import {
   selectApplicableBudgets,
 } from '@/lib/budget-period'
 import { accountCardBackground } from '@/lib/colors'
-import { today } from '@/lib/date'
+import { capitalizeFirst, today } from '@/lib/date'
 import { formatMoney, formatMoneyWhole } from '@/lib/format'
 import { parseCaptureText } from '@/lib/local-parser'
 import { cn } from '@/lib/utils'
@@ -504,7 +504,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
       <div className="mx-auto max-w-2xl lg:max-w-[1120px] lg:pt-4">
         {topBar}
         <h1 className="sr-only">Inicio</h1>
-        <div className="flex h-64 items-center justify-center">
+        <div role="status" className="flex h-64 items-center justify-center">
           <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
       </div>
@@ -513,10 +513,13 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
 
   if (isError) {
     return (
-      <div className="mx-auto max-w-2xl lg:max-w-[1120px] lg:pt-4">
+      <div className="mx-auto max-w-2xl space-y-4 lg:max-w-[1120px] lg:pt-4">
         {topBar}
         <h1 className="sr-only">Inicio</h1>
-        <div role="alert" className="py-10 text-center text-sm text-[var(--neg)]">
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
           No se pudo cargar el inicio.
         </div>
       </div>
@@ -611,8 +614,8 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
                     <ChevronLeft className="h-5 w-5" aria-hidden="true" />
                   </button>
                   <div className="flex items-center gap-2 text-center">
-                    <span className="text-sm font-semibold capitalize text-[var(--fg)]">
-                      {monthCtx.fullLabel}
+                    <span className="text-sm font-semibold text-[var(--fg)]">
+                      {capitalizeFirst(monthCtx.fullLabel)}
                     </span>
                     {monthOffset !== 0 && (
                       <button
