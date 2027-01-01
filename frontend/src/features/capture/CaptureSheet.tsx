@@ -233,15 +233,18 @@ const TRANSFER_DATE_PATTERNS: readonly RegExp[] = [
 const TRANSFER_AMOUNT_RE =
   /(?:^|\s)(?:de\s+)?\$?\d[\d,]*(?:\.\d+)?(?:\s*(?:mil|k))?(?:\s*(?:pesos?|mxn|usd))?(?=\s|$)/g
 
+const TRANSFER_PREP_WRAPPER_RE =
+  /\b(a|hacia|para|de|desde)\s+(?:(?:la|el|mi|mis|tu|su)\s+)?(?:(?:cuenta|tarjeta)\s+de(?:\s+(?:la|el|mi|mis|tu|su))?|(?:cuenta|tarjeta)(?:\s+(?:la|el|mi|mis|tu|su))?|(?:la|el|mi|mis|tu|su))\b/g
+
 function matchUniqueTransferAccount(
   rawFragment: string,
   accounts: readonly Account[],
 ): Account | null {
   const cleaned = normalizeText(rawFragment)
-    .replace(/^(?:(?:la|el|mi|mis|cuenta|tarjeta|de)\s+)+/g, '')
+    .replace(/^(?:(?:la|el|mi|mis|tu|su|cuenta|tarjeta|de)\s+)+/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  if (!cleaned) return null
+  if (!cleaned || /^(?:cuenta|tarjeta)$/.test(cleaned)) return null
 
   const exactName = accounts.filter((a) => normalizeText(a.name) === cleaned)
   if (exactName.length === 1) return exactName[0]
@@ -262,7 +265,7 @@ function matchUniqueTransferAccount(
     const savings = accounts.filter((a) => isAccountSavingsLike(a))
     return savings.length === 1 ? savings[0] : null
   }
-  if (/^(?:credito|tarjeta)$/.test(cleaned)) {
+  if (/^credito$/.test(cleaned)) {
     const credits = accounts.filter((a) => a.type === 'credit')
     return credits.length === 1 ? credits[0] : null
   }
@@ -311,32 +314,53 @@ function parseTransferInitialText(
     amountStripped = true
     return ' '
   })
-  cleaned = cleaned.replace(/\s+/g, ' ').trim()
+
+  // Strip determiners and "(cuenta|tarjeta) de" wrappers after directional prepositions
+  // before splitting clauses so "a mi cuenta de ahorro" becomes "a ahorro", not "a [cuenta] de [ahorro]".
+  cleaned = cleaned
+    .replace(/\bdel\b/g, 'de el')
+    .replace(/\bal\b/g, 'a el')
+    .replace(TRANSFER_PREP_WRAPPER_RE, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
 
   let fromRaw: string | null = null
   let toRaw: string | null = null
+  let unparsedRemainder = false
 
-  const fromThenTo = cleaned.match(/^(?:de|desde)\s+(.+?)\s+(?:a|hacia|para)\s+(.+)$/)
-  const toThenFrom = cleaned.match(/^(?:a|hacia|para)\s+(.+?)\s+(?:de|desde)\s+(.+)$/)
-  const fromOnly = cleaned.match(/^(?:de|desde)\s+(.+)$/)
-  const toOnly = cleaned.match(/^(?:a|hacia|para)\s+(.+)$/)
+  const fromPrepCount = (cleaned.match(/\b(?:de|desde)\b/g) ?? []).length
+  const toPrepCount = (cleaned.match(/\b(?:a|hacia|para)\b/g) ?? []).length
 
-  if (fromThenTo) {
-    fromRaw = fromThenTo[1]
-    toRaw = fromThenTo[2]
-  } else if (toThenFrom) {
-    toRaw = toThenFrom[1]
-    fromRaw = toThenFrom[2]
-  } else if (fromOnly) {
-    fromRaw = fromOnly[1]
-  } else if (toOnly) {
-    toRaw = toOnly[1]
+  if (cleaned !== '') {
+    if (fromPrepCount > 1 || toPrepCount > 1) {
+      // Ambiguous clause boundaries (extra "de"/"a" inside text) — never guess or invert.
+      unparsedRemainder = true
+    } else {
+      const fromThenTo = cleaned.match(/^(?:de|desde)\s+(.+?)\s+(?:a|hacia|para)\s+(.+)$/)
+      const toThenFrom = cleaned.match(/^(?:a|hacia|para)\s+(.+?)\s+(?:de|desde)\s+(.+)$/)
+      const fromOnly = cleaned.match(/^(?:de|desde)\s+(.+)$/)
+      const toOnly = cleaned.match(/^(?:a|hacia|para)\s+(.+)$/)
+
+      if (fromThenTo) {
+        fromRaw = fromThenTo[1]
+        toRaw = fromThenTo[2]
+      } else if (toThenFrom) {
+        toRaw = toThenFrom[1]
+        fromRaw = toThenFrom[2]
+      } else if (fromOnly) {
+        fromRaw = fromOnly[1]
+      } else if (toOnly) {
+        toRaw = toOnly[1]
+      } else {
+        unparsedRemainder = true
+      }
+    }
   }
 
   let fromAccountId = fromRaw ? (matchUniqueTransferAccount(fromRaw, accounts)?.id ?? null) : null
   let toAccountId = toRaw ? (matchUniqueTransferAccount(toRaw, accounts)?.id ?? null) : null
-  let ambiguousFrom = Boolean(fromRaw && !fromAccountId)
-  let ambiguousTo = Boolean(toRaw && !toAccountId)
+  let ambiguousFrom = unparsedRemainder || Boolean(fromRaw && !fromAccountId)
+  let ambiguousTo = unparsedRemainder || Boolean(toRaw && !toAccountId)
 
   if (fromAccountId && toAccountId && fromAccountId === toAccountId) {
     fromAccountId = null
