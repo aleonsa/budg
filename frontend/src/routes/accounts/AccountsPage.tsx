@@ -191,6 +191,7 @@ function CreditCardSelectedDetails({
         cycles.open.startDate,
         cycles.open.endDate,
         refToday,
+        statements,
       )
     : 0
   const unpaidRemainder = statements

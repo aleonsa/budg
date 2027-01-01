@@ -430,14 +430,14 @@ describe('CreditCardDetailPage', () => {
     )
   })
 
-  it('A3-1: paying Todo splits statement remainder and excess into two idempotent transfers so open cycle updates', async () => {
-    state.statements = [statement] // remainder = $300 (30_000)
+  it('A3-1: paying Todo sends a single linked transfer and subtracts overpayment excess from open-cycle estimate', async () => {
+    state.statements = [statement] // statementBalance = $400, paidAmount = $100 -> remainder = $300
     state.accounts = [
       { ...credit, balanceTrackingEnabled: true }, // total debt = $800 (80_000)
       { ...debit, balanceTrackingEnabled: true },
     ]
     const user = userEvent.setup()
-    renderPage()
+    const { unmount } = renderPage()
 
     await user.click(screen.getByRole('button', { name: /Todo/ }))
     await user.click(screen.getByRole('button', { name: 'Registrar pago de $800.00' }))
@@ -446,24 +446,43 @@ describe('CreditCardDetailPage', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Registrar pago' }))
     await flushMutation()
 
-    expect(api.createTransaction).toHaveBeenCalledTimes(2)
-    expect(api.createTransaction).toHaveBeenNthCalledWith(
-      1,
+    // Single transfer matching bank PDF 1-to-1 (no split, no partial failure)
+    expect(api.createTransaction).toHaveBeenCalledTimes(1)
+    expect(api.createTransaction).toHaveBeenCalledWith(
       expect.objectContaining({
         creditCardStatementId: 'statement-1',
-        amount: 30_000,
+        amount: 80_000,
         type: 'transfer',
+        description: 'Pago Tarjeta Oro',
       }),
       { idempotencyKey: expect.any(String) },
     )
-    expect(api.createTransaction).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        creditCardStatementId: undefined,
-        amount: 50_000,
+    unmount()
+
+    // After server records that single $800 payment linked to statement-1:
+    // paidAmount = 90_000 ($500 excess over $400), debt = $0 -> open-cycle estimate drops from $175 to $0.00
+    state.accounts = [
+      { ...credit, availableCredit: 100_000, balanceTrackingEnabled: true },
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    state.statements = [{ ...statement, paidAmount: 90_000, status: 'paid' }]
+    state.transactions.push(
+      transaction({
+        id: 'pay-all-1',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
         type: 'transfer',
+        amount: 80_000,
+        date: '2026-07-22',
+        description: 'Pago Tarjeta Oro',
       }),
-      { idempotencyKey: expect.stringMatching(/-excess$/) },
+    )
+
+    renderPage()
+    expect(screen.getByText('Debes hoy').nextElementSibling).toHaveTextContent('$0.00')
+    expect(screen.getByText('Saldo estimado al corte').previousElementSibling).toHaveTextContent(
+      '$0.00',
     )
   })
 

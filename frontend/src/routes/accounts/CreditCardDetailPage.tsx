@@ -160,6 +160,7 @@ export default function CreditCardDetailPage() {
     cycles.open.startDate,
     cycles.open.endDate,
     refToday,
+    statements,
   )
   const previousEstimate = Math.max(
     0,
@@ -207,54 +208,13 @@ export default function CreditCardDetailPage() {
     mutationFn: async () => {
       const source = debitAccounts.find((item) => item.id === sourceAccountId)
       if (!account || !source) throw new Error('missing account')
-      const enteredCents = toCents(paymentAmount)
-      const targetStatement = selectedStatementId
-        ? unpaidStatements.find((st) => st.id === selectedStatementId)
-        : undefined
-      const statementRemaining = targetStatement
-        ? Math.max(0, targetStatement.statementBalance - targetStatement.paidAmount)
-        : 0
-
-      // Split payments exceeding the remaining statement balance so the statement portion settles
-      // the cut and the excess is posted unlinked to reduce the open cycle estimate cleanly.
-      if (targetStatement && statementRemaining > 0 && enteredCents > statementRemaining) {
-        await api.createTransaction(
-          {
-            accountId: source.id,
-            transferToAccountId: account.id,
-            creditCardStatementId: targetStatement.id,
-            type: 'transfer',
-            amount: statementRemaining,
-            categoryId: null,
-            date: today(),
-            description: `Pago ${account.name}`,
-            affectsBalance: true,
-          },
-          { idempotencyKey: paymentIdempotencyKey },
-        )
-        return api.createTransaction(
-          {
-            accountId: source.id,
-            transferToAccountId: account.id,
-            creditCardStatementId: undefined,
-            type: 'transfer',
-            amount: enteredCents - statementRemaining,
-            categoryId: null,
-            date: today(),
-            description: `Abono adelantado ${account.name}`,
-            affectsBalance: true,
-          },
-          { idempotencyKey: `${paymentIdempotencyKey}-excess` },
-        )
-      }
-
       return api.createTransaction(
         {
           accountId: source.id,
           transferToAccountId: account.id,
           creditCardStatementId: selectedStatementId || undefined,
           type: 'transfer',
-          amount: enteredCents,
+          amount: toCents(paymentAmount),
           categoryId: null,
           date: today(),
           description: `Pago ${account.name}`,

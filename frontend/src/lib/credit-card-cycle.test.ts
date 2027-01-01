@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Transaction } from '@/types'
+import type { CreditCardStatement, Transaction } from '@/types'
 import { getCreditCardCycles, sumCycleTransactions } from './credit-card-cycle'
 
 const transaction = (overrides: Partial<Transaction>): Transaction => ({
@@ -80,5 +80,57 @@ describe('sumCycleTransactions', () => {
     expect(
       sumCycleTransactions(transactions, 'credit-1', '2026-07-13', '2026-08-12', '2026-07-22'),
     ).toBe(19_000)
+  })
+
+  it('A3-1: subtracts statement overpayment excess limited to linked payments dated in that cycle', () => {
+    const statements: CreditCardStatement[] = [
+      {
+        id: 'statement-1',
+        accountId: 'credit-1',
+        cycleStartDate: '2026-06-13',
+        cycleEndDate: '2026-07-12',
+        paymentDueDate: '2026-07-28',
+        statementBalance: 40_000,
+        paidAmount: 90_000, // $100 earlier + $800 "Todo" = $500 excess over statement
+        status: 'paid',
+        confirmedAt: '2026-07-13T00:00:00Z',
+      },
+    ]
+    const transactions: Transaction[] = [
+      transaction({ id: 'buy-1', amount: 17_500, date: '2026-07-20' }),
+      transaction({
+        id: 'pay-all',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
+        type: 'transfer',
+        amount: 80_000,
+        date: '2026-07-22',
+      }),
+    ]
+
+    // Open cycle (2026-07-13..2026-08-12): $175 purchases - $500 excess = -$325 (clamped to $0 at estimate)
+    expect(
+      sumCycleTransactions(
+        transactions,
+        'credit-1',
+        '2026-07-13',
+        '2026-08-12',
+        '2026-07-22',
+        statements,
+      ),
+    ).toBe(-32_500)
+
+    // Subsequent cycle (2026-08-13..2026-09-12) has no linked payment dated inside it -> excess is NOT subtracted again
+    expect(
+      sumCycleTransactions(
+        [...transactions, transaction({ id: 'buy-next', amount: 10_000, date: '2026-08-20' })],
+        'credit-1',
+        '2026-08-13',
+        '2026-09-12',
+        '2026-08-25',
+        statements,
+      ),
+    ).toBe(10_000)
   })
 })

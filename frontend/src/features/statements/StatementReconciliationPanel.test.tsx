@@ -372,6 +372,64 @@ describe('StatementReconciliationPanel', () => {
     expect(screen.queryByText('Todo cuadra')).not.toBeInTheDocument()
   })
 
+  it('A3-1: reconciles cleanly to Todo cuadra when bank PDF has one full $800 payment matching the single linked payment', async () => {
+    const matchedSinglePayment: StatementReconciliation = {
+      statement: {
+        issuer: 'banamex',
+        product: 'JOY BANAMEX',
+        cardLast4: '4321',
+        periodStart: '2026-07-13',
+        periodEnd: '2026-08-12',
+        paymentDueDate: '2026-08-28',
+        paymentToAvoidInterest: 0,
+        minimumPayment: 0,
+        totalCharges: 17_500,
+        totalCredits: 80_000,
+        warnings: [],
+      },
+      movements: [
+        {
+          line: 1,
+          operationDate: '2026-07-20',
+          postingDate: '2026-07-20',
+          description: 'SUPERMERCADO',
+          amount: 17_500,
+          direction: 'charge',
+          status: 'matched',
+          transactionId: 'tx-1',
+        },
+        {
+          line: 2,
+          operationDate: '2026-07-22',
+          postingDate: '2026-07-22',
+          description: 'SU PAGO...GRACIAS',
+          amount: 80_000,
+          direction: 'credit',
+          status: 'matched',
+          transactionId: 'pay-all-1',
+        },
+      ],
+      onlyInBudg: [],
+      summary: {
+        matched: 2,
+        missing: 0,
+        installmentsMatched: 0,
+        installmentsUnmatched: 0,
+        onlyInBudg: 0,
+        missingCharges: 0,
+        missingCredits: 0,
+      },
+    }
+    vi.mocked(api.reconcileStatement).mockResolvedValue(matchedSinglePayment)
+    renderPanel()
+    await uploadPdf()
+    await screen.findByText('2 ya registrados')
+
+    expect(screen.getByText('$0.00')).toBeInTheDocument()
+    expect(screen.getByText('Todo cuadra')).toBeInTheDocument()
+    expect(screen.getByText('2 de 2 movimientos cuadran')).toBeInTheDocument()
+  })
+
   it('shows readable upload errors', async () => {
     vi.mocked(api.reconcileStatement).mockRejectedValue(
       new Error('Por ahora solo se soportan estados de cuenta de tarjeta Banamex.'),
