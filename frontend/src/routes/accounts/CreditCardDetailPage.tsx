@@ -301,7 +301,10 @@ export default function CreditCardDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="flex h-64 items-center justify-center text-xs text-[var(--mut)]">
+      <div
+        role="status"
+        className="flex h-64 items-center justify-center text-xs text-[var(--mut)]"
+      >
         Cargando…
       </div>
     )
@@ -322,11 +325,14 @@ export default function CreditCardDetailPage() {
             Tarjeta no disponible
           </h1>
         </div>
-        <div className="py-10 text-center">
+        <div className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center">
           <p role="alert" className="text-sm text-[var(--neg)]">
             No se pudo cargar esta tarjeta de crédito.
           </p>
-          <Link to="/accounts" className="mt-3 inline-block text-xs font-medium underline">
+          <Link
+            to="/accounts"
+            className="mt-4 inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+          >
             Volver a cuentas
           </Link>
         </div>

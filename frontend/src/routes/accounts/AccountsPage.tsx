@@ -562,7 +562,7 @@ export default function AccountsPage() {
           </h1>
           <ChatTriggerButton className="sm:hidden" />
         </header>
-        <div className="flex h-64 items-center justify-center">
+        <div role="status" className="flex h-64 items-center justify-center">
           <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
       </div>
@@ -578,7 +578,10 @@ export default function AccountsPage() {
           </h1>
           <ChatTriggerButton className="sm:hidden" />
         </header>
-        <div role="alert" className="py-10 text-center text-sm text-[var(--neg)]">
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
           No se pudieron cargar las cuentas.
         </div>
       </div>
@@ -921,7 +924,7 @@ export default function AccountsPage() {
           const accYield = hasAccountYield(acc) ? estimateAccountYield(acc, refToday) : null
 
           const note = isCredit
-            ? `Usaste ${usedPct}% de tu límite.${nextDueDate ? ` Pagas el ${formatDateShortDay(nextDueDate)}` : ''}`
+            ? `${limit > 0 ? `Disp. ${formatMoneyWhole(available, acc.currency)} / ${formatMoneyWhole(limit, acc.currency)} · ` : ''}Usaste ${usedPct}% de tu límite.${nextDueDate ? ` Pagas el ${formatDateShortDay(nextDueDate)}` : ''}`
             : accYield
               ? `Rinde ${describeYieldTiers(acc.annualYieldBps, acc.annualYieldTiers, acc.currency)} · ≈ ${formatMoneyWhole(accYield.monthly, acc.currency)}/mes`
               : acc.institution
@@ -1081,7 +1084,15 @@ export default function AccountsPage() {
         <h2 className="mb-2 px-1 text-[16px] font-semibold text-[var(--fg)]">
           Lo último en {selected.name}
         </h2>
-        {recentForSelected.length === 0 ? (
+        {transactionsQ.isLoading ? (
+          <p role="status" className="px-1 text-[13px] text-[var(--mut)]">
+            Cargando movimientos…
+          </p>
+        ) : transactionsQ.isError ? (
+          <p role="alert" className="px-1 text-[13px] text-[var(--neg)]">
+            No se pudieron cargar los movimientos recientes.
+          </p>
+        ) : recentForSelected.length === 0 ? (
           <p className="px-1 text-[13px] text-[var(--mut)]">Sin movimientos recientes.</p>
         ) : (
           <div className="overflow-hidden rounded-[20px] bg-[var(--surf)] p-2">

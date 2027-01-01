@@ -77,8 +77,8 @@ export function TransactionDetail({
       <div className="space-y-2.5">
         {rows.map((row, i) => (
           <div key={i} className="flex items-center justify-between">
-            <span className="text-xs text-muted-foreground">{row.label}</span>
-            <span className="text-sm font-medium">{row.value}</span>
+            <span className="text-xs text-[var(--mut)]">{row.label}</span>
+            <span className="text-sm font-medium text-[var(--fg)]">{row.value}</span>
           </div>
         ))}
       </div>
@@ -96,7 +96,7 @@ export function TransactionDetail({
           <Button
             variant="outline"
             size="sm"
-            className="flex-1 border-destructive text-destructive hover:bg-destructive/10"
+            className="flex-1 border-[var(--neg)] text-[var(--neg)] hover:bg-[var(--ros)]"
             onClick={() => onDelete(tx)}
           >
             Eliminar

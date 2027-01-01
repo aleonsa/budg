@@ -168,17 +168,21 @@ describe('GoalsPage', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Metas' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nueva meta' })).not.toBeInTheDocument()
     expect(screen.queryByText('Sin metas activas')).not.toBeInTheDocument()
     expect(screen.queryByText('Sin asignar en Ahorro')).not.toBeInTheDocument()
   })
 
-  it('announces a query failure instead of presenting loaded empty data', () => {
-    state.goals.isError = true
+  it('announces a query failure instead of presenting loaded empty data and offers retry', () => {
+    const refetch = vi.fn()
+    Object.assign(state.goals, { isError: true, refetch })
 
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las metas')
     expect(screen.queryByText('Sin metas activas')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
   })
 
   it('creates the first goal from its empty-state action', async () => {
@@ -490,10 +494,69 @@ describe('GoalsPage', () => {
     expect(screen.queryByText('$36,750')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Dólares' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Nómina' })).not.toBeInTheDocument()
-    // USD-linked goal must not render an allocation slider
+    // USD-linked goal must not render an allocation slider and explains why (R2-4)
     expect(
       screen.queryByRole('slider', { name: 'Repartir ahorro en Meta USD' }),
     ).not.toBeInTheDocument()
+    expect(
+      screen.getByText('El reparto rápido no está disponible para cuentas en USD.'),
+    ).toBeInTheDocument()
+  })
+
+  it('allows reaching exact non-multiple goal target via slider and explains untracked linked accounts (B1-9, R2-4)', async () => {
+    vi.mocked(api.allocateSavings).mockResolvedValueOnce(undefined)
+    const untrackedAccount: Account = {
+      ...account,
+      id: 'untracked',
+      name: 'Bóveda manual',
+      balanceTrackingEnabled: false,
+    }
+    state.accounts.data = [{ ...account, balance: 200_000 }, untrackedAccount]
+    state.overview.data = {
+      totalAllocated: 0,
+      totalAccountBalance: 200_000,
+      totalUnallocated: 200_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 200_000,
+          allocatedAmount: 0,
+          unallocatedAmount: 200_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [
+      goal({ id: 'g-odd', name: 'Bici', targetAmount: 125_000, currentAmount: 0 }),
+      goal({
+        id: 'g-untracked',
+        name: 'Manual',
+        accountId: 'untracked',
+        targetAmount: 50_000,
+        currentAmount: 0,
+        order: 1,
+      }),
+    ]
+
+    renderPage()
+
+    // B1-9: $1,250 goal with $500 step reaches exact $1,250 at slider max
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Bici' })
+    fireEvent.change(slider, { target: { value: slider.getAttribute('max')! } })
+    const assignBtn = screen.getByRole('button', { name: 'Asignar $1,250 desde Ahorro' })
+    fireEvent.click(assignBtn)
+    await flushMutation()
+    expect(api.allocateSavings).toHaveBeenCalledWith(
+      'g-odd',
+      { accountId: 'account-1', amount: 125_000, date: '2026-07-20' },
+      { idempotencyKey: expect.any(String) },
+    )
+
+    // R2-4: untracked linked account explains why slider is unavailable
+    expect(
+      screen.getByText('Activa el seguimiento de saldo en Bóveda manual para repartir desde aquí.'),
+    ).toBeInTheDocument()
   })
 
   it('keeps slider locked while error refetch is in flight so a lost response cannot double allocate (R2-2)', async () => {

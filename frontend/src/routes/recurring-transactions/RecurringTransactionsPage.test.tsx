@@ -10,6 +10,7 @@ import {
   useTransactions,
 } from '@/hooks/useQueries'
 import { api } from '@/lib/api'
+import { useToastStore } from '@/stores/toast'
 import type { Account, Category, RecurringTransaction, Transaction } from '@/types'
 import RecurringTransactionsPage from './RecurringTransactionsPage'
 
@@ -228,6 +229,116 @@ describe('RecurringTransactionsPage', () => {
     })
   })
 
+  it('preserves end-of-month anchor day instead of drifting to day 28 (R2-3)', async () => {
+    const user = userEvent.setup()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const endOfMonthCharges = (dates: string[]): Transaction[] =>
+        dates.map((date, i) => ({
+          id: `eom-${i}`,
+          accountId: 'acct-1',
+          type: 'expense',
+          amount: 59_900,
+          categoryId: 'cat-1',
+          date,
+          description: 'Renta Mensual',
+          merchant: 'Renta',
+          isReconciled: false,
+          createdAt: date,
+        }))
+
+      // M3 + R2-3: Charged today on Jan 31 -> creates on Feb 28 (does not skip February or double-charge today)
+      // and immediately realigns startDate to Jan 31 via PUT (includeToday=false keeps nextDate=Feb 28 and anchor=31)
+      vi.setSystemTime(new Date(2026, 0, 31, 12))
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(api.createRecurringTransaction).mock.calls[0][0].startDate).toBe(
+        '2026-02-28',
+      )
+      await waitFor(() => expect(api.updateRecurringTransaction).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(api.updateRecurringTransaction).mock.calls[0]).toEqual([
+        recurring.id,
+        expect.objectContaining({
+          startDate: '2026-01-31',
+          isActive: true,
+        }),
+      ])
+      cleanup()
+
+      // Charged Jan 31, today is Feb 5 -> sends Jan 31 so backend aligns nextDate=Feb 28 and keeps anchor 31
+      vi.setSystemTime(new Date(2026, 1, 5, 12))
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(2))
+      expect(vi.mocked(api.createRecurringTransaction).mock.calls[1][0].startDate).toBe(
+        '2026-01-31',
+      )
+      cleanup()
+
+      // Charged Jan 31, today is Mar 1 -> jumps from original date to Mar 31 (never Mar 28)
+      vi.setSystemTime(new Date(2026, 2, 1, 12))
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(3))
+      expect(vi.mocked(api.createRecurringTransaction).mock.calls[2][0].startDate).toBe(
+        '2026-03-31',
+      )
+      cleanup()
+
+      // M3 partial failure: if anchor realignment PUT fails, warn user to review start date
+      vi.setSystemTime(new Date(2026, 0, 31, 12))
+      vi.mocked(api.updateRecurringTransaction).mockRejectedValueOnce(new Error('network'))
+      useToastStore.getState().dismiss()
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(4))
+      await waitFor(() => {
+        expect(useToastStore.getState().current?.message).toMatch(/revisa la fecha.*31/i)
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('surfaces inline error inside suggestion card when Agregarla fails (B2-4)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.createRecurringTransaction).mockRejectedValueOnce(new Error('offline'))
+    const now = new Date()
+    const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
+      id: `tx-fail-${i}`,
+      accountId: 'acct-1',
+      type: 'expense',
+      amount: 59_900,
+      categoryId: 'cat-1',
+      date: makePastMonthlyDate(now, monthsAgo, 3),
+      description: 'Gimnasio Mensual',
+      merchant: 'Gimnasio',
+      isReconciled: false,
+      createdAt: makePastMonthlyDate(now, monthsAgo, 3),
+    }))
+    setQueries({ transactionData: repeatedCharges })
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudo agregar la suscripción. Intenta de nuevo.',
+    )
+    expect(screen.getByText('Gimnasio se repite cada mes')).toBeInTheDocument()
+  })
+
   it('allows dismissing a detected suggestion', async () => {
     const user = userEvent.setup()
     const now = new Date()
@@ -393,7 +504,8 @@ describe('RecurringTransactionsPage', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
   })
 
-  it('renders loading and query-error states without false empty data', () => {
+  it('renders loading and query-error states without false empty data or dead create button, and degrades on secondary errors (B1)', async () => {
+    const user = userEvent.setup()
     vi.mocked(useRecurringTransactions).mockReturnValue({
       data: undefined,
       isLoading: true,
@@ -402,15 +514,41 @@ describe('RecurringTransactionsPage', () => {
 
     expect(screen.getByText('Cargando…')).toBeInTheDocument()
     expect(screen.queryByText('Sin suscripciones registradas')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agregar suscripción' })).not.toBeInTheDocument()
     cleanup()
 
+    const refetch = vi.fn()
     vi.mocked(useRecurringTransactions).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
-    } as ReturnType<typeof useRecurringTransactions>)
+      refetch,
+    } as unknown as ReturnType<typeof useRecurringTransactions>)
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las suscripciones')
+    expect(screen.queryByRole('button', { name: 'Agregar suscripción' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
+    cleanup()
+
+    // Secondary failure (accounts/categories) must NOT hide loaded subscriptions or switches
+    const refetchAccounts = vi.fn()
+    setQueries()
+    vi.mocked(useAccounts).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchAccounts,
+    } as unknown as ReturnType<typeof useAccounts>)
+    renderPage()
+
+    expect(screen.getByText('Membresía del gym')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Membresía del gym' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar cuentas o categorías.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchAccounts).toHaveBeenCalledOnce()
   })
 })

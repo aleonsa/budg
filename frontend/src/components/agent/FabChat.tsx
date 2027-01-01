@@ -52,6 +52,9 @@ export function FabChat() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.transactions })
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
       void queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.categories })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.rules })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.loans })
       void queryClient.invalidateQueries({ queryKey: queryKeys.budgets })
       void queryClient.invalidateQueries({ queryKey: queryKeys.savingsGoals })
       void queryClient.invalidateQueries({ queryKey: queryKeys.savingsOverview })
@@ -85,11 +88,25 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
   const [attachments, setAttachments] = useState<AttachedImage[]>([])
   const [attachError, setAttachError] = useState<string | null>(null)
   const [mobileModal, setMobileModal] = useState(() => window.innerWidth < 640)
+  const [nowMs, setNowMs] = useState(() => Date.now())
   const panelRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const attachmentsRef = useRef<AttachedImage[]>([])
   const attachmentGenerationRef = useRef(0)
+
+  const expiresAtMs = pendingConfirmation?.expiresAt?.getTime() ?? null
+  useEffect(() => {
+    if (expiresAtMs === null) return
+    const current = Date.now()
+    setNowMs(current)
+    const remainingMs = expiresAtMs - current
+    if (remainingMs <= 0) return
+    const timer = window.setTimeout(() => setNowMs(Date.now()), remainingMs + 50)
+    return () => window.clearTimeout(timer)
+  }, [expiresAtMs])
+
+  const confirmationExpired = expiresAtMs !== null && expiresAtMs <= nowMs
 
   attachmentsRef.current = attachments
 
@@ -265,6 +282,13 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
 
   const handleConfirmToken = (token: string) => {
     if (!pendingConfirmation || pendingConfirmation.token !== token || loading) return
+    if (
+      pendingConfirmation.expiresAt !== null &&
+      pendingConfirmation.expiresAt.getTime() <= Date.now()
+    ) {
+      setNowMs(Date.now())
+      return
+    }
     void send('Sí, confirmo.', viewContext, token)
   }
 
@@ -350,6 +374,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
                   turn={turn}
                   categories={categories}
                   activeConfirmationToken={!loading ? (pendingConfirmation?.token ?? null) : null}
+                  confirmationExpired={confirmationExpired}
                   onConfirm={handleConfirmToken}
                   onCancel={handleCancelPending}
                 />
@@ -379,6 +404,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
               }}
               categories={categories}
               canAct
+              expired={confirmationExpired}
               onConfirm={() => handleConfirmToken(pendingConfirmation.token)}
               onCancel={handleCancelPending}
             />
@@ -580,6 +606,7 @@ function ProposalCard({
   categories,
   fallbackMarkdown,
   canAct,
+  expired = false,
   onConfirm,
   onCancel,
 }: {
@@ -587,6 +614,7 @@ function ProposalCard({
   categories: Category[]
   fallbackMarkdown?: string
   canAct: boolean
+  expired?: boolean
   onConfirm: () => void
   onCancel: () => void
 }) {
@@ -676,7 +704,7 @@ function ProposalCard({
         <p className="text-sm text-[var(--fg)]">Revisa la propuesta antes de confirmar.</p>
       )}
 
-      {proposal.resolution === 'uncertain' && (
+      {proposal.resolution === 'uncertain' && !(canAct && expired) && (
         <p role="alert" className="text-[13px] font-medium text-[var(--ocri)]">
           {proposal.toolName.startsWith('create_') ||
           proposal.toolName.startsWith('pay_') ||
@@ -690,6 +718,20 @@ function ProposalCard({
         </p>
       )}
 
+      {(proposal.resolution === 'pending' || proposal.resolution === 'uncertain') &&
+        canAct &&
+        expired && (
+          <p role="alert" className="text-[13px] font-medium text-[var(--neg)]">
+            {proposal.resolution === 'uncertain'
+              ? proposal.toolName.startsWith('create_') ||
+                proposal.toolName.startsWith('pay_') ||
+                proposal.toolName.startsWith('record_')
+                ? 'Esta propuesta expiró y no sabemos si se registró. Revisa tus movimientos antes de repetir.'
+                : 'Esta propuesta expiró y no sabemos si se aplicó. Revisa tus datos antes de repetir.'
+              : 'Esta propuesta expiró. Pídelo de nuevo.'}
+          </p>
+        )}
+
       {(proposal.resolution === 'pending' || proposal.resolution === 'uncertain') && canAct && (
         <div className="grid grid-cols-2 gap-2 pt-0.5">
           <button
@@ -701,8 +743,9 @@ function ProposalCard({
           </button>
           <button
             type="button"
+            disabled={expired}
             onClick={onConfirm}
-            className="flex h-12 items-center justify-center rounded-full bg-[var(--fg)] text-[14px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
+            className="flex h-12 items-center justify-center rounded-full bg-[var(--fg)] text-[14px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] disabled:opacity-40 motion-reduce:transition-none"
           >
             {proposal.resolution === 'uncertain'
               ? 'Reintentar'
@@ -732,12 +775,14 @@ function Message({
   turn,
   categories,
   activeConfirmationToken,
+  confirmationExpired,
   onConfirm,
   onCancel,
 }: {
   turn: ChatTurn
   categories: Category[]
   activeConfirmationToken: string | null
+  confirmationExpired: boolean
   onConfirm: (token: string) => void
   onCancel: () => void
 }) {
@@ -785,6 +830,11 @@ function Message({
             fallbackMarkdown={turn.content}
             canAct={
               activeConfirmationToken !== null && turn.proposal.token === activeConfirmationToken
+            }
+            expired={
+              activeConfirmationToken !== null &&
+              turn.proposal.token === activeConfirmationToken &&
+              confirmationExpired
             }
             onConfirm={() => onConfirm(turn.proposal!.token)}
             onCancel={onCancel}

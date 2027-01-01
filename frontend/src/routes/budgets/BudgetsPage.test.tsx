@@ -27,7 +27,10 @@ vi.mock('@/hooks/useQueries', async () => {
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: state.invalidate }),
-  useMutation: (options: { mutationFn?: (payload: never) => unknown; onSuccess?: () => void }) => {
+  useMutation: (options: {
+    mutationFn?: (payload: never) => unknown
+    onSuccess?: (data: unknown, payload: never) => unknown
+  }) => {
     const [isPending, setIsPending] = useState(false)
     const [error, setError] = useState<Error | null>(null)
     const mutate = (
@@ -39,8 +42,8 @@ vi.mock('@tanstack/react-query', () => ({
       setError(null)
       void (async () => {
         try {
-          await options.mutationFn?.(payload as never)
-          options.onSuccess?.()
+          const result = await options.mutationFn?.(payload as never)
+          await options.onSuccess?.(result, payload as never)
           callbacks?.onSuccess?.()
         } catch (cause) {
           const err = cause instanceof Error ? cause : new Error(String(cause))
@@ -142,19 +145,23 @@ describe('BudgetsPage', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Presupuestos' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Crear' })).not.toBeInTheDocument()
     expect(screen.queryByText('Sin presupuestos')).not.toBeInTheDocument()
     expect(screen.queryByText('La línea marca en qué punto del mes vas')).not.toBeInTheDocument()
   })
 
   it.each(['budgets', 'categories', 'transactions'] as const)(
-    'announces a %s query error without rendering false empty data',
+    'announces a %s query error without rendering false empty data and offers retry',
     (query) => {
-      state[query].isError = true
+      const refetch = vi.fn()
+      Object.assign(state[query], { isError: true, refetch })
 
       renderPage()
 
       expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar los presupuestos')
       expect(screen.queryByText('Sin presupuestos')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+      expect(refetch).toHaveBeenCalledOnce()
     },
   )
 
@@ -209,7 +216,7 @@ describe('BudgetsPage', () => {
 
     renderPage()
 
-    expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Julio de 2026')).toBeInTheDocument()
     expect(screen.getByText('Te quedan para julio')).toBeInTheDocument()
     expect(screen.getByText('En control')).toBeInTheDocument()
     expect(screen.getByText('73% usado')).toBeInTheDocument()
@@ -246,18 +253,27 @@ describe('BudgetsPage', () => {
     fireEvent.change(slider, { target: { value: '6000' } })
     expect(api.updateBudget).not.toHaveBeenCalled()
 
+    // M2: releasing pointer on slider must NOT save without clicking Guardar
     fireEvent.pointerUp(slider)
+    await flushMutation()
+    expect(api.updateBudget).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar $6,000' }))
     await flushMutation()
     expect(api.updateBudget).toHaveBeenCalledWith('super-budget', { amount: 600_000 })
 
-    // Re-expand if needed and click pace suggestion button
+    // Clicking pace suggestion loads draft; touching/releasing slider still must NOT save (M2)
     const suggestionButton = screen.getByRole('button', { name: /Usar \$[\d,]+, según tu ritmo/ })
     fireEvent.click(suggestionButton)
+    fireEvent.pointerUp(slider)
+    await flushMutation()
+    expect(api.updateBudget).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: /Guardar \$[\d,]+/ }))
     await flushMutation()
     expect(api.updateBudget).toHaveBeenCalledTimes(2)
   })
 
-  it('surfaces inline error when slider limit update fails', async () => {
+  it('surfaces inline error and preserves chosen draft for one-tap retry when slider update fails (B1-8)', async () => {
     vi.mocked(api.updateBudget).mockRejectedValueOnce(new Error('network'))
     state.categories.data = [category('super', 'Súper')]
     state.budgets.data = [budget('super-budget', 'super', 500_000)]
@@ -271,6 +287,33 @@ describe('BudgetsPage', () => {
     await flushMutation()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudo actualizar el límite')
+    // Draft stays intact so the user can retry without redoing the gesture
+    expect(screen.getByRole('button', { name: 'Guardar $6,500' })).toBeInTheDocument()
+  })
+
+  it('hides pace suggestion on day 1 and avoids inflating daily pace with yearly budgets (B1-5, B1-6)', () => {
+    vi.setSystemTime(new Date(2026, 6, 1, 12))
+    state.categories.data = [category('rent', 'Renta'), category('travel', 'Viajes')]
+    state.budgets.data = [
+      budget('rent-budget', 'rent', 1_000_000),
+      {
+        id: 'travel-yearly',
+        categoryId: 'travel',
+        amount: 3_650_000,
+        period: 'yearly',
+        startDate: '2026-01-01',
+      },
+    ]
+    state.transactions.data = [expense('rent-day1', 'rent', 500_000, '2026-07-01')]
+
+    renderPage()
+
+    // Monthly remaining is $5,000 across 30 remaining days -> ~$167/day, NOT inflated by $36,500 yearly limit
+    expect(screen.getByText('$167 al día en mensuales hasta fin de mes')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Renta/i }))
+    expect(
+      screen.queryByRole('button', { name: /Usar \$[\d,]+, según tu ritmo/ }),
+    ).not.toBeInTheDocument()
   })
 
   it('keeps slider min, max, and step fixed while dragging (B1-1)', () => {
@@ -311,17 +354,17 @@ describe('BudgetsPage', () => {
 
     const previous = screen.getByRole('button', { name: 'Mes anterior' })
     const next = screen.getByRole('button', { name: 'Mes siguiente' })
-    expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Julio de 2026')).toBeInTheDocument()
     expect(screen.getByText('$20.00')).toBeInTheDocument()
     expect(next).toBeDisabled()
 
     fireEvent.click(previous)
-    expect(screen.getByText('junio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Junio de 2026')).toBeInTheDocument()
     expect(screen.getByText('$60.00')).toBeInTheDocument()
     expect(next).toBeEnabled()
 
     fireEvent.click(next)
-    expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Julio de 2026')).toBeInTheDocument()
     expect(next).toBeDisabled()
   })
 

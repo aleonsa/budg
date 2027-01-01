@@ -44,6 +44,7 @@ interface CaptureSheetProps {
   open: boolean
   initialType: TransactionType
   defaultDate?: string
+  initialText?: string
   accounts: Account[]
   categories: Category[]
   rules: Rule[]
@@ -203,12 +204,49 @@ function deriveFrequentExpenses(
     .slice(0, 3)
 }
 
+interface TransferPrefillResult {
+  amountCents: Cents | null
+  date: string | null
+  ambiguous: {
+    amount: boolean
+    date: boolean
+  }
+}
+
+/**
+ * Transfers launched from quick-bar text only prefill amount and recognized date.
+ * Origin and destination accounts are never parsed or defaulted from text so the
+ * user always picks both explicitly and transfers can never be inverted.
+ */
+function parseTransferInitialText(
+  text: string,
+  referenceDate: string,
+): TransferPrefillResult | null {
+  if (!text.trim()) return null
+
+  const base = parseCaptureText(text, {
+    accounts: [],
+    categories: [],
+    referenceDate,
+  })
+  return {
+    amountCents:
+      !base.ambiguous.amount && base.amountCents && base.amountCents > 0 ? base.amountCents : null,
+    date: !base.ambiguous.date && base.dateMatched && base.date ? base.date : null,
+    ambiguous: {
+      amount: base.ambiguous.amount,
+      date: base.ambiguous.date,
+    },
+  }
+}
+
 const SLOW_SUBMIT_ESCAPE_MS = 4_000
 
 export function CaptureSheet({
   open,
   initialType,
   defaultDate,
+  initialText,
   accounts,
   categories,
   rules,
@@ -256,10 +294,19 @@ export function CaptureSheet({
   )
 
   const [type, setType] = useState<TransactionType>(initialType)
-  const [freeText, setFreeText] = useState('')
+  const [freeText, setFreeText] = useState(initialText ?? '')
   const [manual, setManual] = useState<ManualOverrides>({})
   const [prefill, setPrefill] = useState<PrefillValues | null>(null)
-  const [showDatePicker, setShowDatePicker] = useState(Boolean(defaultDate))
+  const [showDatePicker, setShowDatePicker] = useState(
+    () =>
+      Boolean(defaultDate) ||
+      Boolean(
+        initialType === 'transfer' &&
+        initialText?.trim() &&
+        parseCaptureText(initialText, { accounts: [], categories: [], referenceDate: todayIso })
+          .ambiguous.date,
+      ),
+  )
   const [showDetails, setShowDetails] = useState(false)
   const [showMsiPanel, setShowMsiPanel] = useState(false)
   const [errors, setErrors] = useState<ValidationErrors>({})
@@ -305,20 +352,32 @@ export function CaptureSheet({
     [type, freeText, selectableAccounts, categories, rules, transactions, todayIso],
   )
 
+  const parsedTransfer = useMemo(
+    () =>
+      type === 'transfer' && initialType === 'transfer' && initialText?.trim()
+        ? parseTransferInitialText(initialText, todayIso)
+        : null,
+    [type, initialType, initialText, todayIso],
+  )
+
   // Layered resolution: Effective = manual > parser > prefill > default
   const effectiveRawAmount =
     manual.rawAmount !== undefined
       ? manual.rawAmount
       : parsed?.amountCents !== null && parsed?.amountCents !== undefined
         ? centsToRawKeypad(parsed.amountCents)
-        : (prefill?.rawAmount ?? '')
+        : parsedTransfer?.amountCents !== null && parsedTransfer?.amountCents !== undefined
+          ? centsToRawKeypad(parsedTransfer.amountCents)
+          : (prefill?.rawAmount ?? '')
 
   const effectiveDate =
     manual.date !== undefined
       ? manual.date
       : parsed?.dateMatched && parsed.date
         ? parsed.date
-        : (defaultDate ?? todayIso)
+        : parsedTransfer?.date
+          ? parsedTransfer.date
+          : (defaultDate ?? todayIso)
 
   // Never drop parsed MSI silently when creditAccounts is empty; require explicit "Sin MSI" opt-out
   const effectiveMsiEnabled =
@@ -337,9 +396,14 @@ export function CaptureSheet({
 
   // Ambiguous fields that have NOT been manually resolved yet
   const activeAmbiguous = {
-    amount: Boolean(parsed?.ambiguous.amount && manual.rawAmount === undefined),
+    amount: Boolean(
+      (parsed?.ambiguous.amount || parsedTransfer?.ambiguous.amount) &&
+      manual.rawAmount === undefined,
+    ),
     account: Boolean(parsed?.ambiguous.account && manual.accountId === undefined),
-    date: Boolean(parsed?.ambiguous.date && manual.date === undefined),
+    date: Boolean(
+      (parsed?.ambiguous.date || parsedTransfer?.ambiguous.date) && manual.date === undefined,
+    ),
     msi: Boolean(
       parsed?.ambiguous.msi && manual.msiEnabled === undefined && manual.msiInput === undefined,
     ),
@@ -353,32 +417,44 @@ export function CaptureSheet({
 
   // P3r5 B1: With MSI, never swap a user-chosen ineligible account to another card, and only
   // auto-select when there is a single eligible card AND the user did not pick another account.
+  // For text-prefilled transfers, NEVER prefill or default origin/destination accounts: leave both
+  // empty so the user always chooses them explicitly.
   const nonMsiCandidateAccountId =
     manual.accountId !== undefined
       ? manual.accountId
       : (parsed?.accountId ?? prefill?.accountId ?? defaultAccountId)
 
   const effectiveAccountId =
-    type === 'transfer' || !effectiveMsiEnabled
-      ? selectableAccounts.some((a) => a.id === nonMsiCandidateAccountId)
-        ? nonMsiCandidateAccountId
-        : defaultAccountId
-      : manual.accountId !== undefined
-        ? eligibleAccounts.some((a) => a.id === manual.accountId)
-          ? manual.accountId
-          : ''
-        : !activeAmbiguous.account &&
-            parsed?.accountId &&
-            eligibleAccounts.some((a) => a.id === parsed.accountId)
-          ? parsed.accountId
-          : !activeAmbiguous.account && eligibleAccounts.length === 1
-            ? eligibleAccounts[0].id
+    type === 'transfer'
+      ? manual.accountId !== undefined
+        ? manual.accountId
+        : parsedTransfer !== null
+          ? ''
+          : defaultAccountId
+      : !effectiveMsiEnabled
+        ? selectableAccounts.some((a) => a.id === nonMsiCandidateAccountId)
+          ? nonMsiCandidateAccountId
+          : defaultAccountId
+        : manual.accountId !== undefined
+          ? eligibleAccounts.some((a) => a.id === manual.accountId)
+            ? manual.accountId
             : ''
+          : !activeAmbiguous.account &&
+              parsed?.accountId &&
+              eligibleAccounts.some((a) => a.id === parsed.accountId)
+            ? parsed.accountId
+            : !activeAmbiguous.account && eligibleAccounts.length === 1
+              ? eligibleAccounts[0].id
+              : ''
 
   // B5: Never silently substitute transfer destination if user chose the same account as origin
   const defaultTransferToId = selectableAccounts.find((a) => a.id !== effectiveAccountId)?.id ?? ''
   const effectiveTransferToId =
-    manual.transferToAccountId !== undefined ? manual.transferToAccountId : defaultTransferToId
+    manual.transferToAccountId !== undefined
+      ? manual.transferToAccountId
+      : parsedTransfer !== null
+        ? ''
+        : defaultTransferToId
 
   const rawCategoryId =
     manual.categoryId !== undefined
@@ -414,9 +490,12 @@ export function CaptureSheet({
   ].filter((name): name is string => name !== null)
 
   const parserNeedsAttention = Boolean(
-    parsed &&
-    freeText.trim().length > 0 &&
-    (ambiguousFieldNames.length > 0 || (parsed.amountCents === null && amountCents === 0)),
+    (parsed &&
+      freeText.trim().length > 0 &&
+      (ambiguousFieldNames.length > 0 || (parsed.amountCents === null && amountCents === 0))) ||
+    (parsedTransfer &&
+      (ambiguousFieldNames.length > 0 ||
+        (parsedTransfer.amountCents === null && amountCents === 0))),
   )
 
   // Sync prop-driven uncertain failure (for isolated CaptureSheet tests without QuickActionModal)
@@ -729,7 +808,9 @@ export function CaptureSheet({
     if (override?.accountId === undefined && activeAmbiguous.account) {
       nextErrors.accountId = 'Confirma la cuenta antes de guardar.'
     } else if (!targetAccountId && !isMsi) {
-      nextErrors.accountId = 'Selecciona una cuenta.'
+      nextErrors.accountId = isTransfer
+        ? 'Selecciona una cuenta de origen.'
+        : 'Selecciona una cuenta.'
     }
 
     if (!override?.skipMsi && activeAmbiguous.msi) {
@@ -742,7 +823,7 @@ export function CaptureSheet({
       nextErrors.categoryId = 'Hay varias categorías posibles en el texto. Elige una.'
     }
 
-    if (!resolvedDescription && !nextErrors.categoryId) {
+    if (!isTransfer && !resolvedDescription && !nextErrors.categoryId) {
       nextErrors.description = 'Ingresa una descripción o elige una categoría.'
       setShowDetails(true)
     }
@@ -1007,9 +1088,12 @@ export function CaptureSheet({
   const msiErrorId = errors.installmentCount ? `${id}-msi-error` : undefined
   const categoryErrorId = errors.categoryId ? `${id}-category-error` : undefined
 
-  const datePillText = effectiveMsiEnabled
-    ? `1a: ${formatShortDatePill(effectiveDate, todayIso)}`
-    : formatShortDatePill(effectiveDate, todayIso)
+  const datePillText =
+    activeAmbiguous.date && type === 'transfer'
+      ? 'Elige fecha'
+      : effectiveMsiEnabled
+        ? `1a: ${formatShortDatePill(effectiveDate, todayIso)}`
+        : formatShortDatePill(effectiveDate, todayIso)
 
   const needsMsiAccountPick = type === 'expense' && effectiveMsiEnabled && effectiveAccountId === ''
 
@@ -1549,13 +1633,23 @@ export function CaptureSheet({
                   {errors.accountId}
                 </p>
               )}
-              <div className="relative flex min-h-[50px] items-center rounded-2xl bg-[var(--bg)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
+              <div
+                className={cn(
+                  'relative flex min-h-[50px] items-center rounded-2xl focus-within:ring-2 focus-within:ring-[var(--fg)]',
+                  activeAmbiguous.account || errors.accountId
+                    ? 'bg-[var(--ros)]/45 ring-1 ring-[var(--neg)]'
+                    : 'bg-[var(--bg)]',
+                )}
+              >
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute left-4 h-5 w-7 rounded-[5px] ring-1 ring-[var(--line)]"
                   style={{
-                    backgroundColor:
-                      selectedAccount?.type === 'credit' ? 'var(--navy)' : 'var(--ink0)',
+                    backgroundColor: !selectedAccount
+                      ? 'var(--ctrl)'
+                      : selectedAccount.type === 'credit'
+                        ? 'var(--navy)'
+                        : 'var(--ink0)',
                   }}
                 />
                 <span className="pointer-events-none pl-14 text-xs font-medium text-[var(--mut)]">
@@ -1563,7 +1657,7 @@ export function CaptureSheet({
                 </span>
                 <select
                   aria-label="Cuenta origen"
-                  aria-invalid={Boolean(errors.accountId)}
+                  aria-invalid={Boolean(errors.accountId || activeAmbiguous.account)}
                   aria-describedby={accountErrorId}
                   disabled={submitting}
                   value={effectiveAccountId}
@@ -1578,8 +1672,12 @@ export function CaptureSheet({
                     setUncertainEditWarning(false)
                     setRefreshNotice(null)
                   }}
-                  className="min-h-[50px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
+                  className={cn(
+                    'min-h-[50px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold focus-visible:outline-none disabled:opacity-50',
+                    effectiveAccountId ? 'text-[var(--fg)]' : 'text-[var(--mut)]',
+                  )}
                 >
+                  {effectiveAccountId === '' && <option value="">Elige cuenta origen</option>}
                   {selectableAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.name}
@@ -1588,13 +1686,23 @@ export function CaptureSheet({
                 </select>
               </div>
 
-              <div className="relative flex min-h-[50px] items-center rounded-2xl bg-[var(--bg)] focus-within:ring-2 focus-within:ring-[var(--fg)]">
+              <div
+                className={cn(
+                  'relative flex min-h-[50px] items-center rounded-2xl focus-within:ring-2 focus-within:ring-[var(--fg)]',
+                  errors.transferToAccountId
+                    ? 'bg-[var(--ros)]/45 ring-1 ring-[var(--neg)]'
+                    : 'bg-[var(--bg)]',
+                )}
+              >
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute left-4 h-5 w-7 rounded-[5px] ring-1 ring-[var(--line)]"
                   style={{
-                    backgroundColor:
-                      transferTargetAccount?.type === 'credit' ? 'var(--navy)' : 'var(--forest)',
+                    backgroundColor: !transferTargetAccount
+                      ? 'var(--ctrl)'
+                      : transferTargetAccount.type === 'credit'
+                        ? 'var(--navy)'
+                        : 'var(--forest)',
                   }}
                 />
                 <span className="pointer-events-none pl-14 text-xs font-medium text-[var(--mut)]">
@@ -1613,9 +1721,16 @@ export function CaptureSheet({
                     setUncertainEditWarning(false)
                     setRefreshNotice(null)
                   }}
-                  className="min-h-[50px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold text-[var(--fg)] focus-visible:outline-none disabled:opacity-50"
+                  className={cn(
+                    'min-h-[50px] flex-1 cursor-pointer appearance-none bg-transparent pr-4 text-right text-sm font-semibold focus-visible:outline-none disabled:opacity-50',
+                    effectiveTransferToId ? 'text-[var(--fg)]' : 'text-[var(--mut)]',
+                  )}
                 >
-                  {selectableAccounts.length < 2 && <option value="">Sin destino</option>}
+                  {(selectableAccounts.length < 2 || effectiveTransferToId === '') && (
+                    <option value="">
+                      {selectableAccounts.length < 2 ? 'Sin destino' : 'Elige cuenta destino'}
+                    </option>
+                  )}
                   {selectableAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.name}

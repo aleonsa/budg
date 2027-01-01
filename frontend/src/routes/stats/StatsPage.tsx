@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Input, Progress } from '@/components/ui'
 import { EmptyState } from '@/components/common/EmptyState'
 import { TrendChart } from '@/components/common/TrendChart'
+import { api } from '@/lib/api'
+import { loanApi } from '@/lib/api/loans'
 import { categoryPalette } from '@/lib/colors'
 import { formatMoney, formatMoneyCompact, formatMoneyWhole } from '@/lib/format'
-import { formatDate, today } from '@/lib/date'
+import { capitalizeFirst, formatDate, today } from '@/lib/date'
 import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
+import { queryKeys } from '@/lib/query-keys'
 import {
   previousRange,
   rangeDays,
@@ -16,7 +20,12 @@ import {
   type RangePreset,
 } from '@/lib/stats-range'
 import { netWorthTimeline } from '@/lib/net-worth-timeline'
-import { computeCashFlowForecast, historicalDailyCashFlow } from '@/lib/cash-flow-forecast'
+import {
+  addDaysISO,
+  computeCashFlowForecast,
+  historicalDailyCashFlow,
+  type ExtraScheduledEventInput,
+} from '@/lib/cash-flow-forecast'
 import { cn } from '@/lib/utils'
 import {
   blendedAnnualYieldBps,
@@ -368,6 +377,27 @@ export default function StatsPage() {
   const recQ = useRecurringTransactions()
   const msiQ = useMSIPurchases()
   const yieldsQ = useYieldReconciliations()
+  const loansQ = useQuery({ queryKey: queryKeys.loans, queryFn: loanApi.list })
+  const activeLoans = useMemo(
+    () => (loansQ.data ?? []).filter((loan) => loan.status === 'active' && loan.remainingCents > 0),
+    [loansQ.data],
+  )
+  const loanDetailQueries = useQueries({
+    queries: activeLoans.map((loan) => ({
+      queryKey: [...queryKeys.loans, loan.id],
+      queryFn: () => loanApi.get(loan.id),
+    })),
+  })
+  const activeCreditAccounts = useMemo(
+    () => (accQ.data ?? []).filter((account) => account.isActive && account.type === 'credit'),
+    [accQ.data],
+  )
+  const statementQueries = useQueries({
+    queries: activeCreditAccounts.map((account) => ({
+      queryKey: queryKeys.creditCardStatements(account.id),
+      queryFn: () => api.getCreditCardStatements(account.id),
+    })),
+  })
 
   const currentDate = today()
   const currentMonthKey = currentDate.slice(0, 7)
@@ -381,7 +411,7 @@ export default function StatsPage() {
     ).padStart(2, '0')}`
   })
   const [customEnd, setCustomEnd] = useState(currentDate)
-  const [forecastHorizon, setForecastHorizon] = useState<30 | 60 | 90>(30)
+  const [forecastHorizon, setForecastHorizon] = useState<30 | 45 | 60 | 90>(45)
   const [includeDiscretionary, setIncludeDiscretionary] = useState(true)
   const [showAllEvents, setShowAllEvents] = useState(false)
   const [scrubDay, setScrubDay] = useState(0)
@@ -410,24 +440,35 @@ export default function StatsPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
-        <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-[var(--mut)]">Cargando…</span>
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-44 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       </div>
     )
   }
 
-  if (txQ.isError || catQ.isError || accQ.isError || budQ.isError) {
+  if (txQ.isError) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar las estadísticas.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar las estadísticas.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void txQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -440,9 +481,10 @@ export default function StatsPage() {
 
   if (transactions.length === 0) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
         <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Sin datos suficientes"
           description="Registra movimientos para ver estadísticas."
         />
@@ -504,6 +546,61 @@ export default function StatsPage() {
   const recurring = recQ.data ?? []
   const msi = msiQ.data ?? []
   const yieldReconciliations = yieldsQ.data ?? []
+  const forecastEndDate = addDaysISO(currentDate, forecastHorizon)
+  const extraScheduledEvents: ExtraScheduledEventInput[] = []
+  activeLoans.forEach((loan, index) => {
+    const payments = loanDetailQueries[index]?.data?.payments ?? []
+    for (const payment of payments) {
+      if (payment.status !== 'pending' || payment.totalCents <= 0) continue
+      const isOverdue = payment.dueDate < currentDate
+      const effectiveDate = isOverdue ? currentDate : payment.dueDate
+      if (effectiveDate > forecastEndDate) continue
+      extraScheduledEvents.push({
+        date: effectiveDate,
+        type: 'loan',
+        description: isOverdue
+          ? `Pagas ${loan.description} (vencido)`
+          : `Pagas ${loan.description}`,
+        merchant: loan.lender ?? null,
+        amountCents: payment.totalCents,
+        accountId: loan.accountId,
+      })
+    }
+  })
+  activeCreditAccounts.forEach((card, index) => {
+    const statements = statementQueries[index]?.data ?? []
+    let latestStatement = statements[0]
+    for (const st of statements) {
+      if (
+        !latestStatement ||
+        st.cycleEndDate > latestStatement.cycleEndDate ||
+        (st.cycleEndDate === latestStatement.cycleEndDate &&
+          st.paymentDueDate > latestStatement.paymentDueDate)
+      ) {
+        latestStatement = st
+      }
+    }
+    if (!latestStatement || latestStatement.status === 'paid') return
+    const remaining = Math.max(0, latestStatement.statementBalance - latestStatement.paidAmount)
+    if (remaining <= 0) return
+    if (latestStatement.paymentDueDate > forecastEndDate) return
+    const isOverdue = latestStatement.paymentDueDate < currentDate
+    const effectiveDate = isOverdue ? currentDate : latestStatement.paymentDueDate
+    extraScheduledEvents.push({
+      date: effectiveDate,
+      type: 'card',
+      description: isOverdue ? `Pagas ${card.name} (vencido)` : `Pagas ${card.name}`,
+      amountCents: remaining,
+      accountId: card.id,
+    })
+  })
+  const hasForecastSourceError =
+    recQ.isError ||
+    msiQ.isError ||
+    loansQ.isError ||
+    loanDetailQueries.some((query) => query.isError) ||
+    statementQueries.some((query) => query.isError)
+
   const { dailyIncomeCents: dailyIncomeRate, dailyExpenseCents: dailyBurnRate } =
     historicalDailyCashFlow(
       historicalTransactions,
@@ -519,6 +616,7 @@ export default function StatsPage() {
     accounts,
     recurringTransactions: recurring,
     msiPurchases: msi,
+    extraScheduledEvents,
     currentDate,
     horizonDays: forecastHorizon,
     averageDailyExpenseCents: includeDiscretionary ? dailyBurnRate : undefined,
@@ -529,22 +627,31 @@ export default function StatsPage() {
   const timeline = forecast.timeline
   const maxScrubIdx = Math.max(0, timeline.length - 1)
   const activeScrubIdx = Math.min(maxScrubIdx, Math.max(0, scrubDay))
-  const scrubValues = timeline.map((pt) =>
-    includeDiscretionary ? pt.discretionaryBalanceCents : pt.scheduledBalanceCents,
-  )
-  const scrubMinVal = Math.min(0, ...scrubValues)
-  const scrubMaxVal = Math.max(1, ...scrubValues)
+  const scheduledValues = timeline.map((pt) => pt.scheduledBalanceCents)
+  const realisticValues = timeline.map((pt) => pt.discretionaryBalanceCents)
+  const scrubValues = includeDiscretionary ? realisticValues : scheduledValues
+  const allCurveValues = includeDiscretionary
+    ? [...scheduledValues, ...realisticValues]
+    : scheduledValues
+  const scrubMinVal = Math.min(0, ...allCurveValues)
+  const scrubMaxVal = Math.max(1, ...allCurveValues)
   const scrubSpan = Math.max(1, scrubMaxVal - scrubMinVal)
   const scrubX = (idx: number) => 4 + (maxScrubIdx > 0 ? (idx / maxScrubIdx) * 306 : 0)
   const scrubY = (val: Cents) => 102 - ((val - scrubMinVal) / scrubSpan) * 92
-  const scrubPath = scrubValues
-    .map(
-      (val, idx) => `${idx === 0 ? 'M' : 'L'}${scrubX(idx).toFixed(1)} ${scrubY(val).toFixed(1)}`,
-    )
-    .join(' ')
+  const buildCurvePath = (values: Cents[]) =>
+    values
+      .map(
+        (val, idx) => `${idx === 0 ? 'M' : 'L'}${scrubX(idx).toFixed(1)} ${scrubY(val).toFixed(1)}`,
+      )
+      .join(' ')
+  const scrubPath = buildCurvePath(scrubValues)
+  const scheduledBaselinePath = buildCurvePath(scheduledValues)
   const scrubArea = `${scrubPath} L310 106 L4 106 Z`
   const currentScrubPoint = timeline[activeScrubIdx]
+  const lastTimelinePoint = timeline[maxScrubIdx]
   const currentScrubVal = scrubValues[activeScrubIdx] ?? forecast.startingLiquidBalanceCents
+  const scrubDotLeftPct = (scrubX(activeScrubIdx) / 314) * 100
+  const scrubDotTopPct = (scrubY(currentScrubVal) / 110) * 100
   const eventsByDate = new Map<string, string[]>()
   for (const ev of forecast.events) {
     const existing = eventsByDate.get(ev.date) ?? []
@@ -636,14 +743,14 @@ export default function StatsPage() {
   const heroTitle =
     preset === 'month'
       ? isFutureMonth
-        ? `Mes futuro sin movimientos (${heroMonthLabel})`
+        ? `Este mes aún no empieza (${heroMonthLabel})`
         : `${net >= 0 ? 'Te sobró en' : 'Te faltó en'} ${heroMonthLabel}${monthKey === currentMonthKey ? ', hasta hoy' : ''}`
       : net >= 0
         ? 'Te sobró en el periodo'
         : 'Te faltó en el periodo'
   const netDiff = net - prevPeriod.net
   const heroComparison = isFutureMonth
-    ? 'Aún no hay movimientos registrados'
+    ? 'Los movimientos de este mes aparecerán cuando inicie'
     : preset === 'month'
       ? `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más que en' : 'menos que en'} ${prevMonthLabel}`
       : `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más' : 'menos'} que el periodo anterior`
@@ -653,8 +760,118 @@ export default function StatsPage() {
     : forecast.minScheduledBalanceCents < 0
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="mx-auto max-w-4xl space-y-4 pb-6">
       <StatsTopBar />
+
+      {(catQ.isError || accQ.isError || budQ.isError) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--surf)] px-4 py-3">
+          <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+            Algunas secciones (categorías, cuentas o presupuestos) no se pudieron cargar.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (catQ.isError) void catQ.refetch?.()
+              if (accQ.isError) void accQ.refetch?.()
+              if (budQ.isError) void budQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      {/* Range & Period Selector */}
+      <section className="space-y-2.5">
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Periodo de análisis"
+        >
+          {PRESETS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={preset === option.id}
+              onClick={() => setPreset(option.id)}
+              className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
+                preset === option.id
+                  ? 'bg-[var(--fg)] text-[var(--inv)]'
+                  : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        {preset === 'month' ? (
+          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-3 py-1.5">
+            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Mes anterior"
+                onClick={() => setMonthKey((month) => shiftMonth(month, -1))}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <time
+                dateTime={`${monthKey}-01`}
+                aria-live="polite"
+                className="min-w-32 text-center text-xs font-semibold text-[var(--fg)]"
+              >
+                {capitalizeFirst(
+                  new Date(`${monthKey}-01T00:00:00`).toLocaleDateString('es-MX', {
+                    month: 'long',
+                    year: 'numeric',
+                  }),
+                )}
+              </time>
+              <button
+                type="button"
+                aria-label="Mes siguiente"
+                onClick={() => setMonthKey((month) => shiftMonth(month, 1))}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        ) : preset === 'custom' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] bg-[var(--surf)] p-3">
+            <span className="text-xs font-medium text-[var(--mut)]">Rango</span>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="date"
+                aria-label="Inicio del rango"
+                className="h-10 w-[138px] text-xs"
+                value={customStart}
+                max={customEnd}
+                onChange={(e) => setCustomStart(e.target.value)}
+              />
+              <span className="text-xs text-[var(--mut)]">a</span>
+              <Input
+                type="date"
+                aria-label="Fin del rango"
+                className="h-10 w-[138px] text-xs"
+                value={customEnd}
+                min={customStart}
+                onChange={(e) => setCustomEnd(e.target.value)}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-4 py-3">
+            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
+            <time dateTime={range.start} aria-live="polite" className="text-xs font-semibold">
+              {formatDate(range.start)} – {formatDate(range.end)}
+            </time>
+          </div>
+        )}
+      </section>
 
       {/* Hero */}
       <section className="pt-1">
@@ -690,10 +907,12 @@ export default function StatsPage() {
                   setPreset('month')
                   setMonthKey(col.key)
                 }}
-                className="flex h-[190px] min-w-0 flex-1 flex-col items-center justify-end transition-opacity duration-200 motion-reduce:transition-none"
-                style={{ opacity: selected ? 1 : 0.5 }}
+                className="flex h-[190px] min-w-0 flex-1 flex-col items-center justify-end"
               >
-                <span className="flex items-end gap-[2px]">
+                <span
+                  className="flex items-end gap-[2px] transition-opacity duration-200 motion-reduce:transition-none"
+                  style={{ opacity: selected ? 1 : 0.5 }}
+                >
                   <span
                     className="w-[9px] rounded-[3px] bg-[var(--salv)]"
                     style={{ height: `${incomeH}px` }}
@@ -705,7 +924,7 @@ export default function StatsPage() {
                 </span>
                 <span
                   className={`mt-2 grid h-6 w-6 place-items-center rounded-full text-xs font-semibold ${
-                    selected ? 'bg-[var(--fg)] text-[var(--inv)]' : 'text-[var(--fg)]'
+                    selected ? 'bg-[var(--fg)] text-[var(--inv)]' : 'text-[var(--mut)]'
                   }`}
                 >
                   {col.letter}
@@ -764,40 +983,100 @@ export default function StatsPage() {
         </div>
 
         {/* SVG Scrubber */}
-        <div className="scrub relative mt-2 rounded-[10px]">
-          <svg aria-hidden="true" viewBox="0 0 314 110" className="block w-full">
-            <path d={scrubArea} fill="var(--pizv)" fillOpacity={0.18} />
-            <path
-              d={scrubPath}
-              fill="none"
-              stroke="var(--pizi)"
-              strokeWidth={2.5}
-              strokeLinejoin="round"
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-[var(--mut)] tabular-nums">
+            <span>Máx. {formatMoneyCompact(scrubMaxVal)}</span>
+            <div className="flex items-center gap-3">
+              {includeDiscretionary && (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-[2px] w-3 rounded-full bg-[var(--pizi)]"
+                    />
+                    Con ritmo
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-[2px] w-3 border-t-2 border-dashed border-[var(--mut)]"
+                    />
+                    Compromisos
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="scrub relative h-[132px] w-full rounded-[10px] focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--surf)] sm:h-[160px]">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 314 110"
+              preserveAspectRatio="none"
+              className="block h-full w-full"
+            >
+              <path d={scrubArea} fill="var(--pizv)" fillOpacity={0.18} />
+              {includeDiscretionary && (
+                <path
+                  d={scheduledBaselinePath}
+                  fill="none"
+                  stroke="var(--mut)"
+                  strokeWidth={1.75}
+                  strokeDasharray="4 4"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+              <path
+                d={scrubPath}
+                fill="none"
+                stroke="var(--pizi)"
+                strokeWidth={2.5}
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-1 top-1 w-[1.5px] -translate-x-1/2 bg-[var(--fg)]"
+              style={{ left: `${scrubDotLeftPct}%` }}
             />
-            <path
-              d={`M${scrubX(activeScrubIdx).toFixed(1)} 4 V106`}
-              stroke="var(--fg)"
-              strokeWidth={1.5}
+            <span
+              aria-hidden="true"
+              data-testid="scrubber-dot"
+              className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-[var(--surf)] bg-[var(--fg)] shadow-sm"
+              style={{ left: `${scrubDotLeftPct}%`, top: `${scrubDotTopPct}%` }}
             />
-            <circle
-              cx={scrubX(activeScrubIdx)}
-              cy={scrubY(currentScrubVal)}
-              r={6}
-              fill="var(--fg)"
-              stroke="var(--surf)"
-              strokeWidth={3}
+            <input
+              type="range"
+              min={0}
+              max={maxScrubIdx}
+              value={activeScrubIdx}
+              aria-label="Día proyectado"
+              aria-valuetext={
+                currentScrubPoint
+                  ? `${activeScrubIdx === 0 ? 'Hoy' : formatShortDayMonth(currentScrubPoint.date)}: ${formatStatAmount(currentScrubVal)}, ${scrubReason}`
+                  : undefined
+              }
+              onChange={(e) => setScrubDay(Number(e.target.value))}
+              className="absolute inset-0 m-0 h-full w-full cursor-ew-resize touch-pan-y opacity-0"
             />
-          </svg>
-          <input
-            type="range"
-            min={0}
-            max={maxScrubIdx}
-            value={activeScrubIdx}
-            aria-label="Día proyectado"
-            onChange={(e) => setScrubDay(Number(e.target.value))}
-            className="absolute inset-0 m-0 h-full w-full cursor-ew-resize touch-pan-y opacity-0"
-          />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-[var(--mut)] tabular-nums">
+            <span>Hoy</span>
+            <span>Mín. {formatMoneyCompact(scrubMinVal)}</span>
+            <span>{lastTimelinePoint ? formatShortDayMonth(lastTimelinePoint.date) : ''}</span>
+          </div>
         </div>
+
+        {hasForecastSourceError && (
+          <p
+            role="alert"
+            className="rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]"
+          >
+            No se pudieron cargar todos los compromisos programados. La proyección puede estar
+            incompleta.
+          </p>
+        )}
 
         {/* Preserved Forecast Controls & KPIs */}
         <div className="space-y-3 border-t border-[var(--line)]/50 pt-3">
@@ -806,7 +1085,7 @@ export default function StatsPage() {
               Proyección de liquidez
             </h3>
             <div className="flex flex-wrap items-center gap-1">
-              {([30, 60, 90] as const).map((h) => (
+              {([30, 45, 60, 90] as const).map((h) => (
                 <button
                   key={h}
                   type="button"
@@ -909,15 +1188,21 @@ export default function StatsPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--mut)] tabular-nums">
-            <span>Ingreso promedio (90d): {formatMoney(dailyIncomeRate)}/día</span>
-            <span>Gasto promedio (90d): {formatMoney(dailyBurnRate)}/día</span>
-            {includeDiscretionary && (
-              <span>
-                Gasto adicional a compromisos: {formatMoney(forecast.additionalDailyExpenseCents)}
-                /día
-              </span>
-            )}
+          <div className="space-y-1 text-[11px] text-[var(--mut)]">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+              <span>Ingreso promedio (90d): {formatMoney(dailyIncomeRate)}/día</span>
+              <span>Gasto promedio (90d): {formatMoney(dailyBurnRate)}/día</span>
+              {includeDiscretionary && (
+                <span>
+                  Gasto adicional a compromisos: {formatMoney(forecast.additionalDailyExpenseCents)}
+                  /día
+                </span>
+              )}
+            </div>
+            <p>
+              Los promedios usan tus movimientos de los últimos 90 días y descuentan los compromisos
+              programados para no contarlos dos veces.
+            </p>
           </div>
 
           {/* Upcoming payments timeline */}
@@ -931,7 +1216,7 @@ export default function StatsPage() {
                   <button
                     type="button"
                     onClick={() => setShowAllEvents((v) => !v)}
-                    className="min-h-[36px] rounded-full px-2.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                    className="min-h-[44px] rounded-full px-3 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--ctrl)]"
                   >
                     {showAllEvents ? 'Ver menos' : `Ver todos (${forecast.events.length})`}
                   </button>
@@ -945,10 +1230,20 @@ export default function StatsPage() {
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           ev.type === 'msi'
                             ? 'bg-[var(--cir)] text-[var(--ciri)]'
-                            : 'bg-[var(--terr)] text-[var(--terri)]'
+                            : ev.type === 'loan'
+                              ? 'bg-[var(--pet)] text-[var(--peti)]'
+                              : ev.type === 'card'
+                                ? 'bg-[var(--piz)] text-[var(--pizi)]'
+                                : 'bg-[var(--terr)] text-[var(--terri)]'
                         }`}
                       >
-                        {ev.type === 'msi' ? 'MSI' : 'Recurrente'}
+                        {ev.type === 'msi'
+                          ? 'MSI'
+                          : ev.type === 'loan'
+                            ? 'Préstamo'
+                            : ev.type === 'card'
+                              ? 'Tarjeta'
+                              : 'Recurrente'}
                       </span>
                       <div className="min-w-0 truncate">
                         <p className="truncate text-xs font-semibold text-[var(--fg)]">
@@ -975,199 +1270,115 @@ export default function StatsPage() {
         </div>
       </section>
 
-      {/* Dónde más compras */}
-      {shops.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-            Dónde más compras
-          </h2>
-          <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
-            {shops.map((shop) => (
-              <div key={shop.name} className="py-2.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate font-medium text-[var(--fg)]">
-                    {shop.name}{' '}
-                    <span className="font-normal text-[var(--mut)]">
-                      {shop.count === 1 ? '1 vez' : `${shop.count} veces`}
+      {/* Dónde más compras & Lo que cambió */}
+      <div className={`grid gap-4 ${shops.length > 0 ? 'lg:grid-cols-2 lg:items-start' : ''}`}>
+        {shops.length > 0 && (
+          <section className="space-y-2.5">
+            <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+              Dónde más compras
+            </h2>
+            <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
+              {shops.map((shop) => (
+                <div key={shop.name} className="py-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate font-medium text-[var(--fg)]">
+                      {shop.name}{' '}
+                      <span className="font-normal text-[var(--mut)]">
+                        {shop.count === 1 ? '1 vez' : `${shop.count} veces`}
+                      </span>
                     </span>
-                  </span>
-                  <span className="shrink-0 font-semibold tabular-nums text-[var(--fg)]">
-                    {formatMoney(shop.amount)}
-                  </span>
+                    <span className="shrink-0 font-semibold tabular-nums text-[var(--fg)]">
+                      {formatMoney(shop.amount)}
+                    </span>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className="mt-2 block h-1.5 rounded-[3px]"
+                    style={{
+                      width: `${Math.max(4, Math.round((shop.amount / maxShopAmount) * 100))}%`,
+                      backgroundColor: categoryPalette(shop.color).vivid,
+                    }}
+                  />
                 </div>
-                <span
-                  aria-hidden="true"
-                  className="mt-2 block h-1.5 rounded-[3px]"
-                  style={{
-                    width: `${Math.max(4, Math.round((shop.amount / maxShopAmount) * 100))}%`,
-                    backgroundColor: categoryPalette(shop.color).vivid,
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Lo que cambió */}
-      <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
-        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-          Lo que cambió
-        </h2>
-        <div className="mt-2 space-y-1.5 text-[14px] text-[var(--fg)]">
-          {topCat ? (
-            <p>
-              Tu mayor gasto es <strong>{topCat.category.name}</strong>, con{' '}
-              {Math.round(topCat.pct * 100)}% del total.
-            </p>
-          ) : (
-            <p className="text-[var(--mut)]">Sin gastos categorizados en este periodo.</p>
-          )}
-          {biggestJump && (
-            <p>
-              <strong>{biggestJump.name}</strong> subió {formatStatAmount(biggestJump.diff)}{' '}
-              respecto al periodo anterior
-              {biggestJump.topTx ? ` (${biggestJump.topTx})` : ''}.
-            </p>
-          )}
-          {yieldInSelectedRange > 0 && (
-            <p>
-              Ahorro te dio <strong>{formatStatAmount(yieldInSelectedRange)}</strong> de rendimiento{' '}
-              {preset === 'month' && monthKey === currentMonthKey
-                ? 'este mes'
-                : preset === 'month'
-                  ? `en ${heroMonthLabel}`
-                  : 'en este periodo'}
-              .
-            </p>
-          )}
-        </div>
-
-        <div className="mt-3 divide-y divide-[var(--line)]/40 border-t border-[var(--line)]/50 pt-1">
-          {topCat && (
-            <InsightRow
-              label="Mayor categoría de gasto"
-              value={`${topCat.category.name} · ${formatMoney(topCat.amount)}`}
-              accent={topCat.category.color}
-            />
-          )}
-          {topExceeded && (
-            <InsightRow
-              label="Presupuesto más excedido"
-              value={`${
-                topExceeded.categoryId
-                  ? (catMap.get(topExceeded.categoryId)?.name ?? '—')
-                  : 'General'
-              } · ${Math.round(topExceeded.progress * 100)}%`}
-              accent="red"
-            />
-          )}
-          {topAccount && (
-            <InsightRow
-              label="Cuenta más usada"
-              value={`${topAccount.name} · ${accountUsage.get(topAccount.id)} movs.`}
-              accent="blue"
-            />
-          )}
-          <InsightRow
-            label={preset === 'month' ? 'Carga MSI mensual' : 'Carga MSI del periodo'}
-            value={formatMoney(
-              rangeTxs.filter((t) => t.msiPurchaseId).reduce((s, t) => s + t.amount, 0),
-            )}
-            accent="purple"
-          />
-        </div>
-      </section>
-
-      {/* Range & Period Selector + Preserved Detailed Analytics */}
-      <section className="space-y-3 pt-1">
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Periodo de análisis"
-        >
-          {PRESETS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              aria-pressed={preset === option.id}
-              onClick={() => setPreset(option.id)}
-              className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
-                preset === option.id
-                  ? 'bg-[var(--fg)] text-[var(--inv)]'
-                  : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]'
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-
-        {preset === 'month' ? (
-          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-3 py-1.5">
-            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Mes anterior"
-                onClick={() => setMonthKey((month) => shiftMonth(month, -1))}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <time
-                dateTime={`${monthKey}-01`}
-                aria-live="polite"
-                className="min-w-32 text-center text-xs font-semibold capitalize text-[var(--fg)]"
-              >
-                {new Date(`${monthKey}-01T00:00:00`).toLocaleDateString('es-MX', {
-                  month: 'long',
-                  year: 'numeric',
-                })}
-              </time>
-              <button
-                type="button"
-                aria-label="Mes siguiente"
-                onClick={() => setMonthKey((month) => shiftMonth(month, 1))}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
-              >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </button>
+              ))}
             </div>
-          </div>
-        ) : preset === 'custom' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] bg-[var(--surf)] p-3">
-            <span className="text-xs font-medium text-[var(--mut)]">Rango</span>
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="date"
-                aria-label="Inicio del rango"
-                className="h-10 w-[138px] text-xs"
-                value={customStart}
-                max={customEnd}
-                onChange={(e) => setCustomStart(e.target.value)}
-              />
-              <span className="text-xs text-[var(--mut)]">a</span>
-              <Input
-                type="date"
-                aria-label="Fin del rango"
-                className="h-10 w-[138px] text-xs"
-                value={customEnd}
-                min={customStart}
-                onChange={(e) => setCustomEnd(e.target.value)}
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-4 py-3">
-            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
-            <time dateTime={range.start} aria-live="polite" className="text-xs font-semibold">
-              {formatDate(range.start)} – {formatDate(range.end)}
-            </time>
-          </div>
+          </section>
         )}
 
-        {/* Detailed Key Metrics */}
+        {/* Lo que cambió */}
+        <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
+          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+            Lo que cambió
+          </h2>
+          <div className="mt-2 space-y-1.5 text-[14px] text-[var(--fg)]">
+            {topCat ? (
+              <p>
+                Tu mayor gasto es <strong>{topCat.category.name}</strong>, con{' '}
+                {Math.round(topCat.pct * 100)}% del total.
+              </p>
+            ) : (
+              <p className="text-[var(--mut)]">Sin gastos categorizados en este periodo.</p>
+            )}
+            {biggestJump && (
+              <p>
+                <strong>{biggestJump.name}</strong> subió {formatStatAmount(biggestJump.diff)}{' '}
+                respecto al periodo anterior
+                {biggestJump.topTx ? ` (${biggestJump.topTx})` : ''}.
+              </p>
+            )}
+            {yieldInSelectedRange > 0 && (
+              <p>
+                Ahorro te dio <strong>{formatStatAmount(yieldInSelectedRange)}</strong> de
+                rendimiento{' '}
+                {preset === 'month' && monthKey === currentMonthKey
+                  ? 'este mes'
+                  : preset === 'month'
+                    ? `en ${heroMonthLabel}`
+                    : 'en este periodo'}
+                .
+              </p>
+            )}
+          </div>
+
+          <div className="mt-3 divide-y divide-[var(--line)]/40 border-t border-[var(--line)]/50 pt-1">
+            {topCat && (
+              <InsightRow
+                label="Mayor categoría de gasto"
+                value={`${topCat.category.name} · ${formatMoney(topCat.amount)}`}
+                accent={topCat.category.color}
+              />
+            )}
+            {topExceeded && (
+              <InsightRow
+                label="Presupuesto más excedido"
+                value={`${
+                  topExceeded.categoryId
+                    ? (catMap.get(topExceeded.categoryId)?.name ?? '—')
+                    : 'General'
+                } · ${Math.round(topExceeded.progress * 100)}%`}
+                accent="red"
+              />
+            )}
+            {topAccount && (
+              <InsightRow
+                label="Cuenta más usada"
+                value={`${topAccount.name} · ${accountUsage.get(topAccount.id)} movs.`}
+                accent="blue"
+              />
+            )}
+            <InsightRow
+              label={preset === 'month' ? 'Carga MSI mensual' : 'Carga MSI del periodo'}
+              value={formatMoney(
+                rangeTxs.filter((t) => t.msiPurchaseId).reduce((s, t) => s + t.amount, 0),
+              )}
+              accent="purple"
+            />
+          </div>
+        </section>
+      </div>
+
+      {/* Detailed Key Metrics */}
+      <section className="space-y-3 pt-1">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <MetricCard
             label="Ingresos"
@@ -1231,109 +1442,126 @@ export default function StatsPage() {
       )}
 
       {/* Rendimientos */}
-      {yieldAccounts.length > 0 && (
+      {(yieldAccounts.length > 0 || yieldsQ.isError) && (
         <section className="space-y-2.5">
           <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
             Rendimientos
           </h2>
-          <div className="space-y-3 rounded-[20px] bg-[var(--surf)] p-4">
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
-                <p className="text-[10px] text-[var(--mut)]">Este año</p>
-                <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
-                  {formatMoney(yieldYearToDate)}
-                </p>
+          {yieldsQ.isError && (
+            <p
+              role="alert"
+              className="rounded-[16px] bg-[var(--surf)] px-4 py-3 text-xs font-medium text-[var(--neg)]"
+            >
+              No se pudo cargar el historial de rendimientos.
+            </p>
+          )}
+          {yieldAccounts.length > 0 && (
+            <div className="space-y-3 rounded-[20px] bg-[var(--surf)] p-4">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
+                  <p className="text-[10px] text-[var(--mut)]">Este año</p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
+                    {formatMoney(yieldYearToDate)}
+                  </p>
+                </div>
+                <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
+                  <p className="text-[10px] text-[var(--mut)]">Este mes</p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
+                    {formatMoney(yieldThisMonth)}
+                  </p>
+                </div>
+                <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
+                  <p className="text-[10px] text-[var(--mut)]">Estimado mensual</p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--fg)]">
+                    {formatMoney(yieldMonthlyEstimate)}
+                  </p>
+                </div>
               </div>
-              <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
-                <p className="text-[10px] text-[var(--mut)]">Este mes</p>
-                <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
-                  {formatMoney(yieldThisMonth)}
-                </p>
-              </div>
-              <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
-                <p className="text-[10px] text-[var(--mut)]">Estimado mensual</p>
-                <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--fg)]">
-                  {formatMoney(yieldMonthlyEstimate)}
-                </p>
+              <div className="divide-y divide-[var(--line)]/40">
+                <div className="grid grid-cols-4 gap-2 pb-1.5 text-[10px] uppercase tracking-wider text-[var(--mut)]">
+                  <span>Cuenta</span>
+                  <span className="text-right">Tasa</span>
+                  <span className="text-right">Real 12m</span>
+                  <span className="text-right">Año</span>
+                </div>
+                {yieldAccounts.map((account) => {
+                  const history = yieldReconciliations.filter((rec) => rec.accountId === account.id)
+                  return (
+                    <div key={account.id} className="grid grid-cols-4 gap-2 py-2 text-xs">
+                      <span className="truncate font-medium text-[var(--fg)]">{account.name}</span>
+                      <span className="text-right tabular-nums">
+                        {formatBps(
+                          blendedAnnualYieldBps(
+                            account.balance ?? 0,
+                            account.annualYieldBps,
+                            account.annualYieldTiers,
+                          ),
+                        )}
+                      </span>
+                      <span className="text-right tabular-nums">
+                        {formatBps(effectiveAnnualRateBps(history, currentDate))}
+                      </span>
+                      <span className="text-right font-semibold tabular-nums text-[var(--pos)]">
+                        {formatMoney(sumYield(history, yearStart, currentDate), account.currency)}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
             </div>
-            <div className="divide-y divide-[var(--line)]/40">
-              <div className="grid grid-cols-4 gap-2 pb-1.5 text-[10px] uppercase tracking-wider text-[var(--mut)]">
-                <span>Cuenta</span>
-                <span className="text-right">Tasa</span>
-                <span className="text-right">Real 12m</span>
-                <span className="text-right">Año</span>
-              </div>
-              {yieldAccounts.map((account) => {
-                const history = yieldReconciliations.filter((rec) => rec.accountId === account.id)
-                return (
-                  <div key={account.id} className="grid grid-cols-4 gap-2 py-2 text-xs">
-                    <span className="truncate font-medium text-[var(--fg)]">{account.name}</span>
-                    <span className="text-right tabular-nums">
-                      {formatBps(
-                        blendedAnnualYieldBps(
-                          account.balance ?? 0,
-                          account.annualYieldBps,
-                          account.annualYieldTiers,
-                        ),
-                      )}
-                    </span>
-                    <span className="text-right tabular-nums">
-                      {formatBps(effectiveAnnualRateBps(history, currentDate))}
-                    </span>
-                    <span className="text-right font-semibold tabular-nums text-[var(--pos)]">
-                      {formatMoney(sumYield(history, yearStart, currentDate), account.currency)}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+          )}
         </section>
       )}
 
-      {/* Gastos por categoría */}
-      {expenseDist.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-            Gastos por categoría
-          </h2>
-          <div className="rounded-[20px] bg-[var(--surf)] p-4">
-            {expenseDist.slice(0, 8).map((item) => (
-              <CategoryBarRow
-                key={item.category.id}
-                name={item.category.name}
-                metric="gastos por categoría"
-                color={item.category.color}
-                amount={item.amount}
-                pct={item.pct}
-                maxAmount={maxExpense}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      {/* Gastos e Ingresos por categoría */}
+      {(expenseDist.length > 0 || incomeDist.length > 0) && (
+        <div
+          className={`grid gap-4 ${
+            expenseDist.length > 0 && incomeDist.length > 0 ? 'lg:grid-cols-2 lg:items-start' : ''
+          }`}
+        >
+          {expenseDist.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                Gastos por categoría
+              </h2>
+              <div className="rounded-[20px] bg-[var(--surf)] p-4">
+                {expenseDist.slice(0, 8).map((item) => (
+                  <CategoryBarRow
+                    key={item.category.id}
+                    name={item.category.name}
+                    metric="gastos por categoría"
+                    color={item.category.color}
+                    amount={item.amount}
+                    pct={item.pct}
+                    maxAmount={maxExpense}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
 
-      {/* Ingresos por categoría */}
-      {incomeDist.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-            Ingresos por categoría
-          </h2>
-          <div className="rounded-[20px] bg-[var(--surf)] p-4">
-            {incomeDist.map((item) => (
-              <CategoryBarRow
-                key={item.category.id}
-                name={item.category.name}
-                metric="ingresos por categoría"
-                color={item.category.color}
-                amount={item.amount}
-                pct={item.pct}
-                maxAmount={maxIncome}
-              />
-            ))}
-          </div>
-        </section>
+          {incomeDist.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                Ingresos por categoría
+              </h2>
+              <div className="rounded-[20px] bg-[var(--surf)] p-4">
+                {incomeDist.map((item) => (
+                  <CategoryBarRow
+                    key={item.category.id}
+                    name={item.category.name}
+                    metric="ingresos por categoría"
+                    color={item.category.color}
+                    amount={item.amount}
+                    pct={item.pct}
+                    maxAmount={maxIncome}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
       )}
 
       {/* Tendencia mensual */}
@@ -1353,8 +1581,8 @@ export default function StatsPage() {
               key={m.key}
               className="grid grid-cols-4 gap-2 border-b border-[var(--line)]/40 px-4 py-2.5 last:border-0"
             >
-              <span className="truncate text-xs font-medium capitalize text-[var(--fg)]">
-                {m.label}
+              <span className="truncate text-xs font-medium text-[var(--fg)]">
+                {capitalizeFirst(m.label)}
               </span>
               <span className="text-right text-xs tabular-nums text-[var(--pos)]">
                 {formatMoneyCompact(m.income)}

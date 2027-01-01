@@ -19,6 +19,11 @@ export function formatDateShort(iso: ISODate): string {
   })
 }
 
+/** Capitalize only the first letter so Spanish prepositions ("de") stay lowercase. */
+export function capitalizeFirst(value: string): string {
+  return value ? value[0].toUpperCase() + value.slice(1) : value
+}
+
 /** Get the month label "julio 2025". */
 export function formatMonth(iso: ISODate): string {
   return new Date(iso + 'T00:00:00').toLocaleDateString(LOCALE, {

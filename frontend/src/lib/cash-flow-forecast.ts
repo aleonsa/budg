@@ -1,12 +1,22 @@
 import type { Account, Cents, MSIPurchase, RecurringTransaction, Transaction } from '@/types'
 import { estimateYieldCents } from '@/lib/yield'
 
+export interface ExtraScheduledEventInput {
+  date: string
+  type: 'loan' | 'card'
+  description: string
+  merchant?: string | null
+  amountCents: Cents
+  accountId: string
+}
+
 export interface ForecastParams {
   accounts: Account[]
   recurringTransactions: RecurringTransaction[]
   msiPurchases: MSIPurchase[]
+  extraScheduledEvents?: ExtraScheduledEventInput[]
   currentDate: string // YYYY-MM-DD
-  horizonDays: 30 | 60 | 90
+  horizonDays: 30 | 45 | 60 | 90
   discretionaryDailyBurnRateCents?: number
   /** Historical daily spending, including payments already represented by scheduled events. */
   averageDailyExpenseCents?: number
@@ -19,7 +29,7 @@ export interface ForecastParams {
 export interface ScheduledForecastEvent {
   id: string
   date: string
-  type: 'recurring' | 'msi'
+  type: 'recurring' | 'msi' | 'loan' | 'card'
   description: string
   merchant: string | null
   amountCents: Cents
@@ -209,12 +219,13 @@ function formatShortDateLabel(iso: string): string {
 }
 
 /**
- * Computes deterministic cash flow forecast over 30, 60, or 90 days.
+ * Computes deterministic cash flow forecast over 30, 45, 60, or 90 days.
  */
 export function computeCashFlowForecast({
   accounts,
   recurringTransactions,
   msiPurchases,
+  extraScheduledEvents = [],
   currentDate,
   horizonDays,
   discretionaryDailyBurnRateCents = 0,
@@ -238,7 +249,7 @@ export function computeCashFlowForecast({
   // 1. Gather all raw events
   interface RawEvent {
     date: string
-    type: 'recurring' | 'msi'
+    type: 'recurring' | 'msi' | 'loan' | 'card'
     description: string
     merchant: string | null
     amountCents: Cents
@@ -281,6 +292,20 @@ export function computeCashFlowForecast({
     }
   }
 
+  let totalExtraOutflowCents = 0
+  for (const extra of extraScheduledEvents) {
+    if (extra.amountCents <= 0 || extra.date < currentDate || extra.date > endDate) continue
+    rawEvents.push({
+      date: extra.date,
+      type: extra.type,
+      description: extra.description,
+      merchant: extra.merchant ?? null,
+      amountCents: extra.amountCents,
+      accountId: extra.accountId,
+    })
+    totalExtraOutflowCents += extra.amountCents
+  }
+
   // Sort events chronologically
   rawEvents.sort((a, b) => a.date.localeCompare(b.date))
 
@@ -301,7 +326,9 @@ export function computeCashFlowForecast({
 
   // Historical spending already includes bills and installments. Only add
   // spending beyond the scheduled amount, never subtract the same bill twice.
-  const scheduledDailyAverage = (totalRecurringOutflowCents + totalMSIOutflowCents) / horizonDays
+  const totalScheduledOutflowCents =
+    totalRecurringOutflowCents + totalMSIOutflowCents + totalExtraOutflowCents
+  const scheduledDailyAverage = totalScheduledOutflowCents / horizonDays
   const normalizedBurnRate =
     averageDailyExpenseCents === undefined
       ? Math.max(0, discretionaryDailyBurnRateCents)
@@ -377,7 +404,6 @@ export function computeCashFlowForecast({
     })
   }
 
-  const totalScheduledOutflowCents = totalRecurringOutflowCents + totalMSIOutflowCents
   const totalDiscretionaryBurnCents = normalizedBurnRate * horizonDays
   const totalDiscretionaryIncomeCents = normalizedIncomeRate * horizonDays
 

@@ -295,9 +295,13 @@ export function StatementReconciliationPanel({
     (sum, tx) => sum + (tx.type === 'expense' ? tx.amount : tx.type === 'income' ? -tx.amount : 0),
     0,
   )
+  const onlyInBudgTransfersCents = onlyInBudgInPeriod
+    .filter((tx) => tx.type === 'transfer')
+    .reduce((sum, tx) => sum + tx.amount, 0)
   const netDiscrepancyCents =
     unselectedMissingNetCents + unmatchedInstallmentsCents - onlyInBudgInPeriodCents
-  const diffDisplayCents = Math.abs(netDiscrepancyCents)
+  const diffDisplayCents =
+    Math.abs(netDiscrepancyCents) > 0 ? Math.abs(netDiscrepancyCents) : onlyInBudgTransfersCents
 
   const trulyBalanced =
     missing.length === 0 && !hasUnresolvedOutsideMissing && diffDisplayCents === 0

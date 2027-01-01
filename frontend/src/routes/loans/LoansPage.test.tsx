@@ -198,4 +198,67 @@ describe('LoansPage', () => {
       ),
     )
   })
+
+  it('caps slider at remaining balance below $1,000, allows exact payoff, propagates simulated date, and keeps Nuevo préstamo in detail (B2-7, B2-8, B2-9)', async () => {
+    const user = userEvent.setup()
+    const smallLoan: Loan = { ...loan, remainingCents: 85_050 }
+    vi.mocked(loanApi.get).mockResolvedValue({ loan: smallLoan, payments: [payment] })
+    renderPage('/loans/loan-1')
+
+    // B2-7: dragging to max settles exact $850.50 without exceeding debt
+    const slider = await screen.findByRole('slider', { name: 'Abono a capital' })
+    expect(screen.getByRole('button', { name: 'Nuevo préstamo' })).toBeInTheDocument()
+    fireEvent.change(slider, { target: { value: slider.getAttribute('max')! } })
+    const applyBtn = screen.getByRole('button', { name: 'Abonar $850.50' })
+    expect(applyBtn).toBeEnabled()
+
+    // M1: future simulated date must NOT carry over to the real prepayment dialog (defaults to today)
+    const simDate = screen.getByLabelText('Fecha de aportación')
+    fireEvent.change(simDate, { target: { value: '2099-03-15' } })
+    await user.click(applyBtn)
+
+    const dialog = screen.getByRole('dialog', { name: 'Aportación a capital' })
+    expect(within(dialog).getByLabelText('Monto aplicado íntegramente a capital')).toHaveValue(
+      850.5,
+    )
+    expect(within(dialog).getByLabelText('Fecha')).not.toHaveValue('2099-03-15')
+  })
+
+  it('shows a retryable error state when loan detail fails to load without calling list or stacking content (B1)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(loanApi.get)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        loan,
+        payments: [payment],
+      })
+    renderPage('/loans/loan-1')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar los préstamos o cuentas.',
+    )
+    expect(loanApi.list).not.toHaveBeenCalled()
+    expect(screen.queryByText('Te falta pagar')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(await screen.findByText('Te falta pagar')).toBeInTheDocument()
+  })
+
+  it('keeps loans list visible with an inline retry banner when secondary accounts query fails (B1)', async () => {
+    const user = userEvent.setup()
+    const refetchAccounts = vi.fn()
+    vi.mocked(useAccounts).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchAccounts,
+    } as unknown as ReturnType<typeof useAccounts>)
+    renderPage('/loans')
+
+    expect(await screen.findByText('K4')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar las cuentas de pago.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchAccounts).toHaveBeenCalledOnce()
+  })
 })

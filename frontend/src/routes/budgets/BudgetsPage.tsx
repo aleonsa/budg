@@ -14,7 +14,7 @@ import {
   getBudgetCycle,
   selectApplicableBudgets,
 } from '@/lib/budget-period'
-import { today } from '@/lib/date'
+import { capitalizeFirst, today } from '@/lib/date'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/query-keys'
 import type { BudgetPeriod, BudgetWithProgress, Cents, Category, Transaction } from '@/types'
@@ -41,6 +41,13 @@ const monthOnlyFormatter = new Intl.DateTimeFormat('es-MX', {
 })
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
 
 function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`
@@ -73,7 +80,7 @@ function monthEnd(monthKey: string) {
 
 function formatMonthLabel(monthKey: string) {
   const [year, month] = monthKey.split('-').map(Number)
-  return monthYearFormatter.format(new Date(year, month - 1, 1))
+  return capitalizeFirst(monthYearFormatter.format(new Date(year, month - 1, 1)))
 }
 
 function formatMonthOnly(monthKey: string) {
@@ -106,8 +113,14 @@ function getCycleTiming(
   return { elapsedDays, totalDays, markerPct }
 }
 
-function computePaceSuggestion(spent: Cents, elapsedDays: number, totalDays: number): Cents {
-  if (spent <= 0 || elapsedDays <= 0 || totalDays <= 0) return 0
+function computePaceSuggestion(
+  spent: Cents,
+  elapsedDays: number,
+  totalDays: number,
+  period: BudgetPeriod,
+): Cents {
+  const minElapsed = period === 'weekly' ? 2 : period === 'yearly' ? 14 : 5
+  if (spent <= 0 || elapsedDays < minElapsed || totalDays <= 0) return 0
   const projected = (spent / elapsedDays) * totalDays
   return Math.max(10_000, Math.ceil(projected / 10_000) * 10_000)
 }
@@ -122,11 +135,10 @@ function getSliderBounds(
   stepPesos: number
 } {
   const currentPesos = Math.round(currentCents / 100)
-  const maxRefPesos = Math.max(
-    currentPesos,
-    Math.round(spentCents / 100),
-    Math.round(suggestedCents / 100),
-  )
+  const spentPesos = Math.round(spentCents / 100)
+  const baseMaxPesos = Math.max(currentPesos, spentPesos)
+  const cappedSuggestedPesos = Math.min(Math.round(suggestedCents / 100), baseMaxPesos * 2)
+  const maxRefPesos = Math.max(baseMaxPesos, cappedSuggestedPesos)
   const stepPesos = currentPesos < 500 ? 50 : 100
   const minPesos = currentPesos < 500 ? Math.min(stepPesos, Math.max(50, currentPesos)) : 500
   const maxPesos = Math.max(8_000, Math.ceil((maxRefPesos * 1.4) / 500) * 500)
@@ -238,7 +250,10 @@ export default function BudgetsPage() {
 
   const inlineLimitMut = useMutation({
     mutationFn: ({ id, amount }: { id: string; amount: Cents }) => api.updateBudget(id, { amount }),
-    onSuccess: invalidateBudgetQueries,
+    onSuccess: async (_data, variables) => {
+      await invalidateBudgetQueries()
+      clearDraftLimit(variables.id)
+    },
   })
 
   const deleteMut = useMutation({
@@ -247,8 +262,10 @@ export default function BudgetsPage() {
   })
 
   function invalidateBudgetQueries() {
-    queryClient.invalidateQueries({ queryKey: queryKeys.budgets })
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.budgets }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    ])
   }
 
   const openPanel = (prefillCategoryId = '') => {
@@ -305,10 +322,8 @@ export default function BudgetsPage() {
     inlineLimitMut.mutate(
       { id: budget.id, amount: nextAmount },
       {
-        onSuccess: () => clearDraftLimit(budget.id),
         onError: () => {
           setInlineErrorId(budget.id)
-          clearDraftLimit(budget.id)
         },
       },
     )
@@ -358,12 +373,13 @@ export default function BudgetsPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4 pb-6">
-        <BudgetsTopBar onCreate={() => openPanel()} />
-        <div className="space-y-2.5">
-          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)]" />
-          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)]" />
-          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)]" />
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
+        <BudgetsTopBar />
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       </div>
     )
@@ -371,13 +387,23 @@ export default function BudgetsPage() {
 
   if (budgetsQuery.isError || transactionsQuery.isError || categoriesQuery.isError) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <BudgetsTopBar />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar los presupuestos.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar los presupuestos.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (budgetsQuery.isError) void budgetsQuery.refetch?.()
+              if (transactionsQuery.isError) void transactionsQuery.refetch?.()
+              if (categoriesQuery.isError) void categoriesQuery.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -410,10 +436,12 @@ export default function BudgetsPage() {
       onSubmit={handleSubmit}
     >
       <div className="space-y-1.5">
-        <Label htmlFor="budget-category">Categoría</Label>
+        <Label htmlFor="budget-category" className={FIELD_LABEL_CLASS}>
+          Categoría
+        </Label>
         <select
           id="budget-category"
-          className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]"
+          className={FIELD_SELECT_CLASS}
           value={fCategory}
           onChange={(e) => setFCategory(e.target.value)}
         >
@@ -427,11 +455,14 @@ export default function BudgetsPage() {
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="budget-limit">Límite</Label>
+          <Label htmlFor="budget-limit" className={FIELD_LABEL_CLASS}>
+            Límite
+          </Label>
           <Input
             id="budget-limit"
             placeholder="$0.00"
             inputMode="decimal"
+            className={FIELD_INPUT_CLASS}
             value={fLimit}
             aria-invalid={Boolean(budgetError)}
             aria-describedby={budgetError ? 'budget-limit-error' : undefined}
@@ -442,10 +473,12 @@ export default function BudgetsPage() {
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="budget-period">Periodo</Label>
+          <Label htmlFor="budget-period" className={FIELD_LABEL_CLASS}>
+            Periodo
+          </Label>
           <select
             id="budget-period"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={fPeriod}
             onChange={(e) => setFPeriod(e.target.value as BudgetPeriod)}
           >
@@ -456,7 +489,7 @@ export default function BudgetsPage() {
         </div>
       </div>
       {budgetError && (
-        <p id="budget-limit-error" role="alert" className="text-xs text-[var(--neg)]">
+        <p id="budget-limit-error" role="alert" className={FORM_ALERT_CLASS}>
           {budgetError}
         </p>
       )}
@@ -465,13 +498,18 @@ export default function BudgetsPage() {
 
   if (budgets.length === 0) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <BudgetsTopBar onCreate={() => openPanel()} />
         <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Sin presupuestos"
           description="Crea un presupuesto para trackear tu gasto por categoría."
           action={
-            <Button size="lg" className="rounded-full" onClick={() => openPanel()}>
+            <Button
+              size="lg"
+              className="min-h-[44px] rounded-full px-6"
+              onClick={() => openPanel()}
+            >
               Crear presupuesto
             </Button>
           }
@@ -516,7 +554,7 @@ export default function BudgetsPage() {
         </div>
       )}
       {deleteMut.error && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
+        <p role="alert" className={FORM_ALERT_CLASS}>
           No se pudo eliminar el presupuesto. Intenta de nuevo.
         </p>
       )}
@@ -576,6 +614,19 @@ export default function BudgetsPage() {
   const todayDay = Number(currentDate.slice(8, 10))
   const remainingDaysInMonth = Math.max(1, daysInSelectedMonth - todayDay)
   const monthOnly = formatMonthOnly(selectedMonth)
+  const monthlyBudgets = effectiveBudgets.filter((budget) => budget.period === 'monthly')
+  const monthlyRemaining = monthlyBudgets.reduce(
+    (sum, budget) => sum + budget.effectiveRemaining,
+    0,
+  )
+  const perCycleDailyCents = effectiveBudgets.reduce((sum, budget) => {
+    if (budget.period === 'monthly') {
+      return sum + Math.round(budget.effectiveRemaining / remainingDaysInMonth)
+    }
+    const timing = getCycleTiming(budget, selectedAsOf, isCurrentMonth)
+    const remainingCycleDays = Math.max(1, timing.totalDays - timing.elapsedDays)
+    return sum + Math.round(budget.effectiveRemaining / remainingCycleDays)
+  }, 0)
 
   const heroHeading =
     effectiveBudgets.length === 0
@@ -591,12 +642,16 @@ export default function BudgetsPage() {
       ? 'Cambia de mes o crea un presupuesto.'
       : totalRemaining >= 0
         ? isCurrentMonth
-          ? `${formatMoneyWhole(Math.round(totalRemaining / remainingDaysInMonth))} al día hasta fin de mes`
+          ? monthlyBudgets.length === effectiveBudgets.length
+            ? `${formatMoneyWhole(Math.round(totalRemaining / remainingDaysInMonth))} al día hasta fin de mes`
+            : monthlyBudgets.length > 0 && monthlyRemaining >= 0
+              ? `${formatMoneyWhole(Math.round(monthlyRemaining / remainingDaysInMonth))} al día en mensuales hasta fin de mes`
+              : `${formatMoneyWhole(Math.max(0, perCycleDailyCents))} al día según tus periodos`
           : `Periodo cerrado · ${formatPercent(totalProgress)} usado`
         : 'Sube un límite o baja el ritmo'
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="mx-auto max-w-3xl space-y-4 pb-6">
       <BudgetsTopBar onCreate={() => openPanel()} />
 
       {/* Hero + Month Selector */}
@@ -614,7 +669,7 @@ export default function BudgetsPage() {
             <time
               dateTime={`${selectedMonth}-01`}
               aria-live="polite"
-              className="min-w-[116px] text-center text-[13px] font-semibold capitalize text-[var(--fg)]"
+              className="min-w-[116px] text-center text-[13px] font-semibold text-[var(--fg)]"
             >
               {formatMonthLabel(selectedMonth)}
             </time>
@@ -718,7 +773,12 @@ export default function BudgetsPage() {
               !isExceeded &&
               (budget.effectiveProgress > cycleFraction || budget.effectiveProgress >= 0.8)
             const isExpanded = expandedBudgetId === budget.id
-            const suggestedCents = computePaceSuggestion(budget.spent, elapsedDays, totalDays)
+            const suggestedCents = computePaceSuggestion(
+              budget.spent,
+              elapsedDays,
+              totalDays,
+              budget.period,
+            )
             const { minPesos, maxPesos, stepPesos } = getSliderBounds(
               budget.amount,
               budget.spent,
@@ -814,7 +874,7 @@ export default function BudgetsPage() {
                       <button
                         type="button"
                         onClick={() => openEditPanel(budget)}
-                        className="text-[22px] font-semibold tabular-nums text-[var(--fg)] underline-offset-4 hover:underline"
+                        className="-mr-2 inline-flex min-h-[44px] min-w-[44px] items-center justify-end rounded-lg px-2 text-[22px] font-semibold tabular-nums text-[var(--fg)] underline-offset-4 hover:underline"
                         title="Editar límite exacto"
                       >
                         {formatBudgetAmount(budget.effectiveLimit)}
@@ -833,10 +893,6 @@ export default function BudgetsPage() {
                         const nextCents = Number(e.target.value) * 100
                         setInlineErrorId(null)
                         setDraftLimits((prev) => ({ ...prev, [budget.id]: nextCents }))
-                      }}
-                      onPointerUp={() => {
-                        const target = draftLimits[budget.id]
-                        if (target !== undefined) commitInlineLimit(budget, target)
                       }}
                       className="block h-11 w-full cursor-pointer touch-pan-y accent-[var(--fg)] disabled:opacity-50"
                     />
@@ -869,8 +925,8 @@ export default function BudgetsPage() {
                         type="button"
                         disabled={inlineLimitMut.isPending}
                         onClick={() => {
+                          setInlineErrorId(null)
                           setDraftLimits((prev) => ({ ...prev, [budget.id]: suggestedCents }))
-                          commitInlineLimit(budget, suggestedCents)
                         }}
                         className="flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60 disabled:opacity-50"
                       >
@@ -916,93 +972,110 @@ export default function BudgetsPage() {
         )}
       </section>
 
-      {/* Critical budgets alert summary */}
-      {criticalBudgets.length > 0 && (
-        <section className="rounded-[20px] bg-[var(--surf)] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--fg)]">Atención</h2>
-              <p className="text-xs text-[var(--mut)]">
-                {exceededBudgets.length > 0
-                  ? `${exceededBudgets.length} excedida${exceededBudgets.length === 1 ? '' : 's'}`
-                  : null}
-                {exceededBudgets.length > 0 && nearLimitBudgets.length > 0 ? ' · ' : null}
-                {nearLimitBudgets.length > 0 ? `${nearLimitBudgets.length} cerca del límite` : null}
-              </p>
-            </div>
-            <span className="rounded-full bg-[var(--ctrl)] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[var(--fg)]">
-              {criticalBudgets.length}
-            </span>
-          </div>
-          <div className="mt-3 space-y-2.5">
-            {criticalBudgets.map((budget) => {
-              const category = budget.categoryId ? categoryMap.get(budget.categoryId) : undefined
-              const name = category?.name ?? 'General'
-              const isExceeded = budget.effectiveProgress > 1
-              return (
-                <div key={budget.id} className="flex items-center justify-between gap-3 text-xs">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <CategoryAvatar
-                      name={category?.icon ?? 'HelpCircle'}
-                      color={category?.color ?? 'gray'}
-                      size="sm"
-                    />
-                    <span className="truncate font-medium text-[var(--fg)]">{name}</span>
-                  </div>
-                  <span
-                    className={`shrink-0 font-semibold tabular-nums ${
-                      isExceeded ? 'text-[var(--neg)]' : 'text-[var(--warn)]'
-                    }`}
-                  >
-                    {formatPercent(budget.effectiveProgress)} · {formatMoney(budget.spent)}
-                  </span>
+      {/* Critical budgets alert & Unbudgeted spending */}
+      {(criticalBudgets.length > 0 || unbudgetedSpending.length > 0) && (
+        <div
+          className={`grid gap-4 ${
+            criticalBudgets.length > 0 && unbudgetedSpending.length > 0
+              ? 'lg:grid-cols-2 lg:items-start'
+              : ''
+          }`}
+        >
+          {criticalBudgets.length > 0 && (
+            <section className="rounded-[20px] bg-[var(--surf)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--fg)]">Atención</h2>
+                  <p className="text-xs text-[var(--mut)]">
+                    {exceededBudgets.length > 0
+                      ? `${exceededBudgets.length} excedida${exceededBudgets.length === 1 ? '' : 's'}`
+                      : null}
+                    {exceededBudgets.length > 0 && nearLimitBudgets.length > 0 ? ' · ' : null}
+                    {nearLimitBudgets.length > 0
+                      ? `${nearLimitBudgets.length} cerca del límite`
+                      : null}
+                  </p>
                 </div>
-              )
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Unbudgeted spending */}
-      {unbudgetedSpending.length > 0 && (
-        <section className="rounded-[20px] bg-[var(--surf)] p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[var(--fg)]">Sin presupuesto</h2>
-              <p className="text-xs text-[var(--mut)]">
-                Categorías con gasto en este periodo fuera de tus límites.
-              </p>
-            </div>
-            <span className="rounded-full bg-[var(--ctrl)] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[var(--fg)]">
-              {unbudgetedSpending.length}
-            </span>
-          </div>
-          <div className="mt-3 space-y-2">
-            {unbudgetedSpending.map(({ category, spent }) => (
-              <div key={category.id} className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <CategoryAvatar name={category.icon} color={category.color} size="sm" />
-                  <span className="truncate text-sm font-medium text-[var(--fg)]">
-                    {category.name}
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <span className="text-sm font-semibold tabular-nums text-[var(--fg)]">
-                    {formatMoney(spent)}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => openPanel(category.id)}
-                    aria-label={`Crear presupuesto para ${category.name}`}
-                    className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] px-3 text-xs font-medium text-[var(--fg)] hover:bg-[var(--line)]/60"
-                  >
-                    + Límite
-                  </button>
-                </div>
+                <span className="rounded-full bg-[var(--ctrl)] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[var(--fg)]">
+                  {criticalBudgets.length}
+                </span>
               </div>
-            ))}
-          </div>
-        </section>
+              <div className="mt-3 space-y-2.5">
+                {criticalBudgets.map((budget) => {
+                  const category = budget.categoryId
+                    ? categoryMap.get(budget.categoryId)
+                    : undefined
+                  const name = category?.name ?? 'General'
+                  const isExceeded = budget.effectiveProgress > 1
+                  return (
+                    <div
+                      key={budget.id}
+                      className="flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <CategoryAvatar
+                          name={category?.icon ?? 'HelpCircle'}
+                          color={category?.color ?? 'gray'}
+                          size="sm"
+                        />
+                        <span className="truncate font-medium text-[var(--fg)]">{name}</span>
+                      </div>
+                      <span
+                        className={`shrink-0 font-semibold tabular-nums ${
+                          isExceeded ? 'text-[var(--neg)]' : 'text-[var(--warn)]'
+                        }`}
+                      >
+                        {formatPercent(budget.effectiveProgress)} · {formatMoney(budget.spent)}
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* Unbudgeted spending */}
+          {unbudgetedSpending.length > 0 && (
+            <section className="rounded-[20px] bg-[var(--surf)] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--fg)]">Sin presupuesto</h2>
+                  <p className="text-xs text-[var(--mut)]">
+                    Categorías con gasto en este periodo fuera de tus límites.
+                  </p>
+                </div>
+                <span className="rounded-full bg-[var(--ctrl)] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[var(--fg)]">
+                  {unbudgetedSpending.length}
+                </span>
+              </div>
+              <div className="mt-3 space-y-2">
+                {unbudgetedSpending.map(({ category, spent }) => (
+                  <div key={category.id} className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <CategoryAvatar name={category.icon} color={category.color} size="sm" />
+                      <span className="truncate text-sm font-medium text-[var(--fg)]">
+                        {category.name}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="text-sm font-semibold tabular-nums text-[var(--fg)]">
+                        {formatMoney(spent)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openPanel(category.id)}
+                        aria-label={`Crear presupuesto para ${category.name}`}
+                        className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] px-3 text-xs font-medium text-[var(--fg)] hover:bg-[var(--line)]/60"
+                      >
+                        + Límite
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
       )}
 
       {budgetPanel}

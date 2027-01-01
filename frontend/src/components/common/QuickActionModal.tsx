@@ -81,6 +81,7 @@ export function QuickActionModal() {
 
 function QuickActionModalContent({ action }: { action: NonNullable<QuickActionType> }) {
   const defaultDate = useQuickActionStore((s) => s.defaultDate)
+  const initialText = useQuickActionStore((s) => s.initialText)
   const closeQuickAction = useQuickActionStore((s) => s.closeQuickAction)
   const showToast = useToastStore((s) => s.show)
 
@@ -241,9 +242,12 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
           const accepted = useQuickActionStore
             .getState()
             .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+          const settledStatus =
+            useQuickActionStore.getState().attempts[payload.idempotencyKey]?.status
           if (
             accepted &&
             outcome === 'client_error' &&
+            settledStatus === 'rejected' &&
             wasSlowClosed &&
             !useQuickActionStore.getState().isOpen
           ) {
@@ -307,9 +311,12 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
         const accepted = useQuickActionStore
           .getState()
           .settleAttemptRequest(payload.idempotencyKey, outcome, epoch)
+        const settledStatus =
+          useQuickActionStore.getState().attempts[payload.idempotencyKey]?.status
         if (
           accepted &&
           outcome === 'client_error' &&
+          settledStatus === 'rejected' &&
           wasSlowClosed &&
           !useQuickActionStore.getState().isOpen
         ) {
@@ -383,7 +390,7 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
             <Label htmlFor="quick-account-type">Tipo</Label>
             <select
               id="quick-account-type"
-              className="h-11 w-full rounded-xl border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+              className="h-11 min-h-[44px] w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20"
               value={accType}
               onChange={(e) => setAccType(e.target.value as 'debit' | 'credit')}
             >
@@ -403,7 +410,7 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
           </div>
         </div>
         {accountError && (
-          <p id="quick-account-error" role="alert" className="text-xs text-destructive">
+          <p id="quick-account-error" role="alert" className="text-xs text-[var(--neg)]">
             {accountError}
           </p>
         )}
@@ -496,6 +503,7 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
       open
       initialType={initialType}
       defaultDate={defaultDate}
+      initialText={initialText}
       accounts={accounts}
       categories={categories}
       rules={rules}

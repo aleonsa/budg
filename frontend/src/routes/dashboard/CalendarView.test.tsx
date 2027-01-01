@@ -54,6 +54,7 @@ describe('CalendarView', () => {
       />,
     )
 
+    expect(screen.getByText('Febrero de 2026')).toBeInTheDocument()
     expect(screen.getByText('DOM')).toBeInTheDocument()
     expect(screen.getByText('LUN')).toBeInTheDocument()
     expect(screen.getByText('MAR')).toBeInTheDocument()

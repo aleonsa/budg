@@ -491,4 +491,60 @@ describe('cash-flow-forecast', () => {
       expect(sampled[sampled.length - 1].date).toBe('2026-08-31')
     })
   })
+
+  describe('45-day horizon, loans, and card statement events (B4-10)', () => {
+    it('incorporates loan and card outflows over 45 days including overdue items charged today', () => {
+      const forecast = computeCashFlowForecast({
+        accounts: [
+          {
+            id: 'debit-1',
+            name: 'Nómina',
+            type: 'debit',
+            institution: 'BBVA',
+            last4: '1111',
+            currency: 'MXN',
+            balance: 500_000,
+            isActive: true,
+          },
+          {
+            id: 'card-1',
+            name: 'Tarjeta Azul',
+            type: 'credit',
+            institution: 'BBVA',
+            last4: '2222',
+            currency: 'MXN',
+            isActive: true,
+          },
+        ],
+        recurringTransactions: [],
+        msiPurchases: [],
+        extraScheduledEvents: [
+          {
+            date: '2026-08-13',
+            type: 'loan',
+            description: 'Pagas Préstamo Auto',
+            amountCents: 100_000,
+            accountId: 'debit-1',
+          },
+          {
+            date: '2026-08-20',
+            type: 'card',
+            description: 'Pagas Tarjeta Azul',
+            amountCents: 150_000,
+            accountId: 'card-1',
+          },
+        ],
+        currentDate: '2026-08-01',
+        horizonDays: 45,
+      })
+
+      expect(forecast.timeline).toHaveLength(46)
+      expect(forecast.totalScheduledOutflowCents).toBe(250_000)
+      expect(forecast.events.map((ev) => [ev.type, ev.description, ev.amountCents])).toEqual([
+        ['loan', 'Pagas Préstamo Auto', 100_000],
+        ['card', 'Pagas Tarjeta Azul', 150_000],
+      ])
+      expect(forecast.projectedScheduledBalanceCents).toBe(250_000)
+    })
+  })
 })

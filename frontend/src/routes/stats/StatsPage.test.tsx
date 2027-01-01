@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -10,10 +11,13 @@ import {
   useMSIPurchases,
   useYieldReconciliations,
 } from '@/hooks/useQueries'
+import { api } from '@/lib/api'
+import { loanApi } from '@/lib/api/loans'
 import type {
   Account,
   Budget,
   Category,
+  CreditCardStatement,
   MSIPurchase,
   RecurringTransaction,
   Transaction,
@@ -29,6 +33,19 @@ vi.mock('@/hooks/useQueries', () => ({
   useRecurringTransactions: vi.fn(),
   useMSIPurchases: vi.fn(),
   useYieldReconciliations: vi.fn(),
+}))
+
+vi.mock('@/lib/api', () => ({
+  api: {
+    getCreditCardStatements: vi.fn(),
+  },
+}))
+
+vi.mock('@/lib/api/loans', () => ({
+  loanApi: {
+    list: vi.fn(),
+    get: vi.fn(),
+  },
 }))
 
 const categories: Category[] = [
@@ -197,11 +214,27 @@ function setQueries({
 }
 
 function renderPage() {
-  return render(
-    <MemoryRouter>
-      <StatsPage />
-    </MemoryRouter>,
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <StatsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
   )
+  return {
+    ...view,
+    rerenderPage: () =>
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <StatsPage />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      ),
+  }
 }
 
 function metric(label: string) {
@@ -213,6 +246,24 @@ describe('StatsPage', () => {
     vi.clearAllMocks()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 6, 20, 12))
+    vi.mocked(loanApi.list).mockResolvedValue([])
+    vi.mocked(loanApi.get).mockResolvedValue({
+      loan: {
+        id: 'loan-default',
+        accountId: 'checking',
+        description: 'Préstamo',
+        principalCents: 0,
+        remainingCents: 0,
+        annualRateBps: 0,
+        monthlyPaymentCents: 0,
+        termMonths: 0,
+        dayOfMonth: 1,
+        startDate: '2026-01-01',
+        status: 'paid_off',
+      },
+      payments: [],
+    })
+    vi.mocked(api.getCreditCardStatements).mockResolvedValue([])
     setQueries()
   })
 
@@ -227,17 +278,21 @@ describe('StatsPage', () => {
     expect(screen.queryByText('Periodo actual')).not.toBeInTheDocument()
   })
 
-  it('shows an accessible failure instead of an empty state when a query fails', () => {
+  it('shows an accessible failure with retry instead of an empty state when a query fails', () => {
+    const refetch = vi.fn()
     vi.mocked(useTransactions).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
       error: new Error('transactions unavailable'),
-    } as ReturnType<typeof useTransactions>)
+      refetch,
+    } as unknown as ReturnType<typeof useTransactions>)
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las estadísticas.')
     expect(screen.queryByText('Sin datos suficientes')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
   })
 
   it('shows the empty state after transactions load empty', () => {
@@ -273,6 +328,25 @@ describe('StatsPage', () => {
     expect(screen.queryByText('Gastos por categoría')).not.toBeInTheDocument()
     expect(screen.queryByText('Cuenta más usada')).not.toBeInTheDocument()
     expect(screen.queryByText('Presupuesto más excedido')).not.toBeInTheDocument()
+  })
+
+  it('degrades gracefully with an inline retry banner when budgets query fails instead of hiding Stats (B1)', () => {
+    const refetchBudgets = vi.fn()
+    vi.mocked(useBudgets).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchBudgets,
+    } as unknown as ReturnType<typeof useBudgets>)
+    renderPage()
+
+    expect(screen.getByText('Te sobró en julio, hasta hoy')).toBeInTheDocument()
+    expect(metric('Ingresos')).toHaveTextContent('$1,000.00')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Algunas secciones (categorías, cuentas o presupuestos) no se pudieron cargar.',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchBudgets).toHaveBeenCalledOnce()
   })
 
   it('calculates current-month metrics and excludes transfers from movement averages', () => {
@@ -331,11 +405,7 @@ describe('StatsPage', () => {
     expect(screen.getByText(/julio de 2026/i)).toBeInTheDocument()
 
     vi.setSystemTime(new Date(2026, 7, 1, 0, 1))
-    page.rerender(
-      <MemoryRouter>
-        <StatsPage />
-      </MemoryRouter>,
-    )
+    page.rerenderPage()
 
     expect(screen.getByText(/agosto de 2026/i)).toBeInTheDocument()
   })
@@ -733,9 +803,14 @@ describe('StatsPage', () => {
 
     // Scrub Saldo que viene to day 5 (2026-07-25 -> Internet Fibra)
     const scrubber = screen.getByRole('slider', { name: 'Día proyectado' })
+    const dot = screen.getByTestId('scrubber-dot')
+    const initialLeft = dot.style.left
     fireEvent.change(scrubber, { target: { value: '5' } })
     expect(screen.getByText('25 jul')).toBeInTheDocument()
     expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(2)
+    expect(dot.style.left).not.toBe(initialLeft)
+    expect(scrubber.getAttribute('aria-valuetext')).toContain('25 jul')
+    expect(scrubber.getAttribute('aria-valuetext')).toContain('Internet Fibra')
   })
 
   it('compares month hero against the exact previous calendar month without bleeding into two months back (B4-1)', () => {
@@ -809,10 +884,10 @@ describe('StatsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mes anterior' }))
     expect(screen.queryByText(/\$392.*de rendimiento/)).not.toBeInTheDocument()
 
-    // Navigate to August 2026 (future month) -> should not say "Te sobró"
+    // Navigate to August 2026 (future month) -> should say "Este mes aún no empieza"
     fireEvent.click(screen.getByRole('button', { name: 'Mes siguiente' }))
     fireEvent.click(screen.getByRole('button', { name: 'Mes siguiente' }))
-    expect(screen.getByText(/Mes futuro sin movimientos/i)).toBeInTheDocument()
+    expect(screen.getByText(/Este mes aún no empieza/i)).toBeInTheDocument()
 
     // Navigate back into December 2025 -> hero must include year 2025
     for (let i = 0; i < 8; i += 1) {
@@ -821,7 +896,7 @@ describe('StatsPage', () => {
     expect(screen.getByText('Te sobró en diciembre de 2025')).toBeInTheDocument()
   })
 
-  it('renders the cash flow forecast section with horizon controls and schedule', () => {
+  it('renders the cash flow forecast section with 45D default horizon, dual curves, note, and schedule (B4-9, B4-10)', () => {
     const recurringData: RecurringTransaction[] = [
       {
         id: 'rec-1',
@@ -854,12 +929,18 @@ describe('StatsPage', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Proyección de liquidez' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '30D' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '45D' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '30D' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: '60D' })).toHaveAttribute('aria-pressed', 'false')
     expect(screen.getByRole('button', { name: '+ Ritmo habitual' })).toHaveAttribute(
       'aria-pressed',
       'true',
     )
+    expect(screen.getByText('Con ritmo')).toBeInTheDocument()
+    expect(screen.getByText('Compromisos')).toBeInTheDocument()
+    expect(
+      screen.getByText(/Los promedios usan tus movimientos de los últimos 90 días/),
+    ).toBeInTheDocument()
     expect(screen.getByText('Ingreso promedio (90d): $16.67/día')).toBeInTheDocument()
     expect(screen.getByText('Gasto promedio (90d): $15.56/día')).toBeInTheDocument()
     expect(screen.getByText(/Gasto adicional a compromisos:/)).toBeInTheDocument()
@@ -871,9 +952,109 @@ describe('StatsPage', () => {
     )
     expect(screen.queryByText(/Gasto adicional a compromisos:/)).not.toBeInTheDocument()
 
-    // Upcoming commitments timeline
-    expect(screen.getByText('Internet Fibra')).toBeInTheDocument()
+    // Upcoming commitments timeline (45D window Jul 20..Sep 3 includes Aug 5 and Sep 1)
+    expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('Laptop Trabajo (3/12)')).toBeInTheDocument()
+  })
+
+  it('uses real pending loan schedule (no early-paid double count or phantom final installments) and charges overdue statements/loans today (A1, A2)', async () => {
+    const activeLoan = {
+      id: 'loan-1',
+      accountId: 'checking',
+      description: 'Auto K4',
+      lender: 'Inbursa',
+      principalCents: 2_000_000,
+      remainingCents: 100_000,
+      annualRateBps: 1200,
+      monthlyPaymentCents: 500_000,
+      termMonths: 36,
+      dayOfMonth: 25,
+      startDate: '2024-01-25',
+      status: 'active' as const,
+    }
+    vi.mocked(loanApi.list).mockResolvedValue([activeLoan])
+    // Today is 2026-07-20:
+    // - Jul 25 installment was ALREADY paid early (status: 'paid') -> must NOT appear
+    // - Only 1 final pending installment exists on Aug 25 for $1,005 -> must appear ONCE (not twice!)
+    // - Plus an overdue pending installment on Jul 10 -> must still be deducted today (A2)
+    vi.mocked(loanApi.get).mockResolvedValue({
+      loan: activeLoan,
+      payments: [
+        {
+          id: 'p-overdue',
+          loanId: 'loan-1',
+          sequence: 34,
+          dueDate: '2026-07-10',
+          principalCents: 40_000,
+          interestCents: 5_000,
+          totalCents: 45_000,
+          status: 'pending',
+          createdAt: '2026-07-01T00:00:00Z',
+        },
+        {
+          id: 'p-early-paid',
+          loanId: 'loan-1',
+          sequence: 35,
+          dueDate: '2026-07-25',
+          principalCents: 490_000,
+          interestCents: 10_000,
+          totalCents: 500_000,
+          paidAt: '2026-07-18',
+          status: 'paid',
+          createdAt: '2026-07-01T00:00:00Z',
+        },
+        {
+          id: 'p-final',
+          loanId: 'loan-1',
+          sequence: 36,
+          dueDate: '2026-08-25',
+          principalCents: 100_000,
+          interestCents: 500,
+          totalCents: 100_500,
+          status: 'pending',
+          createdAt: '2026-07-01T00:00:00Z',
+        },
+      ],
+    })
+    // Multiple statements on the same card: an older unlinked overdue cycle (May) MUST NOT stack
+    // on top of the latest cycle (June); only the latest cycleEndDate statement counts (R2).
+    const oldOverdueStatement: CreditCardStatement = {
+      id: 'st-old-overdue',
+      accountId: 'card',
+      cycleStartDate: '2026-05-01',
+      cycleEndDate: '2026-05-31',
+      paymentDueDate: '2026-06-15',
+      statementBalance: 80_000,
+      paidAmount: 0,
+      status: 'overdue',
+      confirmedAt: '2026-06-01T00:00:00Z',
+    }
+    const latestOverdueStatement: CreditCardStatement = {
+      id: 'st-overdue',
+      accountId: 'card',
+      cycleStartDate: '2026-06-01',
+      cycleEndDate: '2026-06-30',
+      paymentDueDate: '2026-07-15',
+      statementBalance: 40_000,
+      paidAmount: 10_000,
+      status: 'overdue',
+      confirmedAt: '2026-07-01T00:00:00Z',
+    }
+    vi.mocked(api.getCreditCardStatements).mockResolvedValue([
+      oldOverdueStatement,
+      latestOverdueStatement,
+    ])
+    renderPage()
+
+    await waitFor(() => {
+      expect(screen.getByText('Pagas Tarjeta Azul (vencido)')).toBeInTheDocument()
+      expect(screen.getByText('Pagas Auto K4 (vencido)')).toBeInTheDocument()
+    })
+    // Early-paid Jul 25 installment and old May statement must NOT be counted; exactly 3 scheduled events:
+    // overdue loan ($450) + latest overdue card ($300) + 1 final loan installment ($1,005) = $1,755.00
+    expect(screen.getByText('Calendario de pagos (3)')).toBeInTheDocument()
+    expect(screen.getByText('Pagas Auto K4')).toBeInTheDocument()
+    expect(screen.getByText('-$1,755.00')).toBeInTheDocument()
   })
 
   it('detects liquidity risk and highlights negative minimum balance', () => {
@@ -913,7 +1094,7 @@ describe('StatsPage', () => {
     const btn60 = screen.getByRole('button', { name: '60D' })
     fireEvent.click(btn60)
     expect(btn60).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('button', { name: '30D' })).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByRole('button', { name: '45D' })).toHaveAttribute('aria-pressed', 'false')
   })
 
   it('summarizes savings yields with configured and realized rates', () => {
