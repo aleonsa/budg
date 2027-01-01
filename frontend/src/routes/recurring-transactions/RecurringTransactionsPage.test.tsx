@@ -504,7 +504,8 @@ describe('RecurringTransactionsPage', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['recurring-transactions'] })
   })
 
-  it('renders loading and query-error states without false empty data', () => {
+  it('renders loading and query-error states without false empty data or dead create button, and degrades on secondary errors (B1)', async () => {
+    const user = userEvent.setup()
     vi.mocked(useRecurringTransactions).mockReturnValue({
       data: undefined,
       isLoading: true,
@@ -513,6 +514,7 @@ describe('RecurringTransactionsPage', () => {
 
     expect(screen.getByText('Cargando…')).toBeInTheDocument()
     expect(screen.queryByText('Sin suscripciones registradas')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Agregar suscripción' })).not.toBeInTheDocument()
     cleanup()
 
     const refetch = vi.fn()
@@ -525,7 +527,28 @@ describe('RecurringTransactionsPage', () => {
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las suscripciones')
-    screen.getByRole('button', { name: 'Reintentar' }).click()
+    expect(screen.queryByRole('button', { name: 'Agregar suscripción' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
     expect(refetch).toHaveBeenCalledOnce()
+    cleanup()
+
+    // Secondary failure (accounts/categories) must NOT hide loaded subscriptions or switches
+    const refetchAccounts = vi.fn()
+    setQueries()
+    vi.mocked(useAccounts).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchAccounts,
+    } as unknown as ReturnType<typeof useAccounts>)
+    renderPage()
+
+    expect(screen.getByText('Membresía del gym')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Membresía del gym' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar cuentas o categorías.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchAccounts).toHaveBeenCalledOnce()
   })
 })

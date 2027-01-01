@@ -36,14 +36,14 @@ const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
 const FORM_ALERT_CLASS =
   'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
 
-const AVATAR_FALLBACK_COLORS = [
-  'var(--terrv)',
-  'var(--salv)',
-  'var(--rosv)',
-  'var(--pizv)',
-  'var(--cirv)',
-  'var(--petv)',
-  'var(--ocrv)',
+const AVATAR_FALLBACK_TONES = [
+  { bg: 'var(--terr)', fg: 'var(--terri)' },
+  { bg: 'var(--sal)', fg: 'var(--sali)' },
+  { bg: 'var(--ros)', fg: 'var(--rosi)' },
+  { bg: 'var(--piz)', fg: 'var(--pizi)' },
+  { bg: 'var(--cir)', fg: 'var(--ciri)' },
+  { bg: 'var(--pet)', fg: 'var(--peti)' },
+  { bg: 'var(--ocr)', fg: 'var(--ocri)' },
 ] as const
 
 const shortDayMonthFormatter = new Intl.DateTimeFormat('es-MX', {
@@ -103,9 +103,12 @@ function formatChargeSubtitle(item: RecurringTransaction): string {
   return `Cobra el ${shortLabel}`
 }
 
-function getAvatarBg(category?: Category, index = 0): string {
-  if (category) return categoryPalette(category.color).vivid
-  return AVATAR_FALLBACK_COLORS[index % AVATAR_FALLBACK_COLORS.length]
+function getAvatarTone(category?: Category, index = 0): { bg: string; fg: string } {
+  if (category) {
+    const tone = categoryPalette(category.color)
+    return { bg: tone.soft, fg: tone.ink }
+  }
+  return AVATAR_FALLBACK_TONES[index % AVATAR_FALLBACK_TONES.length]
 }
 
 function getInitial(item: RecurringTransaction): string {
@@ -119,6 +122,7 @@ interface TimelinePin {
   day: number
   xPct: number
   bg: string
+  fg: string
   isActive: boolean
   label: string
 }
@@ -137,12 +141,14 @@ function computeTimelinePins(
     if (daysAhead < 0 || daysAhead > 30) return
     const day = Number(item.nextDate.slice(8, 10))
     const category = item.categoryId ? categoryMap.get(item.categoryId) : undefined
+    const tone = getAvatarTone(category, index)
     rawPins.push({
       id: item.id,
       initial: getInitial(item),
       day,
       xPct: 8 + (daysAhead / 30) * 84,
-      bg: getAvatarBg(category, index),
+      bg: tone.bg,
+      fg: tone.fg,
       isActive: item.isActive,
       label: item.description,
     })
@@ -460,8 +466,9 @@ export default function RecurringTransactionsPage() {
     ])
   }
 
-  const isLoading = accountsQ.isLoading || categoriesQ.isLoading || recurringQ.isLoading
-  const isError = accountsQ.isError || categoriesQ.isError || recurringQ.isError
+  const isLoading = recurringQ.isLoading
+  const isError = recurringQ.isError
+  const hasSecondaryError = accountsQ.isError || categoriesQ.isError
   const accounts = useMemo(() => accountsQ.data ?? [], [accountsQ.data])
   const expenseCategories = useMemo(
     () => (categoriesQ.data ?? []).filter((category) => category.kind === 'expense'),
@@ -623,6 +630,10 @@ export default function RecurringTransactionsPage() {
   }
 
   const activeMutation = editingTransaction ? updateMut : createMut
+  const accountInvalid = showFormError && !accountId
+  const descriptionInvalid = showFormError && !description.trim()
+  const amountInvalid = showFormError && toCents(amount) <= 0
+  const startDateInvalid = showFormError && !startDate
 
   const panel = (
     <MockActionPanel
@@ -646,7 +657,12 @@ export default function RecurringTransactionsPage() {
           id="recurring-account"
           className={FIELD_SELECT_CLASS}
           value={accountId}
-          onChange={(event) => setAccountId(event.target.value)}
+          aria-invalid={accountInvalid || undefined}
+          aria-describedby={accountInvalid ? 'recurring-form-error' : undefined}
+          onChange={(event) => {
+            setAccountId(event.target.value)
+            if (showFormError) setShowFormError(false)
+          }}
         >
           <option value="">Selecciona una cuenta</option>
           {accounts.map((account) => (
@@ -665,8 +681,12 @@ export default function RecurringTransactionsPage() {
           placeholder="Ej. Membresía del gym"
           className={FIELD_INPUT_CLASS}
           value={description}
-          onChange={(event) => setDescription(event.target.value)}
-          aria-invalid={showFormError || Boolean(activeMutation.error) || undefined}
+          onChange={(event) => {
+            setDescription(event.target.value)
+            if (showFormError) setShowFormError(false)
+          }}
+          aria-invalid={descriptionInvalid || undefined}
+          aria-describedby={descriptionInvalid ? 'recurring-form-error' : undefined}
         />
       </div>
       <div className="space-y-1.5">
@@ -692,7 +712,12 @@ export default function RecurringTransactionsPage() {
             inputMode="decimal"
             className={FIELD_INPUT_CLASS}
             value={amount}
-            onChange={(event) => setAmount(event.target.value)}
+            aria-invalid={amountInvalid || undefined}
+            aria-describedby={amountInvalid ? 'recurring-form-error' : undefined}
+            onChange={(event) => {
+              setAmount(event.target.value)
+              if (showFormError) setShowFormError(false)
+            }}
           />
         </div>
         <div className="space-y-1.5">
@@ -738,7 +763,12 @@ export default function RecurringTransactionsPage() {
             type="date"
             className={FIELD_INPUT_CLASS}
             value={startDate}
-            onChange={(event) => setStartDate(event.target.value)}
+            aria-invalid={startDateInvalid || undefined}
+            aria-describedby={startDateInvalid ? 'recurring-form-error' : undefined}
+            onChange={(event) => {
+              setStartDate(event.target.value)
+              if (showFormError) setShowFormError(false)
+            }}
           />
         </div>
       </div>
@@ -759,7 +789,7 @@ export default function RecurringTransactionsPage() {
         </div>
       )}
       {(showFormError || activeMutation.error) && (
-        <p role="alert" className={FORM_ALERT_CLASS}>
+        <p id="recurring-form-error" role="alert" className={FORM_ALERT_CLASS}>
           {activeMutation.error
             ? editingTransaction
               ? 'No se pudo actualizar la suscripción. Intenta de nuevo.'
@@ -796,7 +826,7 @@ export default function RecurringTransactionsPage() {
   if (isLoading) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 pb-6">
-        <SubscriptionsTopBar onCreate={openCreatePanel} />
+        <SubscriptionsTopBar />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
           <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
@@ -810,7 +840,7 @@ export default function RecurringTransactionsPage() {
   if (isError) {
     return (
       <div className="mx-auto max-w-3xl space-y-4 pb-6">
-        <SubscriptionsTopBar onCreate={openCreatePanel} />
+        <SubscriptionsTopBar />
         <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
           <p role="alert" className="text-sm font-medium text-[var(--neg)]">
             No se pudieron cargar las suscripciones. Intenta de nuevo.
@@ -818,9 +848,7 @@ export default function RecurringTransactionsPage() {
           <button
             type="button"
             onClick={() => {
-              if (accountsQ.isError) void accountsQ.refetch?.()
-              if (categoriesQ.isError) void categoriesQ.refetch?.()
-              if (recurringQ.isError) void recurringQ.refetch?.()
+              void recurringQ.refetch?.()
             }}
             className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
           >
@@ -842,6 +870,24 @@ export default function RecurringTransactionsPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-4 pb-6">
       <SubscriptionsTopBar onCreate={openCreatePanel} />
+
+      {hasSecondaryError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--surf)] px-4 py-3">
+          <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+            No se pudieron cargar cuentas o categorías. Tus suscripciones siguen disponibles.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (accountsQ.isError) void accountsQ.refetch?.()
+              if (categoriesQ.isError) void categoriesQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
 
       {recurringItems.length === 0 ? (
         <div className="space-y-3">
@@ -898,9 +944,10 @@ export default function RecurringTransactionsPage() {
                       style={{ left: `${pin.xPct}%`, opacity: pin.isActive ? 1 : 0.2 }}
                     >
                       <span
-                        className="mx-auto grid h-9 w-9 place-items-center rounded-full text-sm font-semibold text-white"
+                        className="mx-auto grid h-9 w-9 place-items-center rounded-full text-sm font-semibold"
                         style={{
                           backgroundColor: pin.bg,
+                          color: pin.fg,
                           boxShadow: '0 0 0 4px var(--surf)',
                         }}
                       >
@@ -930,7 +977,7 @@ export default function RecurringTransactionsPage() {
             {recurringItems.map((item, index) => {
               const category = item.categoryId ? categoryMap.get(item.categoryId) : undefined
               const accountName = accountMap.get(item.accountId)
-              const avatarBg = getAvatarBg(category, index)
+              const avatarTone = getAvatarTone(category, index)
               const isExpanded = expandedId === item.id
               const isToggling = togglingId === item.id
               const effectiveActive = isToggling ? !item.isActive : item.isActive
@@ -950,8 +997,12 @@ export default function RecurringTransactionsPage() {
                     >
                       <span
                         aria-hidden="true"
-                        className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-semibold text-white transition-opacity duration-200 motion-reduce:transition-none"
-                        style={{ backgroundColor: avatarBg, opacity: effectiveActive ? 1 : 0.5 }}
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-semibold"
+                        style={
+                          effectiveActive
+                            ? { backgroundColor: avatarTone.bg, color: avatarTone.fg }
+                            : { backgroundColor: 'var(--ctrl)', color: 'var(--mut)' }
+                        }
                       >
                         {getInitial(item)}
                       </span>

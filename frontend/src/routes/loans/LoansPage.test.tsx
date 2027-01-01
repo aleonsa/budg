@@ -224,7 +224,7 @@ describe('LoansPage', () => {
     expect(within(dialog).getByLabelText('Fecha')).not.toHaveValue('2099-03-15')
   })
 
-  it('shows a retryable error state when loan detail fails to load', async () => {
+  it('shows a retryable error state when loan detail fails to load without calling list or stacking content (B1)', async () => {
     const user = userEvent.setup()
     vi.mocked(loanApi.get)
       .mockRejectedValueOnce(new Error('offline'))
@@ -237,7 +237,28 @@ describe('LoansPage', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'No se pudieron cargar los préstamos o cuentas.',
     )
+    expect(loanApi.list).not.toHaveBeenCalled()
+    expect(screen.queryByText('Te falta pagar')).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Reintentar' }))
     expect(await screen.findByText('Te falta pagar')).toBeInTheDocument()
+  })
+
+  it('keeps loans list visible with an inline retry banner when secondary accounts query fails (B1)', async () => {
+    const user = userEvent.setup()
+    const refetchAccounts = vi.fn()
+    vi.mocked(useAccounts).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchAccounts,
+    } as unknown as ReturnType<typeof useAccounts>)
+    renderPage('/loans')
+
+    expect(await screen.findByText('K4')).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar las cuentas de pago.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchAccounts).toHaveBeenCalledOnce()
   })
 })

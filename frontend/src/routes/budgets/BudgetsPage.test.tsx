@@ -145,6 +145,7 @@ describe('BudgetsPage', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Presupuestos' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Crear' })).not.toBeInTheDocument()
     expect(screen.queryByText('Sin presupuestos')).not.toBeInTheDocument()
     expect(screen.queryByText('La línea marca en qué punto del mes vas')).not.toBeInTheDocument()
   })

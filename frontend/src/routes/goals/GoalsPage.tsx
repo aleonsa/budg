@@ -493,7 +493,7 @@ export default function GoalsPage() {
   if (isLoading) {
     return (
       <div className="mx-auto max-w-4xl space-y-4 pb-6">
-        <GoalsTopBar onCreate={() => openGoalPanel()} />
+        <GoalsTopBar />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
           <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
@@ -1288,7 +1288,14 @@ export default function GoalsPage() {
               inputMode="decimal"
               className={FIELD_INPUT_CLASS}
               value={fManageAmount}
-              onChange={(event) => setFManageAmount(event.target.value)}
+              aria-invalid={showManageErrors && toCents(fManageAmount) <= 0 ? true : undefined}
+              aria-describedby={
+                showManageErrors && toCents(fManageAmount) <= 0 ? 'goal-manage-error' : undefined
+              }
+              onChange={(event) => {
+                setFManageAmount(event.target.value)
+                if (showManageErrors) setShowManageErrors(false)
+              }}
             />
           </div>
           <div className="space-y-1.5">
@@ -1300,7 +1307,12 @@ export default function GoalsPage() {
               type="date"
               className={FIELD_INPUT_CLASS}
               value={fManageDate}
-              onChange={(event) => setFManageDate(event.target.value)}
+              aria-invalid={showManageErrors && !fManageDate ? true : undefined}
+              aria-describedby={showManageErrors && !fManageDate ? 'goal-manage-error' : undefined}
+              onChange={(event) => {
+                setFManageDate(event.target.value)
+                if (showManageErrors) setShowManageErrors(false)
+              }}
             />
           </div>
         </div>
@@ -1311,7 +1323,12 @@ export default function GoalsPage() {
           <select
             id="goal-manage-account"
             value={fManageAccount}
-            onChange={(event) => setFManageAccount(event.target.value)}
+            aria-invalid={showManageErrors && !fManageAccount ? true : undefined}
+            aria-describedby={showManageErrors && !fManageAccount ? 'goal-manage-error' : undefined}
+            onChange={(event) => {
+              setFManageAccount(event.target.value)
+              if (showManageErrors) setShowManageErrors(false)
+            }}
             className={FIELD_SELECT_CLASS}
           >
             <option value="">Selecciona</option>
@@ -1330,7 +1347,14 @@ export default function GoalsPage() {
             <select
               id="goal-manage-target"
               value={fManageTarget}
-              onChange={(event) => setFManageTarget(event.target.value)}
+              aria-invalid={showManageErrors && !fManageTarget ? true : undefined}
+              aria-describedby={
+                showManageErrors && !fManageTarget ? 'goal-manage-error' : undefined
+              }
+              onChange={(event) => {
+                setFManageTarget(event.target.value)
+                if (showManageErrors) setShowManageErrors(false)
+              }}
               className={FIELD_SELECT_CLASS}
             >
               {goals
@@ -1344,7 +1368,7 @@ export default function GoalsPage() {
           </div>
         )}
         {showManageErrors && (
-          <p role="alert" className={FORM_ALERT_CLASS}>
+          <p id="goal-manage-error" role="alert" className={FORM_ALERT_CLASS}>
             Completa cuenta, monto, fecha y meta destino cuando aplique.
           </p>
         )}
@@ -1375,8 +1399,14 @@ export default function GoalsPage() {
               inputMode="decimal"
               className={FIELD_INPUT_CLASS}
               value={fSaveAmount}
-              onChange={(event) => setFSaveAmount(event.target.value)}
+              onChange={(event) => {
+                setFSaveAmount(event.target.value)
+                if (showSaveErrors) setShowSaveErrors(false)
+              }}
               aria-invalid={showSaveErrors && toCents(fSaveAmount) <= 0 ? true : undefined}
+              aria-describedby={
+                showSaveErrors && toCents(fSaveAmount) <= 0 ? 'goal-save-form-error' : undefined
+              }
               autoFocus
             />
           </div>
@@ -1389,7 +1419,12 @@ export default function GoalsPage() {
               type="date"
               className={FIELD_INPUT_CLASS}
               value={fSaveDate}
-              onChange={(event) => setFSaveDate(event.target.value)}
+              aria-invalid={showSaveErrors && !fSaveDate ? true : undefined}
+              aria-describedby={showSaveErrors && !fSaveDate ? 'goal-save-form-error' : undefined}
+              onChange={(event) => {
+                setFSaveDate(event.target.value)
+                if (showSaveErrors) setShowSaveErrors(false)
+              }}
             />
           </div>
         </div>
@@ -1401,7 +1436,20 @@ export default function GoalsPage() {
             <select
               id="goal-save-source"
               value={fSaveSource}
-              onChange={(event) => setFSaveSource(event.target.value)}
+              aria-invalid={
+                showSaveErrors && (!fSaveSource || fSaveSource === fSaveDestination)
+                  ? true
+                  : undefined
+              }
+              aria-describedby={
+                showSaveErrors && (!fSaveSource || fSaveSource === fSaveDestination)
+                  ? 'goal-save-form-error'
+                  : undefined
+              }
+              onChange={(event) => {
+                setFSaveSource(event.target.value)
+                if (showSaveErrors) setShowSaveErrors(false)
+              }}
               className={FIELD_SELECT_CLASS}
             >
               <option value="">Selecciona</option>
@@ -1419,7 +1467,20 @@ export default function GoalsPage() {
             <select
               id="goal-save-destination"
               value={fSaveDestination}
-              onChange={(event) => setFSaveDestination(event.target.value)}
+              aria-invalid={
+                showSaveErrors && (!fSaveDestination || fSaveSource === fSaveDestination)
+                  ? true
+                  : undefined
+              }
+              aria-describedby={
+                showSaveErrors && (!fSaveDestination || fSaveSource === fSaveDestination)
+                  ? 'goal-save-form-error'
+                  : undefined
+              }
+              onChange={(event) => {
+                setFSaveDestination(event.target.value)
+                if (showSaveErrors) setShowSaveErrors(false)
+              }}
               className={FIELD_SELECT_CLASS}
             >
               <option value="">Selecciona</option>
@@ -1432,7 +1493,7 @@ export default function GoalsPage() {
           </div>
         </div>
         {showSaveErrors && (
-          <p role="alert" className={FORM_ALERT_CLASS}>
+          <p id="goal-save-form-error" role="alert" className={FORM_ALERT_CLASS}>
             Ingresa monto, fecha y dos cuentas distintas con saldo automático.
           </p>
         )}

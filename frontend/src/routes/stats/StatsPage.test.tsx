@@ -330,6 +330,25 @@ describe('StatsPage', () => {
     expect(screen.queryByText('Presupuesto más excedido')).not.toBeInTheDocument()
   })
 
+  it('degrades gracefully with an inline retry banner when budgets query fails instead of hiding Stats (B1)', () => {
+    const refetchBudgets = vi.fn()
+    vi.mocked(useBudgets).mockReturnValue({
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      refetch: refetchBudgets,
+    } as unknown as ReturnType<typeof useBudgets>)
+    renderPage()
+
+    expect(screen.getByText('Te sobró en julio, hasta hoy')).toBeInTheDocument()
+    expect(metric('Ingresos')).toHaveTextContent('$1,000.00')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Algunas secciones (categorías, cuentas o presupuestos) no se pudieron cargar.',
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetchBudgets).toHaveBeenCalledOnce()
+  })
+
   it('calculates current-month metrics and excludes transfers from movement averages', () => {
     renderPage()
 
@@ -790,6 +809,8 @@ describe('StatsPage', () => {
     expect(screen.getByText('25 jul')).toBeInTheDocument()
     expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(2)
     expect(dot.style.left).not.toBe(initialLeft)
+    expect(scrubber.getAttribute('aria-valuetext')).toContain('25 jul')
+    expect(scrubber.getAttribute('aria-valuetext')).toContain('Internet Fibra')
   })
 
   it('compares month hero against the exact previous calendar month without bleeding into two months back (B4-1)', () => {

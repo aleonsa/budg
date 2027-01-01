@@ -193,12 +193,16 @@ function Field({
   type = 'text',
   value,
   onChange,
+  invalid,
+  describedBy,
 }: {
   name: string
   label: string
   type?: string
   value: string
   onChange: (value: string) => void
+  invalid?: boolean
+  describedBy?: string
 }) {
   return (
     <div className="space-y-1.5">
@@ -210,6 +214,8 @@ function Field({
         type={type}
         className={FIELD_INPUT_CLASS}
         value={value}
+        aria-invalid={invalid || undefined}
+        aria-describedby={invalid ? describedBy : undefined}
         onChange={(e) => onChange(e.target.value)}
         step={type === 'number' ? '0.01' : undefined}
       />
@@ -262,7 +268,7 @@ export default function LoansPage() {
   const client = useQueryClient()
   const accountsQ = useAccounts()
   const categoriesQ = useCategories()
-  const listQ = useQuery({ queryKey: queryKeys.loans, queryFn: loanApi.list })
+  const listQ = useQuery({ queryKey: queryKeys.loans, queryFn: loanApi.list, enabled: !loanId })
   const detailQ = useQuery({
     queryKey: [...queryKeys.loans, loanId],
     queryFn: () => loanApi.get(loanId!),
@@ -433,13 +439,15 @@ export default function LoansPage() {
     mutation.mutate({ mode: action, input: fields })
   }
 
-  const field = (key: keyof Fields, label: string, type = 'text') => (
+  const field = (key: keyof Fields, label: string, type = 'text', invalid = false) => (
     <Field
       key={key}
       name={key}
       label={label}
       value={fields[key]}
       type={type}
+      invalid={invalid}
+      describedBy={invalid ? 'loan-form-error' : undefined}
       onChange={(v) => change(key, v)}
     />
   )
@@ -458,6 +466,10 @@ export default function LoansPage() {
     return pending[0] ? [pending[0], ...paidRecent] : paidRecent
   }, [payments, pending])
 
+  const isPrimaryLoading = loanId ? detailQ.isLoading : listQ.isLoading
+  const isPrimaryError = loanId ? detailQ.isError : listQ.isError
+  const hasError = Boolean(error)
+
   return (
     <div className="mx-auto max-w-4xl space-y-4 pb-6">
       <LoansTopBar
@@ -467,7 +479,7 @@ export default function LoansPage() {
         onCreate={() => open('create')}
       />
 
-      {(listQ.isLoading || (loanId && detailQ.isLoading)) && (
+      {isPrimaryLoading && (
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
           <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
@@ -475,7 +487,7 @@ export default function LoansPage() {
         </div>
       )}
 
-      {(listQ.isError || detailQ.isError || accountsQ.isError) && (
+      {!isPrimaryLoading && isPrimaryError && (
         <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
           <p role="alert" className="text-sm font-medium text-[var(--neg)]">
             No se pudieron cargar los préstamos o cuentas.
@@ -483,9 +495,8 @@ export default function LoansPage() {
           <button
             type="button"
             onClick={() => {
-              if (listQ.isError) void listQ.refetch?.()
-              if (detailQ.isError) void detailQ.refetch?.()
-              if (accountsQ.isError) void accountsQ.refetch?.()
+              if (loanId) void detailQ.refetch?.()
+              else void listQ.refetch?.()
             }}
             className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
           >
@@ -494,7 +505,24 @@ export default function LoansPage() {
         </div>
       )}
 
-      {loanId && !detailQ.isLoading && !detailQ.isError && !loan && (
+      {!isPrimaryLoading && !isPrimaryError && accountsQ.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--surf)] px-4 py-3">
+          <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+            No se pudieron cargar las cuentas de pago.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void accountsQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      {loanId && !isPrimaryLoading && !isPrimaryError && !loan && (
         <EmptyState
           className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Préstamo no encontrado"
@@ -510,7 +538,7 @@ export default function LoansPage() {
         />
       )}
 
-      {!loanId && !listQ.isLoading && !listQ.isError && (
+      {!loanId && !isPrimaryLoading && !isPrimaryError && (
         <div className="space-y-3">
           {listQ.data?.length === 0 ? (
             <EmptyState
@@ -586,7 +614,7 @@ export default function LoansPage() {
         </div>
       )}
 
-      {loan && (
+      {loanId && !isPrimaryLoading && !isPrimaryError && loan && (
         <div className="space-y-5">
           {/* Hero */}
           <section className="pt-1">
@@ -867,7 +895,8 @@ export default function LoansPage() {
           {action === 'create' && (
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setError('')
                 setFields((f) => ({
                   ...f,
                   description: 'KIA K4 Hatchback 2027',
@@ -879,7 +908,7 @@ export default function LoansPage() {
                   date: '2026-12-13',
                   day: '13',
                 }))
-              }
+              }}
               className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
             >
               Usar cotización K4
@@ -888,7 +917,7 @@ export default function LoansPage() {
           {(action === 'create' || action === 'edit') && (
             <>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {field('description', 'Nombre')}
+                {field('description', 'Nombre', 'text', hasError && !fields.description.trim())}
                 {field('lender', 'Financiera')}
               </div>
               <div className="space-y-1.5">
@@ -899,6 +928,8 @@ export default function LoansPage() {
                   id="loan-account"
                   className={selectClass}
                   value={fields.account}
+                  aria-invalid={hasError && !fields.account ? true : undefined}
+                  aria-describedby={hasError && !fields.account ? 'loan-form-error' : undefined}
                   onChange={(e) => change('account', e.target.value)}
                 >
                   <option value="">Elegir cuenta</option>
@@ -918,18 +949,19 @@ export default function LoansPage() {
           )}
           {action === 'create' && (
             <>
-              <div className="grid grid-cols-2 gap-2.5">
-                {field('principal', 'Capital inicial (MXN)', 'number')}
-                {field('months', 'Plazo (meses)', 'number')}
+              <div className="grid grid-cols-2 items-end gap-2.5">
+                {field('principal', 'Capital inicial (MXN)', 'number', hasError)}
+                {field('months', 'Plazo (meses)', 'number', hasError)}
               </div>
               {field(
                 'rate',
                 'Tasa anual nominal para cálculo (%; incluir IVA si aplica)',
                 'number',
+                hasError,
               )}
-              <div className="grid grid-cols-2 gap-2.5">
-                {field('monthly', 'Pago mensual de capital + interés (MXN)', 'number')}
-                {field('day', 'Día de vencimiento', 'number')}
+              <div className="grid grid-cols-2 items-end gap-2.5">
+                {field('monthly', 'Pago mensual de capital + interés (MXN)', 'number', hasError)}
+                {field('day', 'Día de vencimiento', 'number', hasError)}
               </div>
               <p className="rounded-[12px] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--mut)]">
                 Cotización K4: $6,404.28 P&amp;I; el cobro del primer año incluye además $336.90 de
@@ -944,10 +976,15 @@ export default function LoansPage() {
             field('date', action === 'create' ? 'Primer vencimiento' : 'Fecha', 'date')}
           {action === 'pay' && (
             <>
-              {field('total', 'Total real cobrado (incluye seguros / otros cargos)', 'number')}
-              <div className="grid grid-cols-2 gap-2.5">
-                {field('principal', 'Capital aplicado', 'number')}
-                {field('interest', 'Interés con IVA aplicado', 'number')}
+              {field(
+                'total',
+                'Total real cobrado (incluye seguros / otros cargos)',
+                'number',
+                hasError,
+              )}
+              <div className="grid grid-cols-2 items-end gap-2.5">
+                {field('principal', 'Capital aplicado', 'number', hasError)}
+                {field('interest', 'Interés con IVA aplicado', 'number', hasError)}
               </div>
             </>
           )}
@@ -958,6 +995,7 @@ export default function LoansPage() {
                 ? 'Monto aplicado íntegramente a capital'
                 : 'Saldo real de capital pendiente',
               'number',
+              hasError,
             )}
           {(action === 'pay' || action === 'extra') && (
             <div className="space-y-1.5">
@@ -986,7 +1024,7 @@ export default function LoansPage() {
             </p>
           )}
           {(error || mutation.isError) && (
-            <p role="alert" className={FORM_ALERT_CLASS}>
+            <p id="loan-form-error" role="alert" className={FORM_ALERT_CLASS}>
               {error || mutation.error?.message}
             </p>
           )}
@@ -1055,9 +1093,16 @@ function LoanCalculator({
       : preview.fastBalances
 
   const totalBaseMonths = Math.max(1, preview.baseBalances.length - 1)
-  const basePath = buildSvgPath(preview.baseBalances, totalBaseMonths, loan.remainingCents)
-  const fastPath = buildSvgPath(fastCurveBalances, totalBaseMonths, loan.remainingCents)
-  const fastEndX = 4 + (Math.max(0, fastCurveBalances.length - 1) / totalBaseMonths) * 304
+  const totalCurveMonths = Math.max(totalBaseMonths, fastCurveBalances.length - 1, 1)
+  const basePath = buildSvgPath(preview.baseBalances, totalCurveMonths, loan.remainingCents)
+  const fastPath = buildSvgPath(fastCurveBalances, totalCurveMonths, loan.remainingCents)
+  const fastEndX = Math.min(
+    308,
+    Math.max(4, 4 + (Math.max(0, fastCurveBalances.length - 1) / totalCurveMonths) * 304),
+  )
+  const fastEndBalance = fastCurveBalances[fastCurveBalances.length - 1] ?? 0
+  const fastEndY =
+    loan.remainingCents > 0 ? 146 - (Math.max(0, fastEndBalance) / loan.remainingCents) * 138 : 146
   const areaPath = `${fastPath} L${fastEndX.toFixed(1)} 146 L4 146 Z`
 
   const valid = Number.isFinite(Number(amount)) && Number(amount) > 0 && !!date
@@ -1106,7 +1151,7 @@ function LoanCalculator({
           className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--peti)]"
           style={{
             left: `${(fastEndX / 314) * 100}%`,
-            top: `${(146 / 150) * 100}%`,
+            top: `${(fastEndY / 150) * 100}%`,
           }}
         />
       </div>
@@ -1186,7 +1231,7 @@ function LoanCalculator({
           Mantiene pago P&amp;I y reduce plazo. Aportaciones futuras suponen mensualidades previas
           pagadas; cálculo mensual aproximado, sin interés diario, comisiones ni seguros.
         </p>
-        <div className="grid gap-2.5 sm:grid-cols-3">
+        <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-2">
           <Field
             name="simulate-amount"
             label="Monto (MXN)"
@@ -1217,7 +1262,7 @@ function LoanCalculator({
             type="button"
             disabled={!valid || simulation.isPending}
             onClick={() => simulation.mutate()}
-            className="min-h-[44px] self-end rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60 disabled:opacity-45"
+            className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60 disabled:opacity-45 sm:col-span-2"
           >
             {simulation.isPending ? 'Calculando…' : 'Simular'}
           </button>
@@ -1240,7 +1285,7 @@ function LoanCalculator({
               <Metric label="Liquidación estimada" value={formatDate(backendData.newPayoffDate)} />
             </div>
             <details>
-              <summary className="cursor-pointer text-xs font-medium text-[var(--fg)]">
+              <summary className="flex min-h-[44px] cursor-pointer items-center text-xs font-medium text-[var(--fg)]">
                 Ver tabla simulada
               </summary>
               <div className="mt-2 max-h-72 overflow-auto">
