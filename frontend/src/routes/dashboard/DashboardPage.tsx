@@ -1,23 +1,39 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { Calendar as CalendarIcon, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import { Link } from 'react-router'
 import { ChatTriggerButton } from '@/components/agent/ChatTriggerButton'
 import { BudgLogo } from '@/components/common/BudgLogo'
 import { HeroAmount } from '@/components/common/HeroAmount'
 import { SegmentedPill } from '@/components/ui'
-import { useAccounts, useBudgets, useCategories, useTransactions } from '@/hooks/useQueries'
+import {
+  deriveAccountSummary,
+  useAccounts,
+  useBudgets,
+  useCategories,
+  useRules,
+  useTransactions,
+} from '@/hooks/useQueries'
 import {
   deriveBudgetProgressForDate,
   getBudgetCycle,
   selectApplicableBudgets,
 } from '@/lib/budget-period'
-import { today } from '@/lib/date'
-import { formatMoneyWhole } from '@/lib/format'
+import { accountCardBackground } from '@/lib/colors'
+import { capitalizeFirst, today } from '@/lib/date'
+import { formatMoney, formatMoneyWhole } from '@/lib/format'
+import { normalizeText, parseCaptureText } from '@/lib/local-parser'
 import { cn } from '@/lib/utils'
+import { useAgentStore } from '@/stores/agent'
 import { useQuickActionStore } from '@/stores/quickAction'
-import type { Account, Budget, Category, Cents, Transaction } from '@/types'
+import type { Account, Budget, Category, Cents, Rule, Transaction } from '@/types'
 import { CalendarView } from './CalendarView'
 import { CategoryMosaicView, type MosaicCategoryItem } from './CategoryMosaicView'
-import { DailySpendingView, UNCATEGORIZED_KEY, type DailyCategoryChip } from './DailySpendingView'
+import {
+  DailySpendingView,
+  DayReceiptCard,
+  UNCATEGORIZED_KEY,
+  type DailyCategoryChip,
+} from './DailySpendingView'
 
 type PrimaryHomeView = 'days' | 'categories'
 type InitialHomeView = PrimaryHomeView | 'calendar'
@@ -26,6 +42,59 @@ const EMPTY_ACCOUNTS: Account[] = []
 const EMPTY_TRANSACTIONS: Transaction[] = []
 const EMPTY_BUDGETS: Budget[] = []
 const EMPTY_CATEGORIES: Category[] = []
+const EMPTY_RULES: Rule[] = []
+
+type QuickInputKind = 'question' | 'expense' | 'income' | 'transfer'
+
+function classifyQuickInput(raw: string, categories: readonly Category[]): QuickInputKind {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'question'
+  if (trimmed.includes('?') || trimmed.includes('¿')) return 'question'
+
+  const norm = normalizeText(trimmed)
+  if (
+    /^(?:cuant[oa]s?|cual(?:es)?|como|donde|cuando|que|quien|por\s+que|busca|muestra|dime|lista|resume|resumen|compara)\b/.test(
+      norm,
+    ) ||
+    /\b(?:mas\s+de|menos\s+de|mayor(?:es)?\s+(?:a|que)|menor(?:es)?\s+(?:a|que)|arriba\s+de|abajo\s+de)\b/.test(
+      norm,
+    )
+  ) {
+    return 'question'
+  }
+
+  if (/^(?:transferi|traspase|movi|transferencia|traspaso)\b/.test(norm)) {
+    return 'transfer'
+  }
+
+  if (/^(?:gaste|pague|compre)\b/.test(norm)) {
+    return 'expense'
+  }
+
+  if (
+    /^(?:recibi|cobre|ingrese|gane|me\s+pagaron|me\s+depositaron|deposito|reembolso)\b/.test(
+      norm,
+    ) ||
+    /\b(?:nomina|sueldo|salario|aguinaldo|reembolso|dividendo|dividendos|rendimiento|rendimientos)\b/.test(
+      norm,
+    )
+  ) {
+    return 'income'
+  }
+
+  for (const cat of categories) {
+    if (cat.kind !== 'income') continue
+    const normCat = normalizeText(cat.name)
+    if (
+      normCat.length >= 3 &&
+      new RegExp(`\\b${normCat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm)
+    ) {
+      return 'income'
+    }
+  }
+
+  return 'expense'
+}
 
 const VIEW_OPTIONS = [
   { value: 'days' as const, label: 'Por día' },
@@ -118,11 +187,13 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     day: number
   } | null>(null)
   const [selectedCategoryId, setSelectedCategoryId] = useState<string | null>(null)
+  const [quickInput, setQuickInput] = useState('')
 
   const accountsQ = useAccounts()
   const transactionsQ = useTransactions()
   const budgetsQ = useBudgets()
   const categoriesQ = useCategories()
+  const rulesQ = useRules()
 
   const todayIso = today()
   const baseDate = useMemo(() => parseLocalDate(todayIso), [todayIso])
@@ -143,6 +214,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
   const transactions = transactionsQ.data ?? EMPTY_TRANSACTIONS
   const budgets = budgetsQ.data ?? EMPTY_BUDGETS
   const categories = categoriesQ.data ?? EMPTY_CATEGORIES
+  const rules = rulesQ.data ?? EMPTY_RULES
 
   const categoryMap = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
@@ -206,18 +278,16 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
   )
 
-  // B3 + m12 + n4: Use global monthly if present; otherwise select each category's MOST RECENT
-  // applicable budget first (matching BudgetsPage) and keep only those whose active period is monthly.
-  const applicableMonthlyGlobalUntil = useMemo(
-    () =>
-      monthCtx.isFutureMonth
-        ? undefined
-        : selectApplicableBudgets(
-            untilBudgetProgress.filter((b) => b.categoryId === null && b.period === 'monthly'),
-            untilIso,
-          )[0],
-    [untilBudgetProgress, monthCtx.isFutureMonth, untilIso],
-  )
+  // B3 + m12 + n4 + s1: Select the MOST RECENT applicable global budget first (matching BudgetsPage)
+  // and use it for monthly pace only if its period is monthly; otherwise fall through to category monthly budgets.
+  const applicableMonthlyGlobalUntil = useMemo(() => {
+    if (monthCtx.isFutureMonth) return undefined
+    const latestGlobal = selectApplicableBudgets(
+      untilBudgetProgress.filter((b) => b.categoryId === null),
+      untilIso,
+    )[0]
+    return latestGlobal?.period === 'monthly' ? latestGlobal : undefined
+  }, [untilBudgetProgress, monthCtx.isFutureMonth, untilIso])
 
   const applicableMonthlyCategoryUntil = useMemo(
     () => applicableCategoryBudgetsUntil.filter((b) => b.period === 'monthly'),
@@ -400,10 +470,71 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
     setSelectedCategoryId(null)
   }
 
+  const activeAccountCards = useMemo(
+    () =>
+      deriveAccountSummary(
+        accounts.filter((account) => account.isActive),
+        [],
+      ),
+    [accounts],
+  )
+
+  const trimmedQuickInput = quickInput.trim()
+  const quickInputKind = useMemo(
+    () => (trimmedQuickInput ? classifyQuickInput(trimmedQuickInput, categories) : 'question'),
+    [trimmedQuickInput, categories],
+  )
+  const parsedQuickInput = useMemo(() => {
+    if (!trimmedQuickInput || quickInputKind === 'question') return null
+    return parseCaptureText(trimmedQuickInput, {
+      accounts,
+      categories,
+      rules,
+      transactions,
+      kind: quickInputKind === 'income' ? 'income' : 'expense',
+      referenceDate: todayIso,
+    })
+  }, [trimmedQuickInput, quickInputKind, accounts, categories, rules, transactions, todayIso])
+
+  const quickMatchedCategory = parsedQuickInput?.categoryId
+    ? categoryMap.get(parsedQuickInput.categoryId)
+    : undefined
+  const quickHasAmount =
+    quickInputKind !== 'question' &&
+    Boolean(parsedQuickInput?.amountCents && parsedQuickInput.amountCents > 0)
+  const quickActionLabel = !trimmedQuickInput
+    ? 'Guardar'
+    : quickHasAmount
+      ? quickInputKind === 'transfer'
+        ? 'Mover dinero'
+        : quickMatchedCategory
+          ? `Guardar en ${quickMatchedCategory.name}`
+          : quickInputKind === 'income'
+            ? 'Registrar ingreso'
+            : 'Registrar'
+      : 'Preguntar'
+
+  const handleQuickSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!trimmedQuickInput) return
+    if (quickHasAmount) {
+      const actionType =
+        quickInputKind === 'income'
+          ? 'income'
+          : quickInputKind === 'transfer'
+            ? 'transfer'
+            : 'movement'
+      useQuickActionStore.getState().openQuickAction(actionType, undefined, trimmedQuickInput)
+    } else {
+      useAgentStore.getState().openWithDraft(trimmedQuickInput)
+    }
+    setQuickInput('')
+  }
+
   // B4 + n2: Fits cleanly at 320px with breathing room on both tabs
   const topBar = (
-    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-1 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90 sm:gap-2">
-      <BudgLogo size={26} />
+    <header className="sticky top-0 z-30 flex min-h-14 items-center gap-1 bg-[var(--bg)]/95 py-2 pt-safe backdrop-blur supports-[backdrop-filter]:bg-[var(--bg)]/90 sm:gap-2 lg:static lg:min-h-0 lg:bg-transparent lg:py-0 lg:backdrop-blur-none">
+      <BudgLogo size={26} className="sm:hidden" />
 
       <SegmentedPill
         options={VIEW_OPTIONS}
@@ -416,7 +547,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
         ariaLabel="Vista de inicio"
         mode="tabs"
         tone="surface"
-        className="ml-auto min-w-0 flex-1 max-w-[232px]"
+        className="ml-auto min-w-0 flex-1 max-w-[232px] lg:ml-0"
       />
 
       <button
@@ -441,35 +572,72 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
 
   if (isLoading) {
     return (
-      <>
+      <div className="mx-auto max-w-2xl lg:max-w-[1120px] lg:pt-4">
         {topBar}
         <h1 className="sr-only">Inicio</h1>
-        <div className="flex h-64 items-center justify-center">
+        <div role="status" className="flex h-64 items-center justify-center">
           <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
-      </>
+      </div>
     )
   }
 
   if (isError) {
     return (
-      <>
+      <div className="mx-auto max-w-2xl space-y-4 lg:max-w-[1120px] lg:pt-4">
         {topBar}
         <h1 className="sr-only">Inicio</h1>
-        <div role="alert" className="py-10 text-center text-sm text-[var(--neg)]">
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
           No se pudo cargar el inicio.
         </div>
-      </>
+      </div>
     )
   }
 
   const calendarMonthDate = new Date(monthCtx.year, monthCtx.month, monthCtx.todayDayInMonth ?? 1)
+  const showReceiptAside = !monthCtx.isFutureMonth && primaryView === 'days'
+  const showAccountsAside = activeAccountCards.length > 0
+  const showRightAside = !calendarOpen && (showReceiptAside || showAccountsAside)
 
   return (
-    <>
-      {topBar}
+    <div
+      className={cn(
+        'mx-auto max-w-2xl pb-2',
+        calendarOpen
+          ? 'space-y-3 lg:max-w-3xl lg:pt-4'
+          : 'lg:grid lg:max-w-[1120px] lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start lg:gap-7 lg:pt-5 xl:grid-cols-[minmax(0,1fr)_372px]',
+      )}
+    >
+      <div className="flex min-w-0 flex-col gap-3 lg:gap-5">
+        {/* Desktop Quick Capture / Ask Pill */}
+        {!calendarOpen && (
+          <form
+            onSubmit={handleQuickSubmit}
+            className="hidden h-[60px] items-center gap-3 rounded-[30px] bg-[var(--surf)] pl-[22px] pr-2 focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--bg)] lg:flex"
+          >
+            <input
+              type="text"
+              value={quickInput}
+              onChange={(event) => setQuickInput(event.target.value)}
+              aria-label="Registrar o buscar"
+              placeholder="Registra o pregunta: 250 tacos ayer"
+              className="h-11 min-w-0 flex-1 bg-transparent text-[17px] text-[var(--fg)] placeholder:text-[var(--mut)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!trimmedQuickInput}
+              className="inline-flex h-11 min-h-[44px] shrink-0 items-center justify-center rounded-[22px] bg-[var(--fg)] px-5 text-[14px] font-semibold text-[var(--inv)] transition-opacity disabled:opacity-40"
+            >
+              {quickActionLabel}
+            </button>
+          </form>
+        )}
 
-      <div className="mx-auto max-w-2xl space-y-3 pt-1.5 pb-2">
+        {topBar}
+
         {calendarOpen ? (
           <>
             <h1 className="sr-only">Calendario de {monthCtx.fullLabel}</h1>
@@ -486,7 +654,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
         ) : (
           <>
             {/* Hero Header with Month Picker on Title Tap */}
-            <div>
+            <div className="pt-0.5 lg:pt-1">
               <h1 className="m-0">
                 <button
                   type="button"
@@ -520,8 +688,8 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
                     <ChevronLeft className="h-5 w-5" aria-hidden="true" />
                   </button>
                   <div className="flex items-center gap-2 text-center">
-                    <span className="text-sm font-semibold capitalize text-[var(--fg)]">
-                      {monthCtx.fullLabel}
+                    <span className="text-sm font-semibold text-[var(--fg)]">
+                      {capitalizeFirst(monthCtx.fullLabel)}
                     </span>
                     {monthOffset !== 0 && (
                       <button
@@ -592,6 +760,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
                 onToggleCategory={(catId) =>
                   setSelectedCategoryId((prev) => (prev === catId ? null : catId))
                 }
+                renderReceipt={false}
               />
             ) : (
               <CategoryMosaicView
@@ -603,6 +772,55 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
           </>
         )}
       </div>
-    </>
+
+      {/* Right Column on Desktop (stacked below on mobile): Day Receipt + Accounts */}
+      {showRightAside && (
+        <aside
+          className={cn(
+            'mt-3 space-y-5 lg:sticky lg:top-5 lg:mt-0',
+            !showReceiptAside && 'hidden lg:block',
+          )}
+        >
+          {showReceiptAside && (
+            <DayReceiptCard
+              year={monthCtx.year}
+              month={monthCtx.month}
+              daysInMonth={monthCtx.daysInMonth}
+              maxSelectableDay={monthCtx.maxSelectableDay}
+              selectedDay={selectedDay}
+              todayDayInMonth={monthCtx.todayDayInMonth}
+              transactions={monthTransactions}
+              categories={categoryMap}
+              accounts={accountMap}
+              categoryChips={categoryChips}
+              selectedCategoryId={effectiveCategoryFilter}
+            />
+          )}
+
+          {showAccountsAside && (
+            <section aria-label="Resumen de cuentas" className="hidden lg:block">
+              <h2 className="mb-2.5 text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                Cuentas
+              </h2>
+              <div className="flex flex-col gap-1.5">
+                {activeAccountCards.map((account) => (
+                  <Link
+                    key={account.id}
+                    to={account.type === 'credit' ? `/accounts/${account.id}` : '/accounts'}
+                    style={{ background: accountCardBackground(account) }}
+                    className="flex min-h-[58px] items-center justify-between gap-3 rounded-[16px] px-[18px] text-[14px] font-semibold text-white transition-transform hover:brightness-105 active:scale-[0.98] motion-reduce:transition-none"
+                  >
+                    <span className="truncate">{account.name}</span>
+                    <span className="shrink-0 tabular-nums">
+                      {formatMoney(account.balanceOrDebt, account.currency)}
+                    </span>
+                  </Link>
+                ))}
+              </div>
+            </section>
+          )}
+        </aside>
+      )}
+    </div>
   )
 }

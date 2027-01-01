@@ -43,11 +43,12 @@ export function useFilteredTransactions(
   const filtered = useMemo(() => {
     const accountsById = new Map(accounts.map((account) => [account.id, account]))
     const categoriesById = new Map(categories.map((category) => [category.id, category]))
-    const hasSearch = Boolean(filters.search.trim())
+    const hasActiveSearch = Boolean(filters.search.trim()) && activeChips.length > 0
 
     return transactions.filter((tx) => {
-      // Text search is global by design unless the query itself includes a date chip.
-      if (!hasSearch && !tx.date.startsWith(filters.month)) return false
+      // Text search is global only when at least one search chip is active;
+      // single letters, stopwords, or dismissed chips keep the current month filter.
+      if (!hasActiveSearch && !tx.date.startsWith(filters.month)) return false
 
       // Explicit type filter
       if (filters.type !== 'all' && tx.type !== filters.type) return false
@@ -65,7 +66,7 @@ export function useFilteredTransactions(
       if (filters.categoryId && tx.categoryId !== filters.categoryId) return false
 
       // Parsed natural-language search chips
-      if (hasSearch && activeChips.length > 0) {
+      if (hasActiveSearch) {
         const predCtx = { accountsById, categoriesById }
         if (!activeChips.every((chip) => chip.predicate(tx, predCtx))) return false
       }

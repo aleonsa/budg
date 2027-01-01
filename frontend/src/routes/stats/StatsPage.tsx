@@ -9,7 +9,7 @@ import { api } from '@/lib/api'
 import { loanApi } from '@/lib/api/loans'
 import { categoryPalette } from '@/lib/colors'
 import { formatMoney, formatMoneyCompact, formatMoneyWhole } from '@/lib/format'
-import { formatDate, today } from '@/lib/date'
+import { capitalizeFirst, formatDate, today } from '@/lib/date'
 import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
 import { queryKeys } from '@/lib/query-keys'
 import {
@@ -786,12 +786,14 @@ export default function StatsPage() {
               <time
                 dateTime={`${monthKey}-01`}
                 aria-live="polite"
-                className="min-w-32 text-center text-xs font-semibold capitalize text-[var(--fg)]"
+                className="min-w-32 text-center text-xs font-semibold text-[var(--fg)]"
               >
-                {new Date(`${monthKey}-01T00:00:00`).toLocaleDateString('es-MX', {
-                  month: 'long',
-                  year: 'numeric',
-                })}
+                {capitalizeFirst(
+                  new Date(`${monthKey}-01T00:00:00`).toLocaleDateString('es-MX', {
+                    month: 'long',
+                    year: 'numeric',
+                  }),
+                )}
               </time>
               <button
                 type="button"
@@ -1537,8 +1539,8 @@ export default function StatsPage() {
               key={m.key}
               className="grid grid-cols-4 gap-2 border-b border-[var(--line)]/40 px-4 py-2.5 last:border-0"
             >
-              <span className="truncate text-xs font-medium capitalize text-[var(--fg)]">
-                {m.label}
+              <span className="truncate text-xs font-medium text-[var(--fg)]">
+                {capitalizeFirst(m.label)}
               </span>
               <span className="text-right text-xs tabular-nums text-[var(--pos)]">
                 {formatMoneyCompact(m.income)}

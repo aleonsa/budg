@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   useAccounts,
   useCategories,
@@ -108,6 +108,19 @@ function renderPage() {
   return queryClient
 }
 
+function formatLocalIso(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function makePastMonthlyDate(now: Date, monthsAgo: number, preferredDay?: number): string {
+  const baseOffset = preferredDay !== undefined && preferredDay > now.getDate() ? 1 : 0
+  const targetYear = now.getFullYear()
+  const targetMonth = now.getMonth() - (monthsAgo + baseOffset)
+  const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate()
+  const day = Math.min(preferredDay ?? now.getDate(), lastDay)
+  return formatLocalIso(new Date(targetYear, targetMonth, day))
+}
+
 describe('RecurringTransactionsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -116,6 +129,10 @@ describe('RecurringTransactionsPage', () => {
     vi.mocked(api.createRecurringTransaction).mockResolvedValue(recurring)
     vi.mocked(api.updateRecurringTransaction).mockResolvedValue(recurring)
     vi.mocked(api.deleteRecurringTransaction).mockResolvedValue()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
   })
 
   it('renders annualized hero, active recurring payments with resolved account, category, amount, and charge date', () => {
@@ -172,25 +189,18 @@ describe('RecurringTransactionsPage', () => {
   it('detects repeated monthly charges, hides the suggestion after Agregarla, and schedules startDate strictly after today (B2-2, B2-3)', async () => {
     const user = userEvent.setup()
     const now = new Date()
-    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
-    const makeSameDayMonthsAgo = (monthsAgo: number) => {
-      const targetYear = now.getFullYear()
-      const targetMonth = now.getMonth() - monthsAgo
-      const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate()
-      const d = new Date(targetYear, targetMonth, Math.min(now.getDate(), lastDay))
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    }
+    const todayIso = formatLocalIso(now)
     const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
       id: `tx-${i}`,
       accountId: 'acct-1',
       type: 'expense',
       amount: 59_900,
       categoryId: 'cat-1',
-      date: makeSameDayMonthsAgo(monthsAgo),
+      date: makePastMonthlyDate(now, monthsAgo),
       description: 'Gimnasio Mensual',
       merchant: 'Gimnasio',
       isReconciled: false,
-      createdAt: makeSameDayMonthsAgo(monthsAgo),
+      createdAt: makePastMonthlyDate(now, monthsAgo),
     }))
     setQueries({ transactionData: repeatedCharges })
     renderPage()
@@ -282,21 +292,17 @@ describe('RecurringTransactionsPage', () => {
     const user = userEvent.setup()
     vi.mocked(api.createRecurringTransaction).mockRejectedValueOnce(new Error('offline'))
     const now = new Date()
-    const makeDate = (monthsAgo: number) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1)
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    }
     const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
       id: `tx-fail-${i}`,
       accountId: 'acct-1',
       type: 'expense',
       amount: 59_900,
       categoryId: 'cat-1',
-      date: makeDate(monthsAgo),
+      date: makePastMonthlyDate(now, monthsAgo, 3),
       description: 'Gimnasio Mensual',
       merchant: 'Gimnasio',
       isReconciled: false,
-      createdAt: makeDate(monthsAgo),
+      createdAt: makePastMonthlyDate(now, monthsAgo, 3),
     }))
     setQueries({ transactionData: repeatedCharges })
     renderPage()
@@ -311,21 +317,17 @@ describe('RecurringTransactionsPage', () => {
   it('allows dismissing a detected suggestion', async () => {
     const user = userEvent.setup()
     const now = new Date()
-    const makeDate = (monthsAgo: number) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1)
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    }
     const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
       id: `tx-dismiss-${i}`,
       accountId: 'acct-1',
       type: 'expense',
       amount: 59_900,
       categoryId: 'cat-1',
-      date: makeDate(monthsAgo),
+      date: makePastMonthlyDate(now, monthsAgo, 3),
       description: 'Gimnasio Mensual',
       merchant: 'Gimnasio',
       isReconciled: false,
-      createdAt: makeDate(monthsAgo),
+      createdAt: makePastMonthlyDate(now, monthsAgo, 3),
     }))
     setQueries({ transactionData: repeatedCharges })
     renderPage()
@@ -335,24 +337,47 @@ describe('RecurringTransactionsPage', () => {
     expect(screen.queryByText('Gimnasio se repite cada mes')).not.toBeInTheDocument()
   })
 
+  it('detects suggestions across the year boundary on Jan 1 and schedules the upcoming Jan charge', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 15))
+    const user = userEvent.setup()
+    const repeatedCharges: Transaction[] = ['2026-12-03', '2026-11-03', '2026-10-03'].map(
+      (date, i) => ({
+        id: `tx-newyear-${i}`,
+        accountId: 'acct-1',
+        type: 'expense',
+        amount: 59_900,
+        categoryId: 'cat-1',
+        date,
+        description: 'Gimnasio Mensual',
+        merchant: 'Gimnasio',
+        isReconciled: false,
+        createdAt: date,
+      }),
+    )
+    setQueries({ transactionData: repeatedCharges })
+    renderPage()
+
+    expect(screen.getByText('Gimnasio se repite cada mes')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+    await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledOnce())
+    expect(vi.mocked(api.createRecurringTransaction).mock.calls[0][0].startDate).toBe('2027-01-03')
+  })
+
   it('excludes MSI installments and loan payments from recurring suggestions (B2-1)', () => {
     const now = new Date()
-    const makeDate = (monthsAgo: number, day: number) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, day)
-      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-    }
     const msiInstallments: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
       id: `msi-${i}`,
       accountId: 'acct-1',
       type: 'expense',
       amount: 75_000,
       categoryId: 'cat-1',
-      date: makeDate(monthsAgo, 5),
+      date: makePastMonthlyDate(now, monthsAgo, 5),
       description: 'Tele 4K (1/12)',
       merchant: 'Liverpool',
       msiPurchaseId: 'msi-purchase-1',
       isReconciled: false,
-      createdAt: makeDate(monthsAgo, 5),
+      createdAt: makePastMonthlyDate(now, monthsAgo, 5),
     }))
     const loanInstallments: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
       id: `loan-tx-${i}`,
@@ -360,11 +385,11 @@ describe('RecurringTransactionsPage', () => {
       type: 'expense',
       amount: 640_428,
       categoryId: 'cat-1',
-      date: makeDate(monthsAgo, 13),
+      date: makePastMonthlyDate(now, monthsAgo, 13),
       description: `KIA K4 Hatchback 2027 — mensualidad ${i + 1}`,
       merchant: 'Inbursa',
       isReconciled: false,
-      createdAt: makeDate(monthsAgo, 13),
+      createdAt: makePastMonthlyDate(now, monthsAgo, 13),
     }))
     setQueries({ transactionData: [...msiInstallments, ...loanInstallments] })
     renderPage()

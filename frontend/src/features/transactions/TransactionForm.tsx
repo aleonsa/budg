@@ -40,6 +40,9 @@ interface FormErrors {
   installmentCount?: string
 }
 
+const selectClassName =
+  'h-11 min-h-[44px] w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20'
+
 /**
  * Shared transaction form used by the Transactions and Dashboard panels.
  * Plain controlled inputs — no form library.
@@ -175,14 +178,14 @@ export function TransactionForm({
             </Button>
           </div>
           {trackedCreditAccounts.length === 0 && (
-            <p className="text-[11px] text-muted-foreground">
+            <p className="text-[11px] text-[var(--mut)]">
               Activa el saldo automático de una tarjeta para registrar MSI.
             </p>
           )}
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <Label htmlFor={`${id}-amount`}>{isMSI ? 'Monto total' : 'Monto'}</Label>
           <Input
@@ -196,7 +199,7 @@ export function TransactionForm({
             required
           />
           {errors.amount && (
-            <p id={`${id}-amount-error`} role="alert" className="text-xs text-destructive">
+            <p id={`${id}-amount-error`} role="alert" className="text-xs text-[var(--neg)]">
               {errors.amount}
             </p>
           )}
@@ -213,7 +216,7 @@ export function TransactionForm({
             required
           />
           {errors.date && (
-            <p id={`${id}-date-error`} role="alert" className="text-xs text-destructive">
+            <p id={`${id}-date-error`} role="alert" className="text-xs text-[var(--neg)]">
               {errors.date}
             </p>
           )}
@@ -238,7 +241,7 @@ export function TransactionForm({
             <p
               id={`${id}-installment-count-error`}
               role="alert"
-              className="text-xs text-destructive"
+              className="text-xs text-[var(--neg)]"
             >
               {errors.installmentCount}
             </p>
@@ -258,13 +261,13 @@ export function TransactionForm({
           required
         />
         {errors.description && (
-          <p id={`${id}-description-error`} role="alert" className="text-xs text-destructive">
+          <p id={`${id}-description-error`} role="alert" className="text-xs text-[var(--neg)]">
             {errors.description}
           </p>
         )}
       </div>
 
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <Label htmlFor={`${id}-account`}>{isMSI ? 'Tarjeta de crédito' : 'Cuenta'}</Label>
           <select
@@ -276,7 +279,7 @@ export function TransactionForm({
             }
             aria-invalid={!!errors.accountId}
             aria-describedby={errors.accountId ? `${id}-account-error` : undefined}
-            className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+            className={selectClassName}
             required
           >
             {selectableAccounts.map((a) => (
@@ -286,7 +289,7 @@ export function TransactionForm({
             ))}
           </select>
           {errors.accountId && (
-            <p id={`${id}-account-error`} role="alert" className="text-xs text-destructive">
+            <p id={`${id}-account-error`} role="alert" className="text-xs text-[var(--neg)]">
               {errors.accountId}
             </p>
           )}
@@ -302,7 +305,7 @@ export function TransactionForm({
               defaultValue={initial?.transferToAccountId ?? 'none'}
               aria-invalid={!!errors.transferToAccountId}
               aria-describedby={errors.transferToAccountId ? `${id}-destination-error` : undefined}
-              className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+              className={selectClassName}
             >
               <option value="none">Sin destino</option>
               {accounts.map((a) => (
@@ -316,7 +319,7 @@ export function TransactionForm({
               id={`${id}-category`}
               name="categoryId"
               defaultValue={initial?.categoryId ?? 'none'}
-              className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+              className={selectClassName}
             >
               <option value="none">Sin categoría</option>
               {(type === 'income' ? incomeCategories : expenseCategories).map((c) => (
@@ -327,7 +330,7 @@ export function TransactionForm({
             </select>
           )}
           {errors.transferToAccountId && (
-            <p id={`${id}-destination-error`} role="alert" className="text-xs text-destructive">
+            <p id={`${id}-destination-error`} role="alert" className="text-xs text-[var(--neg)]">
               {errors.transferToAccountId}
             </p>
           )}

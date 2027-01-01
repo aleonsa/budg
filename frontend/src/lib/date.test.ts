@@ -1,5 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { formatDate, formatDateShort, formatMonth, groupByDate, isSameDay, today } from './date'
+import {
+  capitalizeFirst,
+  formatDate,
+  formatDateShort,
+  formatMonth,
+  groupByDate,
+  isSameDay,
+  today,
+} from './date'
 
 afterEach(() => vi.useRealTimers())
 
@@ -8,6 +16,8 @@ describe('date helpers', () => {
     expect(formatDate('2025-07-12')).toBe('12 jul 2025')
     expect(formatDateShort('2025-07-12')).toBe('sáb 12')
     expect(formatMonth('2025-07-12')).toBe('julio de 2025')
+    expect(capitalizeFirst(formatMonth('2025-07-12'))).toBe('Julio de 2025')
+    expect(capitalizeFirst('')).toBe('')
   })
 
   it('uses local calendar fields for today', () => {

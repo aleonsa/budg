@@ -14,7 +14,7 @@ import {
   getBudgetCycle,
   selectApplicableBudgets,
 } from '@/lib/budget-period'
-import { today } from '@/lib/date'
+import { capitalizeFirst, today } from '@/lib/date'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/query-keys'
 import type { BudgetPeriod, BudgetWithProgress, Cents, Category, Transaction } from '@/types'
@@ -80,7 +80,7 @@ function monthEnd(monthKey: string) {
 
 function formatMonthLabel(monthKey: string) {
   const [year, month] = monthKey.split('-').map(Number)
-  return monthYearFormatter.format(new Date(year, month - 1, 1))
+  return capitalizeFirst(monthYearFormatter.format(new Date(year, month - 1, 1)))
 }
 
 function formatMonthOnly(monthKey: string) {
@@ -669,7 +669,7 @@ export default function BudgetsPage() {
             <time
               dateTime={`${selectedMonth}-01`}
               aria-live="polite"
-              className="min-w-[116px] text-center text-[13px] font-semibold capitalize text-[var(--fg)]"
+              className="min-w-[116px] text-center text-[13px] font-semibold text-[var(--fg)]"
             >
               {formatMonthLabel(selectedMonth)}
             </time>

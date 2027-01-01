@@ -10,7 +10,7 @@ import { Button, Input, Label, Progress } from '@/components/ui'
 import { api } from '@/lib/api'
 import { deriveBudgetProgressForDate, getBudgetCycle } from '@/lib/budget-period'
 import { categoryPalette } from '@/lib/colors'
-import { today } from '@/lib/date'
+import { capitalizeFirst, today } from '@/lib/date'
 import { formatMoney, formatMoneyWhole } from '@/lib/format'
 import { queryKeys } from '@/lib/query-keys'
 import { useBudgets, useCategories, useRules, useTransactions } from '@/hooks/useQueries'
@@ -95,12 +95,11 @@ function formatCategorySpend(cents: Cents): string {
 function formatMonthLabel(monthKey: string): string {
   const [y, m] = monthKey.split('-')
   const d = new Date(Number(y), Number(m) - 1, 1)
-  return d.toLocaleDateString('es-MX', { month: 'long', year: 'numeric' })
+  return capitalizeFirst(d.toLocaleDateString('es-MX', { month: 'long', year: 'numeric' }))
 }
 
 function capitalize(value: string): string {
-  const trimmed = value.trim()
-  return trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : ''
+  return capitalizeFirst(value.trim())
 }
 
 function CategoriesTopBar({ onCreateCategory }: { onCreateCategory?: () => void }) {
@@ -958,7 +957,7 @@ export default function CategoriesPage() {
           <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
             Gasto · {expenseCats.length}
           </h2>
-          <span className="text-xs capitalize text-[var(--mut)]">{monthLabel}</span>
+          <span className="text-xs text-[var(--mut)]">{monthLabel}</span>
         </div>
         <div className="space-y-2">{expenseCats.map(renderCategoryCard)}</div>
       </section>

@@ -14,6 +14,7 @@ import { useTransactionFilters } from '@/stores/transactionFilters'
 import type { TransactionFilterType } from '@/stores/transactionFilters'
 import type { Account, Category } from '@/types'
 import { cn } from '@/lib/utils'
+import { capitalizeFirst } from '@/lib/date'
 
 const TYPE_TABS: { label: string; value: TransactionFilterType }[] = [
   { label: 'Todos', value: 'all' },
@@ -63,7 +64,7 @@ export function FilterBar({
     <div className="space-y-2.5">
       {/* Search pill + advanced filters trigger */}
       <div className="flex items-center gap-2">
-        <div className="flex h-[52px] flex-1 items-center gap-2.5 rounded-full bg-[var(--surf)] pl-4 pr-1.5">
+        <div className="flex h-[52px] flex-1 items-center gap-2.5 rounded-full bg-[var(--surf)] pl-4 pr-1.5 focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--bg)]">
           <Search className="h-5 w-5 shrink-0 text-[var(--mut)]" aria-hidden="true" />
           <input
             type="text"
@@ -100,7 +101,7 @@ export function FilterBar({
           {manualFilterCount > 0 && (
             <span
               aria-hidden="true"
-              className="absolute right-2.5 top-2.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--pos)] text-[10px] font-bold text-white"
+              className="absolute right-2.5 top-2.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--pos)] text-[10px] font-bold text-[var(--inv)]"
             >
               {manualFilterCount}
             </span>
@@ -167,8 +168,10 @@ export function FilterBar({
         ))}
       </div>
 
-      {/* Month selector — active when not doing a global search */}
-      {!hasSearch && <MonthSelector value={filters.month} onChange={filters.setMonth} />}
+      {/* Month selector — active whenever no search chips override the month filter */}
+      {!(hasSearch && activeChips.length > 0) && (
+        <MonthSelector value={filters.month} onChange={filters.setMonth} />
+      )}
 
       {/* Advanced filters sheet: preserves account, category & type (incl. transfers) */}
       <Sheet
@@ -295,6 +298,7 @@ function FilterPill({
     <button
       type="button"
       aria-label={ariaLabel}
+      aria-pressed={active}
       onClick={onClick}
       className={cn(
         'min-h-[44px] rounded-full px-4 py-2 text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]',
@@ -331,7 +335,7 @@ function MonthSelector({ value, onChange }: { value: string; onChange: (m: strin
       >
         <ChevronLeft className="h-4 w-4" aria-hidden="true" />
       </button>
-      <span className="text-[13px] font-semibold capitalize text-[var(--fg)]">{label}</span>
+      <span className="text-[13px] font-semibold text-[var(--fg)]">{capitalizeFirst(label)}</span>
       <button
         type="button"
         aria-label="Mes siguiente"

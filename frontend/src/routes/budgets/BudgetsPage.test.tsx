@@ -215,7 +215,7 @@ describe('BudgetsPage', () => {
 
     renderPage()
 
-    expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Julio de 2026')).toBeInTheDocument()
     expect(screen.getByText('Te quedan para julio')).toBeInTheDocument()
     expect(screen.getByText('En control')).toBeInTheDocument()
     expect(screen.getByText('73% usado')).toBeInTheDocument()
@@ -346,17 +346,17 @@ describe('BudgetsPage', () => {
 
     const previous = screen.getByRole('button', { name: 'Mes anterior' })
     const next = screen.getByRole('button', { name: 'Mes siguiente' })
-    expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Julio de 2026')).toBeInTheDocument()
     expect(screen.getByText('$20.00')).toBeInTheDocument()
     expect(next).toBeDisabled()
 
     fireEvent.click(previous)
-    expect(screen.getByText('junio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Junio de 2026')).toBeInTheDocument()
     expect(screen.getByText('$60.00')).toBeInTheDocument()
     expect(next).toBeEnabled()
 
     fireEvent.click(next)
-    expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Julio de 2026')).toBeInTheDocument()
     expect(next).toBeDisabled()
   })
 

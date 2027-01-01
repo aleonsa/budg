@@ -53,12 +53,13 @@ interface QuickActionStore {
   isOpen: boolean
   action: QuickActionType
   defaultDate?: string
+  initialText?: string
   authEpoch: number
   draftKeys: Record<string, string>
   attempts: Record<string, UncertainCaptureAttempt>
   uncertainAttempt: UncertainCaptureAttempt | null
   confirmIdenticalFingerprint: string | null
-  openQuickAction: (action?: QuickActionType, date?: string) => void
+  openQuickAction: (action?: QuickActionType, date?: string, initialText?: string) => void
   closeQuickAction: () => void
   getOrCreateIdempotencyKey: (fingerprint: string) => string
   beginAttempt: (input: {
@@ -88,16 +89,23 @@ export const useQuickActionStore = create<QuickActionStore>((set, get) => ({
   isOpen: false,
   action: null,
   defaultDate: undefined,
+  initialText: undefined,
   authEpoch: 0,
   draftKeys: {},
   attempts: {},
   uncertainAttempt: null,
   confirmIdenticalFingerprint: null,
 
-  openQuickAction: (action = 'movement', date) =>
-    set({ isOpen: true, action: action ?? 'movement', defaultDate: date }),
+  openQuickAction: (action = 'movement', date, initialText) =>
+    set({
+      isOpen: true,
+      action: action ?? 'movement',
+      defaultDate: date,
+      initialText,
+    }),
 
-  closeQuickAction: () => set({ isOpen: false, action: null, defaultDate: undefined }),
+  closeQuickAction: () =>
+    set({ isOpen: false, action: null, defaultDate: undefined, initialText: undefined }),
 
   getOrCreateIdempotencyKey: (fingerprint) => {
     const state = get()

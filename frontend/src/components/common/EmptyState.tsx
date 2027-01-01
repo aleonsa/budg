@@ -12,12 +12,12 @@ export function EmptyState({ title, description, action, className }: EmptyState
   return (
     <div
       className={cn(
-        'flex flex-col items-center justify-center gap-1.5 rounded-[10px] border border-dashed border-border py-10 text-center',
+        'flex flex-col items-center justify-center gap-1.5 rounded-[22px] bg-[var(--surf)] px-5 py-10 text-center',
         className,
       )}
     >
-      <p className="text-[13px] font-medium text-foreground">{title}</p>
-      {description && <p className="max-w-xs text-xs text-muted-foreground">{description}</p>}
+      <p className="text-[15px] font-semibold text-[var(--fg)]">{title}</p>
+      {description && <p className="max-w-xs text-[13px] text-[var(--mut)]">{description}</p>}
       {action && <div className="mt-2">{action}</div>}
     </div>
   )

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, MessageCircle, RefreshCw, X } from 'lucide-react'
 import { CategoryAvatar } from '@/components/common/CategoryIcon'
 import { Input, Label, SegmentedPill } from '@/components/ui'
+import { isAccountSavingsLike } from '@/lib/colors'
 import { today } from '@/lib/date'
 import { formatMoney, toCents } from '@/lib/format'
 import { MAX_CAPTURE_AMOUNT_CENTS, normalizeText, parseCaptureText } from '@/lib/local-parser'
@@ -44,6 +45,7 @@ interface CaptureSheetProps {
   open: boolean
   initialType: TransactionType
   defaultDate?: string
+  initialText?: string
   accounts: Account[]
   categories: Category[]
   rules: Rule[]
@@ -203,12 +205,110 @@ function deriveFrequentExpenses(
     .slice(0, 3)
 }
 
+interface TransferPrefillResult {
+  amountCents: Cents | null
+  date: string | null
+  fromAccountId: string | null
+  toAccountId: string | null
+}
+
+function matchUniqueTransferAccount(
+  rawFragment: string,
+  accounts: readonly Account[],
+): Account | null {
+  const cleaned = normalizeText(rawFragment)
+    .replace(/\b(?:hoy|ayer|antier|anteayer)\b/g, ' ')
+    .replace(/^(?:la|el|mi|mis|cuenta|tarjeta)\s+/g, '')
+    .replace(/^(?:de\s+)/, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return null
+
+  const exactName = accounts.filter((a) => normalizeText(a.name) === cleaned)
+  if (exactName.length === 1) return exactName[0]
+  if (exactName.length > 1) return null
+
+  const escaped = cleaned.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const wordRe = new RegExp(`\\b${escaped}\\b`)
+  const byToken = accounts.filter(
+    (a) =>
+      wordRe.test(normalizeText(a.name)) ||
+      (a.institution.trim() && wordRe.test(normalizeText(a.institution))) ||
+      (cleaned.length === 4 && a.last4.trim() === cleaned),
+  )
+  if (byToken.length === 1) return byToken[0]
+  if (byToken.length > 1) return null
+
+  if (/^ahorro?s?$/.test(cleaned)) {
+    const savings = accounts.filter((a) => isAccountSavingsLike(a))
+    return savings.length === 1 ? savings[0] : null
+  }
+  if (/^(?:credito|tarjeta)$/.test(cleaned)) {
+    const credits = accounts.filter((a) => a.type === 'credit')
+    return credits.length === 1 ? credits[0] : null
+  }
+  if (/^debito$/.test(cleaned)) {
+    const nonSavingsDebit = accounts.filter((a) => a.type === 'debit' && !isAccountSavingsLike(a))
+    if (nonSavingsDebit.length === 1) return nonSavingsDebit[0]
+    const allDebit = accounts.filter((a) => a.type === 'debit')
+    return allDebit.length === 1 ? allDebit[0] : null
+  }
+
+  return null
+}
+
+function parseTransferInitialText(
+  text: string,
+  accounts: readonly Account[],
+  defaultAccountId: string,
+  referenceDate: string,
+): TransferPrefillResult | null {
+  if (!text.trim()) return null
+
+  const base = parseCaptureText(text, {
+    accounts,
+    categories: [],
+    referenceDate,
+  })
+  const amountCents =
+    !base.ambiguous.amount && base.amountCents && base.amountCents > 0 ? base.amountCents : null
+  const date = !base.ambiguous.date && base.dateMatched && base.date ? base.date : null
+
+  const norm = normalizeText(text)
+  let fromAccountId: string | null = null
+  let toAccountId: string | null = null
+
+  const bothMatch = norm.match(/\b(?:de|desde)\s+(.+?)\s+(?:a|hacia|para)\s+(.+)$/)
+  if (bothMatch) {
+    fromAccountId = matchUniqueTransferAccount(bothMatch[1], accounts)?.id ?? null
+    toAccountId = matchUniqueTransferAccount(bothMatch[2], accounts)?.id ?? null
+  } else {
+    const toOnlyMatch = norm.match(/\b(?:a|hacia|para)\s+(.+)$/)
+    if (toOnlyMatch) {
+      toAccountId = matchUniqueTransferAccount(toOnlyMatch[1], accounts)?.id ?? null
+    }
+  }
+
+  if (fromAccountId && toAccountId && fromAccountId === toAccountId) {
+    fromAccountId = null
+    toAccountId = null
+  } else if (!fromAccountId && toAccountId && toAccountId === defaultAccountId) {
+    const others = accounts.filter((a) => a.id !== toAccountId)
+    if (others.length === 1) {
+      fromAccountId = others[0].id
+    }
+  }
+
+  return { amountCents, date, fromAccountId, toAccountId }
+}
+
 const SLOW_SUBMIT_ESCAPE_MS = 4_000
 
 export function CaptureSheet({
   open,
   initialType,
   defaultDate,
+  initialText,
   accounts,
   categories,
   rules,
@@ -256,7 +356,7 @@ export function CaptureSheet({
   )
 
   const [type, setType] = useState<TransactionType>(initialType)
-  const [freeText, setFreeText] = useState('')
+  const [freeText, setFreeText] = useState(initialText ?? '')
   const [manual, setManual] = useState<ManualOverrides>({})
   const [prefill, setPrefill] = useState<PrefillValues | null>(null)
   const [showDatePicker, setShowDatePicker] = useState(Boolean(defaultDate))
@@ -305,20 +405,32 @@ export function CaptureSheet({
     [type, freeText, selectableAccounts, categories, rules, transactions, todayIso],
   )
 
+  const parsedTransfer = useMemo(
+    () =>
+      type === 'transfer' && initialType === 'transfer' && initialText?.trim()
+        ? parseTransferInitialText(initialText, selectableAccounts, defaultAccountId, todayIso)
+        : null,
+    [type, initialType, initialText, selectableAccounts, defaultAccountId, todayIso],
+  )
+
   // Layered resolution: Effective = manual > parser > prefill > default
   const effectiveRawAmount =
     manual.rawAmount !== undefined
       ? manual.rawAmount
       : parsed?.amountCents !== null && parsed?.amountCents !== undefined
         ? centsToRawKeypad(parsed.amountCents)
-        : (prefill?.rawAmount ?? '')
+        : parsedTransfer?.amountCents !== null && parsedTransfer?.amountCents !== undefined
+          ? centsToRawKeypad(parsedTransfer.amountCents)
+          : (prefill?.rawAmount ?? '')
 
   const effectiveDate =
     manual.date !== undefined
       ? manual.date
       : parsed?.dateMatched && parsed.date
         ? parsed.date
-        : (defaultDate ?? todayIso)
+        : parsedTransfer?.date
+          ? parsedTransfer.date
+          : (defaultDate ?? todayIso)
 
   // Never drop parsed MSI silently when creditAccounts is empty; require explicit "Sin MSI" opt-out
   const effectiveMsiEnabled =
@@ -356,7 +468,10 @@ export function CaptureSheet({
   const nonMsiCandidateAccountId =
     manual.accountId !== undefined
       ? manual.accountId
-      : (parsed?.accountId ?? prefill?.accountId ?? defaultAccountId)
+      : (parsed?.accountId ??
+        parsedTransfer?.fromAccountId ??
+        prefill?.accountId ??
+        defaultAccountId)
 
   const effectiveAccountId =
     type === 'transfer' || !effectiveMsiEnabled
@@ -377,8 +492,15 @@ export function CaptureSheet({
 
   // B5: Never silently substitute transfer destination if user chose the same account as origin
   const defaultTransferToId = selectableAccounts.find((a) => a.id !== effectiveAccountId)?.id ?? ''
+  const parsedTransferToId =
+    parsedTransfer?.toAccountId &&
+    selectableAccounts.some((a) => a.id === parsedTransfer.toAccountId)
+      ? parsedTransfer.toAccountId
+      : null
   const effectiveTransferToId =
-    manual.transferToAccountId !== undefined ? manual.transferToAccountId : defaultTransferToId
+    manual.transferToAccountId !== undefined
+      ? manual.transferToAccountId
+      : (parsedTransferToId ?? defaultTransferToId)
 
   const rawCategoryId =
     manual.categoryId !== undefined

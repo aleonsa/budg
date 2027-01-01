@@ -370,9 +370,9 @@ function AccountFormBody({
               className="flex h-11 w-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
             >
               <span
-                className="block h-[26px] w-[26px] rounded-full transition-shadow"
+                className="block h-[26px] w-[26px] rounded-full border border-[var(--line)] transition-shadow"
                 style={{
-                  background: swatch.swatch,
+                  background: swatch.bg,
                   boxShadow: active ? '0 0 0 3px var(--surf), 0 0 0 5px var(--fg)' : 'none',
                 }}
               />
@@ -490,7 +490,9 @@ function AccountFormBody({
               className="h-11 w-full cursor-pointer accent-[var(--fg)]"
             />
             <p className="text-[12px] text-[var(--mut)]">
-              Pagas 20 días después. Puedes ajustarlo abajo si tu banco usa otra fecha.
+              {dueTouched
+                ? 'Fecha límite personalizada. Puedes ajustarla cuando quieras.'
+                : 'Sugerimos 20 días después del corte (máximo día 28). Puedes ajustarlo abajo si tu banco usa otra fecha.'}
             </p>
             <div className="grid grid-cols-2 gap-2 pt-1">
               <div className="space-y-1">
