@@ -839,4 +839,71 @@ describe('CaptureSheet', () => {
       usePreferences.setState({ defaultAccountId: null })
     }
   })
+
+  it('prefills transfer amount, date, and unambiguous accounts from initialText without guessing ambiguous accounts', async () => {
+    const user = userEvent.setup()
+    const accountsWithSavings: Account[] = [
+      ...ACCOUNTS,
+      {
+        id: 'acc-savings',
+        name: 'Ahorro Nu',
+        type: 'debit',
+        institution: 'Nu',
+        last4: '1177',
+        currency: 'MXN',
+        balance: 5_000_000,
+        annualYieldBps: 900,
+        isActive: true,
+      },
+    ]
+
+    // 1. Unambiguous origin + destination + amount + date
+    const first = renderSheet({
+      initialType: 'transfer',
+      initialText: 'transferí 5000 de ahorro a débito ayer',
+      accounts: accountsWithSavings,
+      transactions: [],
+    })
+    expect((screen.getByLabelText('Cuenta origen') as HTMLSelectElement).value).toBe('acc-savings')
+    expect((screen.getByLabelText('Cuenta destino') as HTMLSelectElement).value).toBe('acc-debit')
+
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($5,000.00)' }))
+    expect(first.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'transfer',
+        amount: 500_000,
+        accountId: 'acc-savings',
+        transferToAccountId: 'acc-debit',
+      }),
+    )
+    expect(first.onSubmit.mock.calls[0][0].date).not.toBe(today())
+    first.unmount()
+
+    // 2. Ambiguous account name ("bbva" matches two accounts): prefills amount, does NOT guess destination
+    const ambiguousAccounts: Account[] = [
+      ACCOUNTS[0], // Débito BBVA (default origin)
+      accountsWithSavings[2], // Ahorro Nu (default destination)
+      {
+        ...ACCOUNTS[1],
+        id: 'acc-bbva-2',
+        name: 'BBVA Platino',
+        institution: 'BBVA',
+      },
+    ]
+    const second = renderSheet({
+      initialType: 'transfer',
+      initialText: 'transferí 2500 a bbva',
+      accounts: ambiguousAccounts,
+      transactions: [],
+    })
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($2,500.00)' }))
+    expect(second.onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'transfer',
+        amount: 250_000,
+        accountId: 'acc-debit',
+        transferToAccountId: 'acc-savings',
+      }),
+    )
+  })
 })
