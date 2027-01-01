@@ -133,4 +133,66 @@ describe('sumCycleTransactions', () => {
       ),
     ).toBe(10_000)
   })
+
+  it('attributes overpayment excess chronologically when an overdue statement is paid across cycles without double-counting', () => {
+    const statements: CreditCardStatement[] = [
+      {
+        id: 'statement-1',
+        accountId: 'credit-1',
+        cycleStartDate: '2026-06-13',
+        cycleEndDate: '2026-07-12',
+        paymentDueDate: '2026-07-28',
+        statementBalance: 40_000,
+        paidAmount: 90_000,
+        status: 'paid',
+        confirmedAt: '2026-07-13T00:00:00Z',
+      },
+    ]
+    const transactions: Transaction[] = [
+      transaction({ id: 'buy-c1', amount: 20_000, date: '2026-07-18' }),
+      // Partial payment in cycle 1 ($100 <= $400 statement balance -> $0 excess in cycle 1)
+      transaction({
+        id: 'pay-c1',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
+        type: 'transfer',
+        amount: 10_000,
+        date: '2026-07-20',
+      }),
+      transaction({ id: 'buy-c2', amount: 60_000, date: '2026-08-18' }),
+      // Overpayment in cycle 2 ($100 + $800 - $400 = $500 excess belongs entirely to cycle 2)
+      transaction({
+        id: 'pay-c2',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
+        type: 'transfer',
+        amount: 80_000,
+        date: '2026-08-20',
+      }),
+    ]
+
+    expect(
+      sumCycleTransactions(
+        transactions,
+        'credit-1',
+        '2026-07-13',
+        '2026-08-12',
+        '2026-08-25',
+        statements,
+      ),
+    ).toBe(20_000)
+
+    expect(
+      sumCycleTransactions(
+        transactions,
+        'credit-1',
+        '2026-08-13',
+        '2026-09-12',
+        '2026-08-25',
+        statements,
+      ),
+    ).toBe(10_000)
+  })
 })
