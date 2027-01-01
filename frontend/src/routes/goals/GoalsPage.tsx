@@ -712,8 +712,9 @@ export default function GoalsPage() {
           <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar cuenta">
             <button
               type="button"
+              aria-pressed={selectedPoolAccountId === ''}
               onClick={() => setSelectedPoolAccountId('')}
-              className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+              className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
                 selectedPoolAccountId === ''
                   ? 'bg-[var(--fg)] text-[var(--inv)]'
                   : 'bg-[var(--ctrl)] text-[var(--fg)]'
@@ -725,8 +726,9 @@ export default function GoalsPage() {
               <button
                 key={acc.accountId}
                 type="button"
+                aria-pressed={selectedPoolAccountId === acc.accountId}
                 onClick={() => setSelectedPoolAccountId(acc.accountId)}
-                className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
                   selectedPoolAccountId === acc.accountId
                     ? 'bg-[var(--fg)] text-[var(--inv)]'
                     : 'bg-[var(--ctrl)] text-[var(--fg)]'
@@ -823,18 +825,33 @@ export default function GoalsPage() {
               ? sliderAccountsMap.get(sliderAccountId)
               : undefined
             const accountFree = sliderAccountOverview ? sliderAccountOverview.unallocatedAmount : 0
+            const accountAllocated = sliderAccountOverview
+              ? sliderAccountOverview.allocatedAmount
+              : 0
+            const minAllowedCents = Math.max(0, goal.currentAmount - Math.max(0, accountAllocated))
+            const exactGoalMaxCents = Math.max(goal.targetAmount, goal.currentAmount)
             const maxAllowedCents = Math.min(
-              Math.max(goal.targetAmount, goal.currentAmount),
+              exactGoalMaxCents,
               goal.currentAmount + Math.max(0, accountFree),
             )
-            const sliderMaxPesos = Math.max(
-              100,
-              Math.round(Math.max(goal.targetAmount, goal.currentAmount) / 100),
-            )
             const sliderStepPesos = goal.targetAmount < 100_000 ? 100 : 500
+            const exactMaxPesos = Math.max(1, Math.ceil(exactGoalMaxCents / 100))
+            const sliderMaxPesos = Math.max(
+              sliderStepPesos,
+              Math.ceil(exactMaxPesos / sliderStepPesos) * sliderStepPesos,
+            )
             const deltaCents = displayedCurrent - goal.currentAmount
             const canUseSlider = Boolean(sliderAccountId)
             const sliderAccountName = sliderAccountOverview?.accountName ?? account?.name ?? ''
+            const sliderUnavailableReason = !canUseSlider
+              ? account
+                ? account.currency !== 'MXN'
+                  ? `El reparto rápido no está disponible para cuentas en ${account.currency}.`
+                  : !account.balanceTrackingEnabled
+                    ? `Activa el seguimiento de saldo en ${account.name} para repartir desde aquí.`
+                    : `La cuenta vinculada (${account.name}) no admite reparto rápido.`
+                : 'Vincula una cuenta de débito MXN con seguimiento para repartir desde aquí.'
+              : null
 
             return (
               <article
@@ -848,7 +865,7 @@ export default function GoalsPage() {
                   style={{
                     width: `${Math.min(100, Math.max(0, displayedProgress * 100))}%`,
                     backgroundColor: tone.vivid,
-                    opacity: 0.26,
+                    opacity: 0.14,
                   }}
                 />
                 <div className="relative">
@@ -882,19 +899,28 @@ export default function GoalsPage() {
 
                   <p className="mt-0.5 text-[13px]">{getGoalEtaText(goal, displayedCurrent)}</p>
 
-                  {canUseSlider && (
+                  {canUseSlider ? (
                     <input
                       type="range"
                       min={0}
                       max={sliderMaxPesos}
                       step={sliderStepPesos}
-                      value={Math.round(displayedCurrent / 100)}
+                      value={
+                        displayedCurrent >= exactGoalMaxCents
+                          ? sliderMaxPesos
+                          : Math.round(displayedCurrent / 100)
+                      }
                       disabled={sliderMut.isPending}
                       aria-label={`Repartir ahorro en ${goal.name}`}
                       style={{ accentColor: tone.ink }}
                       onChange={(e) => {
-                        const rawCents = Number(e.target.value) * 100
-                        const clampedCents = Math.max(0, Math.min(rawCents, maxAllowedCents))
+                        const rawPesos = Number(e.target.value)
+                        const rawCents =
+                          rawPesos >= exactMaxPesos ? maxAllowedCents : rawPesos * 100
+                        const clampedCents = Math.max(
+                          minAllowedCents,
+                          Math.min(rawCents, maxAllowedCents),
+                        )
                         sliderMut.reset()
                         if (clampedCents === goal.currentAmount) {
                           setSliderDraft(null)
@@ -909,6 +935,12 @@ export default function GoalsPage() {
                       }}
                       className="mt-1 block h-11 w-full cursor-pointer touch-pan-y disabled:opacity-50"
                     />
+                  ) : (
+                    sliderUnavailableReason && (
+                      <p className="mt-2 rounded-[12px] bg-[var(--well)] px-3 py-2 text-xs">
+                        {sliderUnavailableReason}
+                      </p>
+                    )
                   )}
 
                   {isDrafting && deltaCents !== 0 && (
@@ -949,9 +981,12 @@ export default function GoalsPage() {
                         </button>
                       </div>
                       {sliderMut.error && (
-                        <p role="alert" className="text-xs font-medium text-[var(--neg)]">
-                          No se pudo aplicar el reparto. Revisa el saldo disponible e intenta de
-                          nuevo.
+                        <p
+                          role="alert"
+                          className="rounded-[12px] bg-[var(--surf)] px-3 py-2 text-xs font-medium text-[var(--neg)]"
+                        >
+                          No se pudo aplicar el reparto. Revisa el saldo disponible o usa
+                          «Gestionar» si esta meta tiene saldo en varias cuentas.
                         </p>
                       )}
                     </div>
@@ -995,7 +1030,7 @@ export default function GoalsPage() {
                         type="button"
                         aria-label={`Eliminar ${goal.name}`}
                         onClick={() => openDeletePanel(goal)}
-                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium text-[var(--neg)] hover:bg-[var(--well)]"
+                        className="min-h-[44px] rounded-full bg-[var(--surf)] px-3 text-xs font-semibold text-[var(--neg)] hover:opacity-90"
                       >
                         Eliminar
                       </button>

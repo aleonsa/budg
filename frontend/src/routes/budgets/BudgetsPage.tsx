@@ -106,8 +106,14 @@ function getCycleTiming(
   return { elapsedDays, totalDays, markerPct }
 }
 
-function computePaceSuggestion(spent: Cents, elapsedDays: number, totalDays: number): Cents {
-  if (spent <= 0 || elapsedDays <= 0 || totalDays <= 0) return 0
+function computePaceSuggestion(
+  spent: Cents,
+  elapsedDays: number,
+  totalDays: number,
+  period: BudgetPeriod,
+): Cents {
+  const minElapsed = period === 'weekly' ? 2 : period === 'yearly' ? 14 : 5
+  if (spent <= 0 || elapsedDays < minElapsed || totalDays <= 0) return 0
   const projected = (spent / elapsedDays) * totalDays
   return Math.max(10_000, Math.ceil(projected / 10_000) * 10_000)
 }
@@ -122,11 +128,10 @@ function getSliderBounds(
   stepPesos: number
 } {
   const currentPesos = Math.round(currentCents / 100)
-  const maxRefPesos = Math.max(
-    currentPesos,
-    Math.round(spentCents / 100),
-    Math.round(suggestedCents / 100),
-  )
+  const spentPesos = Math.round(spentCents / 100)
+  const baseMaxPesos = Math.max(currentPesos, spentPesos)
+  const cappedSuggestedPesos = Math.min(Math.round(suggestedCents / 100), baseMaxPesos * 2)
+  const maxRefPesos = Math.max(baseMaxPesos, cappedSuggestedPesos)
   const stepPesos = currentPesos < 500 ? 50 : 100
   const minPesos = currentPesos < 500 ? Math.min(stepPesos, Math.max(50, currentPesos)) : 500
   const maxPesos = Math.max(8_000, Math.ceil((maxRefPesos * 1.4) / 500) * 500)
@@ -238,7 +243,10 @@ export default function BudgetsPage() {
 
   const inlineLimitMut = useMutation({
     mutationFn: ({ id, amount }: { id: string; amount: Cents }) => api.updateBudget(id, { amount }),
-    onSuccess: invalidateBudgetQueries,
+    onSuccess: async (_data, variables) => {
+      await invalidateBudgetQueries()
+      clearDraftLimit(variables.id)
+    },
   })
 
   const deleteMut = useMutation({
@@ -247,8 +255,10 @@ export default function BudgetsPage() {
   })
 
   function invalidateBudgetQueries() {
-    queryClient.invalidateQueries({ queryKey: queryKeys.budgets })
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.budgets }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    ])
   }
 
   const openPanel = (prefillCategoryId = '') => {
@@ -305,10 +315,8 @@ export default function BudgetsPage() {
     inlineLimitMut.mutate(
       { id: budget.id, amount: nextAmount },
       {
-        onSuccess: () => clearDraftLimit(budget.id),
         onError: () => {
           setInlineErrorId(budget.id)
-          clearDraftLimit(budget.id)
         },
       },
     )
@@ -576,6 +584,19 @@ export default function BudgetsPage() {
   const todayDay = Number(currentDate.slice(8, 10))
   const remainingDaysInMonth = Math.max(1, daysInSelectedMonth - todayDay)
   const monthOnly = formatMonthOnly(selectedMonth)
+  const monthlyBudgets = effectiveBudgets.filter((budget) => budget.period === 'monthly')
+  const monthlyRemaining = monthlyBudgets.reduce(
+    (sum, budget) => sum + budget.effectiveRemaining,
+    0,
+  )
+  const perCycleDailyCents = effectiveBudgets.reduce((sum, budget) => {
+    if (budget.period === 'monthly') {
+      return sum + Math.round(budget.effectiveRemaining / remainingDaysInMonth)
+    }
+    const timing = getCycleTiming(budget, selectedAsOf, isCurrentMonth)
+    const remainingCycleDays = Math.max(1, timing.totalDays - timing.elapsedDays)
+    return sum + Math.round(budget.effectiveRemaining / remainingCycleDays)
+  }, 0)
 
   const heroHeading =
     effectiveBudgets.length === 0
@@ -591,7 +612,11 @@ export default function BudgetsPage() {
       ? 'Cambia de mes o crea un presupuesto.'
       : totalRemaining >= 0
         ? isCurrentMonth
-          ? `${formatMoneyWhole(Math.round(totalRemaining / remainingDaysInMonth))} al día hasta fin de mes`
+          ? monthlyBudgets.length === effectiveBudgets.length
+            ? `${formatMoneyWhole(Math.round(totalRemaining / remainingDaysInMonth))} al día hasta fin de mes`
+            : monthlyBudgets.length > 0 && monthlyRemaining >= 0
+              ? `${formatMoneyWhole(Math.round(monthlyRemaining / remainingDaysInMonth))} al día en mensuales hasta fin de mes`
+              : `${formatMoneyWhole(Math.max(0, perCycleDailyCents))} al día según tus periodos`
           : `Periodo cerrado · ${formatPercent(totalProgress)} usado`
         : 'Sube un límite o baja el ritmo'
 
@@ -718,7 +743,12 @@ export default function BudgetsPage() {
               !isExceeded &&
               (budget.effectiveProgress > cycleFraction || budget.effectiveProgress >= 0.8)
             const isExpanded = expandedBudgetId === budget.id
-            const suggestedCents = computePaceSuggestion(budget.spent, elapsedDays, totalDays)
+            const suggestedCents = computePaceSuggestion(
+              budget.spent,
+              elapsedDays,
+              totalDays,
+              budget.period,
+            )
             const { minPesos, maxPesos, stepPesos } = getSliderBounds(
               budget.amount,
               budget.spent,
@@ -814,7 +844,7 @@ export default function BudgetsPage() {
                       <button
                         type="button"
                         onClick={() => openEditPanel(budget)}
-                        className="text-[22px] font-semibold tabular-nums text-[var(--fg)] underline-offset-4 hover:underline"
+                        className="-mr-2 inline-flex min-h-[44px] min-w-[44px] items-center justify-end rounded-lg px-2 text-[22px] font-semibold tabular-nums text-[var(--fg)] underline-offset-4 hover:underline"
                         title="Editar límite exacto"
                       >
                         {formatBudgetAmount(budget.effectiveLimit)}
@@ -869,8 +899,8 @@ export default function BudgetsPage() {
                         type="button"
                         disabled={inlineLimitMut.isPending}
                         onClick={() => {
+                          setInlineErrorId(null)
                           setDraftLimits((prev) => ({ ...prev, [budget.id]: suggestedCents }))
-                          commitInlineLimit(budget, suggestedCents)
                         }}
                         className="flex min-h-[48px] w-full items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60 disabled:opacity-50"
                       >

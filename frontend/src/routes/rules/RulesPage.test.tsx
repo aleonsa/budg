@@ -190,7 +190,7 @@ describe('RulesPage (unified route)', () => {
     await waitFor(() => expect(api.toggleRule).toHaveBeenCalledWith('uber-rule'))
   })
 
-  it('announces query failure cleanly', () => {
+  it('announces rules query failure while keeping categories visible and editable (B4-13)', () => {
     vi.mocked(useRules).mockReturnValue({
       data: undefined,
       isLoading: false,
@@ -199,8 +199,10 @@ describe('RulesPage (unified route)', () => {
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'No se pudieron cargar las categorías y reglas.',
+      'No se pudieron cargar las reglas. Aún puedes ver y editar tus categorías.',
     )
+    expect(screen.getByText('Transporte')).toBeInTheDocument()
+    expect(screen.getByText('Comida')).toBeInTheDocument()
   })
 
   it('shows loading state while rules are pending', () => {

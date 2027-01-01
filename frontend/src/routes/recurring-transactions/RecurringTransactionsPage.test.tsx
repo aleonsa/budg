@@ -218,11 +218,101 @@ describe('RecurringTransactionsPage', () => {
     })
   })
 
+  it('preserves end-of-month anchor day instead of drifting to day 28 (R2-3)', async () => {
+    const user = userEvent.setup()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const endOfMonthCharges = (dates: string[]): Transaction[] =>
+        dates.map((date, i) => ({
+          id: `eom-${i}`,
+          accountId: 'acct-1',
+          type: 'expense',
+          amount: 59_900,
+          categoryId: 'cat-1',
+          date,
+          description: 'Renta Mensual',
+          merchant: 'Renta',
+          isReconciled: false,
+          createdAt: date,
+        }))
+
+      // Charged today on Jan 31 -> schedules Mar 31 (strictly after today, anchor day 31 preserved)
+      vi.setSystemTime(new Date(2026, 0, 31, 12))
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(api.createRecurringTransaction).mock.calls[0][0].startDate).toBe(
+        '2026-03-31',
+      )
+      cleanup()
+
+      // Charged Jan 31, today is Feb 5 -> sends Jan 31 so backend aligns nextDate=Feb 28 and keeps anchor 31
+      vi.setSystemTime(new Date(2026, 1, 5, 12))
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(2))
+      expect(vi.mocked(api.createRecurringTransaction).mock.calls[1][0].startDate).toBe(
+        '2026-01-31',
+      )
+      cleanup()
+
+      // Charged Jan 31, today is Mar 1 -> jumps from original date to Mar 31 (never Mar 28)
+      vi.setSystemTime(new Date(2026, 2, 1, 12))
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(3))
+      expect(vi.mocked(api.createRecurringTransaction).mock.calls[2][0].startDate).toBe(
+        '2026-03-31',
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('surfaces inline error inside suggestion card when Agregarla fails (B2-4)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.createRecurringTransaction).mockRejectedValueOnce(new Error('offline'))
+    const now = new Date()
+    const makeDate = (monthsAgo: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1)
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    }
+    const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({
+      id: `tx-fail-${i}`,
+      accountId: 'acct-1',
+      type: 'expense',
+      amount: 59_900,
+      categoryId: 'cat-1',
+      date: makeDate(monthsAgo),
+      description: 'Gimnasio Mensual',
+      merchant: 'Gimnasio',
+      isReconciled: false,
+      createdAt: makeDate(monthsAgo),
+    }))
+    setQueries({ transactionData: repeatedCharges })
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudo agregar la suscripción. Intenta de nuevo.',
+    )
+    expect(screen.getByText('Gimnasio se repite cada mes')).toBeInTheDocument()
+  })
+
   it('allows dismissing a detected suggestion', async () => {
     const user = userEvent.setup()
     const now = new Date()
     const makeDate = (monthsAgo: number) => {
-      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 3)
+      const d = new Date(now.getFullYear(), now.getMonth() - monthsAgo, 1)
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
     }
     const repeatedCharges: Transaction[] = [0, 1, 2].map((monthsAgo, i) => ({

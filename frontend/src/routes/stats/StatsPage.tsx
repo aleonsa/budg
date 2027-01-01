@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
+import { useQueries, useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { Input, Progress } from '@/components/ui'
 import { EmptyState } from '@/components/common/EmptyState'
 import { TrendChart } from '@/components/common/TrendChart'
+import { api } from '@/lib/api'
+import { loanApi } from '@/lib/api/loans'
 import { categoryPalette } from '@/lib/colors'
 import { formatMoney, formatMoneyCompact, formatMoneyWhole } from '@/lib/format'
 import { formatDate, today } from '@/lib/date'
 import { deriveBudgetProgressForDate, selectApplicableBudgets } from '@/lib/budget-period'
+import { queryKeys } from '@/lib/query-keys'
 import {
   previousRange,
   rangeDays,
@@ -16,7 +20,13 @@ import {
   type RangePreset,
 } from '@/lib/stats-range'
 import { netWorthTimeline } from '@/lib/net-worth-timeline'
-import { computeCashFlowForecast, historicalDailyCashFlow } from '@/lib/cash-flow-forecast'
+import {
+  addDaysISO,
+  computeCashFlowForecast,
+  historicalDailyCashFlow,
+  projectLoanOccurrences,
+  type ExtraScheduledEventInput,
+} from '@/lib/cash-flow-forecast'
 import { cn } from '@/lib/utils'
 import {
   blendedAnnualYieldBps,
@@ -368,6 +378,17 @@ export default function StatsPage() {
   const recQ = useRecurringTransactions()
   const msiQ = useMSIPurchases()
   const yieldsQ = useYieldReconciliations()
+  const loansQ = useQuery({ queryKey: queryKeys.loans, queryFn: loanApi.list })
+  const activeCreditAccounts = useMemo(
+    () => (accQ.data ?? []).filter((account) => account.isActive && account.type === 'credit'),
+    [accQ.data],
+  )
+  const statementQueries = useQueries({
+    queries: activeCreditAccounts.map((account) => ({
+      queryKey: queryKeys.creditCardStatements(account.id),
+      queryFn: () => api.getCreditCardStatements(account.id),
+    })),
+  })
 
   const currentDate = today()
   const currentMonthKey = currentDate.slice(0, 7)
@@ -381,7 +402,7 @@ export default function StatsPage() {
     ).padStart(2, '0')}`
   })
   const [customEnd, setCustomEnd] = useState(currentDate)
-  const [forecastHorizon, setForecastHorizon] = useState<30 | 60 | 90>(30)
+  const [forecastHorizon, setForecastHorizon] = useState<30 | 45 | 60 | 90>(45)
   const [includeDiscretionary, setIncludeDiscretionary] = useState(true)
   const [showAllEvents, setShowAllEvents] = useState(false)
   const [scrubDay, setScrubDay] = useState(0)
@@ -503,7 +524,52 @@ export default function StatsPage() {
   // Cash flow forecast
   const recurring = recQ.data ?? []
   const msi = msiQ.data ?? []
+  const loans = loansQ.data ?? []
   const yieldReconciliations = yieldsQ.data ?? []
+  const forecastEndDate = addDaysISO(currentDate, forecastHorizon)
+  const extraScheduledEvents: ExtraScheduledEventInput[] = []
+  for (const loan of loans) {
+    if (loan.status !== 'active' || loan.remainingCents <= 0 || loan.monthlyPaymentCents <= 0) {
+      continue
+    }
+    const dueDates = projectLoanOccurrences(loan, currentDate, forecastEndDate)
+    for (const dueDate of dueDates) {
+      extraScheduledEvents.push({
+        date: dueDate,
+        type: 'loan',
+        description: `Pagas ${loan.description}`,
+        merchant: loan.lender ?? null,
+        amountCents: Math.min(
+          loan.monthlyPaymentCents,
+          loan.remainingCents +
+            Math.round((loan.remainingCents * loan.annualRateBps) / 10_000 / 12),
+        ),
+        accountId: loan.accountId,
+      })
+    }
+  }
+  activeCreditAccounts.forEach((card, index) => {
+    const statements = statementQueries[index]?.data ?? []
+    for (const st of statements) {
+      if (st.status === 'paid') continue
+      const remaining = Math.max(0, st.statementBalance - st.paidAmount)
+      if (remaining <= 0) continue
+      if (st.paymentDueDate < currentDate || st.paymentDueDate > forecastEndDate) continue
+      extraScheduledEvents.push({
+        date: st.paymentDueDate,
+        type: 'card',
+        description: `Pagas ${card.name}`,
+        amountCents: remaining,
+        accountId: card.id,
+      })
+    }
+  })
+  const hasForecastSourceError =
+    recQ.isError ||
+    msiQ.isError ||
+    loansQ.isError ||
+    statementQueries.some((query) => query.isError)
+
   const { dailyIncomeCents: dailyIncomeRate, dailyExpenseCents: dailyBurnRate } =
     historicalDailyCashFlow(
       historicalTransactions,
@@ -519,6 +585,7 @@ export default function StatsPage() {
     accounts,
     recurringTransactions: recurring,
     msiPurchases: msi,
+    extraScheduledEvents,
     currentDate,
     horizonDays: forecastHorizon,
     averageDailyExpenseCents: includeDiscretionary ? dailyBurnRate : undefined,
@@ -529,21 +596,28 @@ export default function StatsPage() {
   const timeline = forecast.timeline
   const maxScrubIdx = Math.max(0, timeline.length - 1)
   const activeScrubIdx = Math.min(maxScrubIdx, Math.max(0, scrubDay))
-  const scrubValues = timeline.map((pt) =>
-    includeDiscretionary ? pt.discretionaryBalanceCents : pt.scheduledBalanceCents,
-  )
-  const scrubMinVal = Math.min(0, ...scrubValues)
-  const scrubMaxVal = Math.max(1, ...scrubValues)
+  const scheduledValues = timeline.map((pt) => pt.scheduledBalanceCents)
+  const realisticValues = timeline.map((pt) => pt.discretionaryBalanceCents)
+  const scrubValues = includeDiscretionary ? realisticValues : scheduledValues
+  const allCurveValues = includeDiscretionary
+    ? [...scheduledValues, ...realisticValues]
+    : scheduledValues
+  const scrubMinVal = Math.min(0, ...allCurveValues)
+  const scrubMaxVal = Math.max(1, ...allCurveValues)
   const scrubSpan = Math.max(1, scrubMaxVal - scrubMinVal)
   const scrubX = (idx: number) => 4 + (maxScrubIdx > 0 ? (idx / maxScrubIdx) * 306 : 0)
   const scrubY = (val: Cents) => 102 - ((val - scrubMinVal) / scrubSpan) * 92
-  const scrubPath = scrubValues
-    .map(
-      (val, idx) => `${idx === 0 ? 'M' : 'L'}${scrubX(idx).toFixed(1)} ${scrubY(val).toFixed(1)}`,
-    )
-    .join(' ')
+  const buildCurvePath = (values: Cents[]) =>
+    values
+      .map(
+        (val, idx) => `${idx === 0 ? 'M' : 'L'}${scrubX(idx).toFixed(1)} ${scrubY(val).toFixed(1)}`,
+      )
+      .join(' ')
+  const scrubPath = buildCurvePath(scrubValues)
+  const scheduledBaselinePath = buildCurvePath(scheduledValues)
   const scrubArea = `${scrubPath} L310 106 L4 106 Z`
   const currentScrubPoint = timeline[activeScrubIdx]
+  const lastTimelinePoint = timeline[maxScrubIdx]
   const currentScrubVal = scrubValues[activeScrubIdx] ?? forecast.startingLiquidBalanceCents
   const eventsByDate = new Map<string, string[]>()
   for (const ev of forecast.events) {
@@ -636,14 +710,14 @@ export default function StatsPage() {
   const heroTitle =
     preset === 'month'
       ? isFutureMonth
-        ? `Mes futuro sin movimientos (${heroMonthLabel})`
+        ? `Este mes aún no empieza (${heroMonthLabel})`
         : `${net >= 0 ? 'Te sobró en' : 'Te faltó en'} ${heroMonthLabel}${monthKey === currentMonthKey ? ', hasta hoy' : ''}`
       : net >= 0
         ? 'Te sobró en el periodo'
         : 'Te faltó en el periodo'
   const netDiff = net - prevPeriod.net
   const heroComparison = isFutureMonth
-    ? 'Aún no hay movimientos registrados'
+    ? 'Los movimientos de este mes aparecerán cuando inicie'
     : preset === 'month'
       ? `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más que en' : 'menos que en'} ${prevMonthLabel}`
       : `${formatStatAmount(Math.abs(netDiff))} ${netDiff >= 0 ? 'más' : 'menos'} que el periodo anterior`
@@ -655,6 +729,95 @@ export default function StatsPage() {
   return (
     <div className="space-y-4 pb-6">
       <StatsTopBar />
+
+      {/* Range & Period Selector */}
+      <section className="space-y-2.5">
+        <div
+          className="flex flex-wrap items-center gap-1.5"
+          role="group"
+          aria-label="Periodo de análisis"
+        >
+          {PRESETS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={preset === option.id}
+              onClick={() => setPreset(option.id)}
+              className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
+                preset === option.id
+                  ? 'bg-[var(--fg)] text-[var(--inv)]'
+                  : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]'
+              }`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
+        {preset === 'month' ? (
+          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-3 py-1.5">
+            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                aria-label="Mes anterior"
+                onClick={() => setMonthKey((month) => shiftMonth(month, -1))}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <time
+                dateTime={`${monthKey}-01`}
+                aria-live="polite"
+                className="min-w-32 text-center text-xs font-semibold capitalize text-[var(--fg)]"
+              >
+                {new Date(`${monthKey}-01T00:00:00`).toLocaleDateString('es-MX', {
+                  month: 'long',
+                  year: 'numeric',
+                })}
+              </time>
+              <button
+                type="button"
+                aria-label="Mes siguiente"
+                onClick={() => setMonthKey((month) => shiftMonth(month, 1))}
+                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
+              >
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        ) : preset === 'custom' ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] bg-[var(--surf)] p-3">
+            <span className="text-xs font-medium text-[var(--mut)]">Rango</span>
+            <div className="flex items-center gap-1.5">
+              <Input
+                type="date"
+                aria-label="Inicio del rango"
+                className="h-10 w-[138px] text-xs"
+                value={customStart}
+                max={customEnd}
+                onChange={(e) => setCustomStart(e.target.value)}
+              />
+              <span className="text-xs text-[var(--mut)]">a</span>
+              <Input
+                type="date"
+                aria-label="Fin del rango"
+                className="h-10 w-[138px] text-xs"
+                value={customEnd}
+                min={customStart}
+                onChange={(e) => setCustomEnd(e.target.value)}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-4 py-3">
+            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
+            <time dateTime={range.start} aria-live="polite" className="text-xs font-semibold">
+              {formatDate(range.start)} – {formatDate(range.end)}
+            </time>
+          </div>
+        )}
+      </section>
 
       {/* Hero */}
       <section className="pt-1">
@@ -764,40 +927,90 @@ export default function StatsPage() {
         </div>
 
         {/* SVG Scrubber */}
-        <div className="scrub relative mt-2 rounded-[10px]">
-          <svg aria-hidden="true" viewBox="0 0 314 110" className="block w-full">
-            <path d={scrubArea} fill="var(--pizv)" fillOpacity={0.18} />
-            <path
-              d={scrubPath}
-              fill="none"
-              stroke="var(--pizi)"
-              strokeWidth={2.5}
-              strokeLinejoin="round"
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-[var(--mut)] tabular-nums">
+            <span>Máx. {formatMoneyCompact(scrubMaxVal)}</span>
+            <div className="flex items-center gap-3">
+              {includeDiscretionary && (
+                <>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-[2px] w-3 rounded-full bg-[var(--pizi)]"
+                    />
+                    Con ritmo
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-[2px] w-3 border-t-2 border-dashed border-[var(--mut)]"
+                    />
+                    Compromisos
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+          <div className="scrub relative rounded-[10px]">
+            <svg aria-hidden="true" viewBox="0 0 314 110" className="block w-full">
+              <path d={scrubArea} fill="var(--pizv)" fillOpacity={0.18} />
+              {includeDiscretionary && (
+                <path
+                  d={scheduledBaselinePath}
+                  fill="none"
+                  stroke="var(--mut)"
+                  strokeWidth={1.75}
+                  strokeDasharray="4 4"
+                  strokeLinejoin="round"
+                />
+              )}
+              <path
+                d={scrubPath}
+                fill="none"
+                stroke="var(--pizi)"
+                strokeWidth={2.5}
+                strokeLinejoin="round"
+              />
+              <path
+                d={`M${scrubX(activeScrubIdx).toFixed(1)} 4 V106`}
+                stroke="var(--fg)"
+                strokeWidth={1.5}
+              />
+              <circle
+                cx={scrubX(activeScrubIdx)}
+                cy={scrubY(currentScrubVal)}
+                r={6}
+                fill="var(--fg)"
+                stroke="var(--surf)"
+                strokeWidth={3}
+              />
+            </svg>
+            <input
+              type="range"
+              min={0}
+              max={maxScrubIdx}
+              value={activeScrubIdx}
+              aria-label="Día proyectado"
+              onChange={(e) => setScrubDay(Number(e.target.value))}
+              className="absolute inset-0 m-0 h-full w-full cursor-ew-resize touch-pan-y opacity-0"
             />
-            <path
-              d={`M${scrubX(activeScrubIdx).toFixed(1)} 4 V106`}
-              stroke="var(--fg)"
-              strokeWidth={1.5}
-            />
-            <circle
-              cx={scrubX(activeScrubIdx)}
-              cy={scrubY(currentScrubVal)}
-              r={6}
-              fill="var(--fg)"
-              stroke="var(--surf)"
-              strokeWidth={3}
-            />
-          </svg>
-          <input
-            type="range"
-            min={0}
-            max={maxScrubIdx}
-            value={activeScrubIdx}
-            aria-label="Día proyectado"
-            onChange={(e) => setScrubDay(Number(e.target.value))}
-            className="absolute inset-0 m-0 h-full w-full cursor-ew-resize touch-pan-y opacity-0"
-          />
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-[var(--mut)] tabular-nums">
+            <span>Hoy</span>
+            <span>Mín. {formatMoneyCompact(scrubMinVal)}</span>
+            <span>{lastTimelinePoint ? formatShortDayMonth(lastTimelinePoint.date) : ''}</span>
+          </div>
         </div>
+
+        {hasForecastSourceError && (
+          <p
+            role="alert"
+            className="rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]"
+          >
+            No se pudieron cargar todos los compromisos programados. La proyección puede estar
+            incompleta.
+          </p>
+        )}
 
         {/* Preserved Forecast Controls & KPIs */}
         <div className="space-y-3 border-t border-[var(--line)]/50 pt-3">
@@ -806,7 +1019,7 @@ export default function StatsPage() {
               Proyección de liquidez
             </h3>
             <div className="flex flex-wrap items-center gap-1">
-              {([30, 60, 90] as const).map((h) => (
+              {([30, 45, 60, 90] as const).map((h) => (
                 <button
                   key={h}
                   type="button"
@@ -909,15 +1122,21 @@ export default function StatsPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-[var(--mut)] tabular-nums">
-            <span>Ingreso promedio (90d): {formatMoney(dailyIncomeRate)}/día</span>
-            <span>Gasto promedio (90d): {formatMoney(dailyBurnRate)}/día</span>
-            {includeDiscretionary && (
-              <span>
-                Gasto adicional a compromisos: {formatMoney(forecast.additionalDailyExpenseCents)}
-                /día
-              </span>
-            )}
+          <div className="space-y-1 text-[11px] text-[var(--mut)]">
+            <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums">
+              <span>Ingreso promedio (90d): {formatMoney(dailyIncomeRate)}/día</span>
+              <span>Gasto promedio (90d): {formatMoney(dailyBurnRate)}/día</span>
+              {includeDiscretionary && (
+                <span>
+                  Gasto adicional a compromisos: {formatMoney(forecast.additionalDailyExpenseCents)}
+                  /día
+                </span>
+              )}
+            </div>
+            <p>
+              Los promedios usan tus movimientos de los últimos 90 días y descuentan los compromisos
+              programados para no contarlos dos veces.
+            </p>
           </div>
 
           {/* Upcoming payments timeline */}
@@ -931,7 +1150,7 @@ export default function StatsPage() {
                   <button
                     type="button"
                     onClick={() => setShowAllEvents((v) => !v)}
-                    className="min-h-[36px] rounded-full px-2.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                    className="min-h-[44px] rounded-full px-3 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--ctrl)]"
                   >
                     {showAllEvents ? 'Ver menos' : `Ver todos (${forecast.events.length})`}
                   </button>
@@ -945,10 +1164,20 @@ export default function StatsPage() {
                         className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           ev.type === 'msi'
                             ? 'bg-[var(--cir)] text-[var(--ciri)]'
-                            : 'bg-[var(--terr)] text-[var(--terri)]'
+                            : ev.type === 'loan'
+                              ? 'bg-[var(--pet)] text-[var(--peti)]'
+                              : ev.type === 'card'
+                                ? 'bg-[var(--piz)] text-[var(--pizi)]'
+                                : 'bg-[var(--terr)] text-[var(--terri)]'
                         }`}
                       >
-                        {ev.type === 'msi' ? 'MSI' : 'Recurrente'}
+                        {ev.type === 'msi'
+                          ? 'MSI'
+                          : ev.type === 'loan'
+                            ? 'Préstamo'
+                            : ev.type === 'card'
+                              ? 'Tarjeta'
+                              : 'Recurrente'}
                       </span>
                       <div className="min-w-0 truncate">
                         <p className="truncate text-xs font-semibold text-[var(--fg)]">
@@ -1079,95 +1308,8 @@ export default function StatsPage() {
         </div>
       </section>
 
-      {/* Range & Period Selector + Preserved Detailed Analytics */}
+      {/* Detailed Key Metrics */}
       <section className="space-y-3 pt-1">
-        <div
-          className="flex flex-wrap items-center gap-1.5"
-          role="group"
-          aria-label="Periodo de análisis"
-        >
-          {PRESETS.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              aria-pressed={preset === option.id}
-              onClick={() => setPreset(option.id)}
-              className={`min-h-[44px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
-                preset === option.id
-                  ? 'bg-[var(--fg)] text-[var(--inv)]'
-                  : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]'
-              }`}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-
-        {preset === 'month' ? (
-          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-3 py-1.5">
-            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                aria-label="Mes anterior"
-                onClick={() => setMonthKey((month) => shiftMonth(month, -1))}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-              </button>
-              <time
-                dateTime={`${monthKey}-01`}
-                aria-live="polite"
-                className="min-w-32 text-center text-xs font-semibold capitalize text-[var(--fg)]"
-              >
-                {new Date(`${monthKey}-01T00:00:00`).toLocaleDateString('es-MX', {
-                  month: 'long',
-                  year: 'numeric',
-                })}
-              </time>
-              <button
-                type="button"
-                aria-label="Mes siguiente"
-                onClick={() => setMonthKey((month) => shiftMonth(month, 1))}
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full text-[var(--fg)] hover:bg-[var(--ctrl)]"
-              >
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        ) : preset === 'custom' ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[18px] bg-[var(--surf)] p-3">
-            <span className="text-xs font-medium text-[var(--mut)]">Rango</span>
-            <div className="flex items-center gap-1.5">
-              <Input
-                type="date"
-                aria-label="Inicio del rango"
-                className="h-10 w-[138px] text-xs"
-                value={customStart}
-                max={customEnd}
-                onChange={(e) => setCustomStart(e.target.value)}
-              />
-              <span className="text-xs text-[var(--mut)]">a</span>
-              <Input
-                type="date"
-                aria-label="Fin del rango"
-                className="h-10 w-[138px] text-xs"
-                value={customEnd}
-                min={customStart}
-                onChange={(e) => setCustomEnd(e.target.value)}
-              />
-            </div>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between rounded-[18px] bg-[var(--surf)] px-4 py-3">
-            <span className="text-xs font-medium text-[var(--mut)]">Periodo</span>
-            <time dateTime={range.start} aria-live="polite" className="text-xs font-semibold">
-              {formatDate(range.start)} – {formatDate(range.end)}
-            </time>
-          </div>
-        )}
-
-        {/* Detailed Key Metrics */}
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
           <MetricCard
             label="Ingresos"
@@ -1231,64 +1373,74 @@ export default function StatsPage() {
       )}
 
       {/* Rendimientos */}
-      {yieldAccounts.length > 0 && (
+      {(yieldAccounts.length > 0 || yieldsQ.isError) && (
         <section className="space-y-2.5">
           <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
             Rendimientos
           </h2>
-          <div className="space-y-3 rounded-[20px] bg-[var(--surf)] p-4">
-            <div className="grid grid-cols-3 gap-2">
-              <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
-                <p className="text-[10px] text-[var(--mut)]">Este año</p>
-                <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
-                  {formatMoney(yieldYearToDate)}
-                </p>
+          {yieldsQ.isError && (
+            <p
+              role="alert"
+              className="rounded-[16px] bg-[var(--surf)] px-4 py-3 text-xs font-medium text-[var(--neg)]"
+            >
+              No se pudo cargar el historial de rendimientos.
+            </p>
+          )}
+          {yieldAccounts.length > 0 && (
+            <div className="space-y-3 rounded-[20px] bg-[var(--surf)] p-4">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
+                  <p className="text-[10px] text-[var(--mut)]">Este año</p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
+                    {formatMoney(yieldYearToDate)}
+                  </p>
+                </div>
+                <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
+                  <p className="text-[10px] text-[var(--mut)]">Este mes</p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
+                    {formatMoney(yieldThisMonth)}
+                  </p>
+                </div>
+                <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
+                  <p className="text-[10px] text-[var(--mut)]">Estimado mensual</p>
+                  <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--fg)]">
+                    {formatMoney(yieldMonthlyEstimate)}
+                  </p>
+                </div>
               </div>
-              <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
-                <p className="text-[10px] text-[var(--mut)]">Este mes</p>
-                <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--pos)]">
-                  {formatMoney(yieldThisMonth)}
-                </p>
-              </div>
-              <div className="rounded-[14px] bg-[var(--bg)] p-2.5">
-                <p className="text-[10px] text-[var(--mut)]">Estimado mensual</p>
-                <p className="mt-0.5 text-sm font-semibold tabular-nums text-[var(--fg)]">
-                  {formatMoney(yieldMonthlyEstimate)}
-                </p>
+              <div className="divide-y divide-[var(--line)]/40">
+                <div className="grid grid-cols-4 gap-2 pb-1.5 text-[10px] uppercase tracking-wider text-[var(--mut)]">
+                  <span>Cuenta</span>
+                  <span className="text-right">Tasa</span>
+                  <span className="text-right">Real 12m</span>
+                  <span className="text-right">Año</span>
+                </div>
+                {yieldAccounts.map((account) => {
+                  const history = yieldReconciliations.filter((rec) => rec.accountId === account.id)
+                  return (
+                    <div key={account.id} className="grid grid-cols-4 gap-2 py-2 text-xs">
+                      <span className="truncate font-medium text-[var(--fg)]">{account.name}</span>
+                      <span className="text-right tabular-nums">
+                        {formatBps(
+                          blendedAnnualYieldBps(
+                            account.balance ?? 0,
+                            account.annualYieldBps,
+                            account.annualYieldTiers,
+                          ),
+                        )}
+                      </span>
+                      <span className="text-right tabular-nums">
+                        {formatBps(effectiveAnnualRateBps(history, currentDate))}
+                      </span>
+                      <span className="text-right font-semibold tabular-nums text-[var(--pos)]">
+                        {formatMoney(sumYield(history, yearStart, currentDate), account.currency)}
+                      </span>
+                    </div>
+                  )
+                })}
               </div>
             </div>
-            <div className="divide-y divide-[var(--line)]/40">
-              <div className="grid grid-cols-4 gap-2 pb-1.5 text-[10px] uppercase tracking-wider text-[var(--mut)]">
-                <span>Cuenta</span>
-                <span className="text-right">Tasa</span>
-                <span className="text-right">Real 12m</span>
-                <span className="text-right">Año</span>
-              </div>
-              {yieldAccounts.map((account) => {
-                const history = yieldReconciliations.filter((rec) => rec.accountId === account.id)
-                return (
-                  <div key={account.id} className="grid grid-cols-4 gap-2 py-2 text-xs">
-                    <span className="truncate font-medium text-[var(--fg)]">{account.name}</span>
-                    <span className="text-right tabular-nums">
-                      {formatBps(
-                        blendedAnnualYieldBps(
-                          account.balance ?? 0,
-                          account.annualYieldBps,
-                          account.annualYieldTiers,
-                        ),
-                      )}
-                    </span>
-                    <span className="text-right tabular-nums">
-                      {formatBps(effectiveAnnualRateBps(history, currentDate))}
-                    </span>
-                    <span className="text-right font-semibold tabular-nums text-[var(--pos)]">
-                      {formatMoney(sumYield(history, yearStart, currentDate), account.currency)}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
+          )}
         </section>
       )}
 

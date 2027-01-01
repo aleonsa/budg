@@ -623,4 +623,43 @@ describe('CategoriesPage (unified Categorías y reglas)', () => {
       'Ingresa un nombre para la categoría.',
     )
   })
+
+  it('shows field, operator, and priority on rule chips, ignores future MSI in latestMonthKey, and renders rule delete error only once (B4-5, 68)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.deleteRule).mockRejectedValueOnce(new Error('offline'))
+    setQueries({
+      transactionData: [
+        ...transactions,
+        {
+          id: 'future-msi',
+          accountId: 'checking',
+          type: 'expense',
+          amount: 50_000,
+          categoryId: 'food',
+          date: '2027-02-15',
+          description: 'MSI futuro',
+          msiPurchaseId: 'msi-1',
+          isReconciled: false,
+          createdAt: '2026-07-20',
+        },
+      ],
+    })
+    renderPage()
+
+    // Future MSI in 2027 must not push latestMonthKey into 2027
+    expect(screen.getByText(/julio de 2026/i)).toBeInTheDocument()
+
+    // B4-5: chip exposes field, operator, and priority
+    await user.click(screen.getByRole('button', { name: /Renta/i }))
+    expect(screen.getByText('Desc. · empieza con · P2')).toBeInTheDocument()
+
+    // Failed rule delete shows alert only once (inside dialog, not duplicated behind)
+    await user.click(screen.getByRole('button', { name: 'Quitar Depa' }))
+    const dialog = screen.getByRole('dialog', { name: 'Eliminar regla' })
+    await user.click(within(dialog).getByRole('button', { name: 'Eliminar regla' }))
+    await waitFor(() => {
+      expect(screen.getAllByRole('alert')).toHaveLength(1)
+    })
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('No se pudo eliminar la regla')
+  })
 })

@@ -43,11 +43,18 @@ const COLOR_OPTIONS: AccentColor[] = [
 ]
 
 function latestMonthKey(txs: Transaction[]): string {
-  const activity = txs.filter((t) => t.type !== 'transfer')
-  if (activity.length === 0) return today().slice(0, 7)
+  const currentDate = today()
+  const activity = txs.filter((t) => t.type !== 'transfer' && t.date <= currentDate)
+  if (activity.length === 0) return currentDate.slice(0, 7)
   return activity
     .reduce((latest, t) => (t.date > latest ? t.date : latest), activity[0].date)
     .slice(0, 7)
+}
+
+function formatRuleMeta(rule: Rule): string {
+  const fieldLabel = rule.field === 'merchant' ? 'Comercio' : 'Desc.'
+  const opLabel = rule.operator === 'startsWith' ? 'empieza con' : 'contiene'
+  return `${fieldLabel} · ${opLabel} · P${rule.priority}`
 }
 
 function amountInMonth(
@@ -563,7 +570,7 @@ export default function CategoriesPage() {
     )
   }
 
-  if (catQ.isError || txQ.isError || budQ.isError || rulesQ.isError) {
+  if (catQ.isError || txQ.isError || budQ.isError) {
     return (
       <div className="space-y-4 pb-6">
         <CategoriesTopBar />
@@ -728,10 +735,13 @@ export default function CategoriesPage() {
                           toggleRuleMut.reset()
                           toggleRuleMut.mutate(rule.id)
                         }}
-                        className="inline-flex min-h-[44px] items-center gap-1 pr-1"
-                        title={rule.isActive ? 'Pausar regla' : 'Activar regla'}
+                        className="inline-flex min-h-[44px] items-center gap-1.5 pr-1"
+                        title={`${rule.isActive ? 'Pausar regla' : 'Activar regla'} (${formatRuleMeta(rule)})`}
                       >
                         <span>{capitalize(rule.value)}</span>
+                        <span className="rounded-full bg-[var(--well)] px-2 py-0.5 text-[10px] font-medium">
+                          {formatRuleMeta(rule)}
+                        </span>
                         {!rule.isActive && <span className="text-[11px] font-normal">(pausa)</span>}
                       </button>
                       <button
@@ -824,35 +834,39 @@ export default function CategoriesPage() {
       <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
 
       {/* Live Rule Tester ("Prueba una compra") */}
-      <section className="rounded-[20px] bg-[var(--piz)] p-4 text-[var(--pizi)]">
-        <p className="font-semibold">Prueba una compra</p>
-        <input
-          type="text"
-          value={testQuery}
-          onChange={(e) => setTestQuery(e.target.value)}
-          aria-label="Comercio de prueba"
-          placeholder="Ej. Uber Eats"
-          className="my-2.5 h-12 w-full rounded-[14px] border-0 bg-[var(--surf)] px-3.5 text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
-        />
-        <p className="text-sm">
-          {!testQuery.trim()
-            ? 'Escribe un comercio y te digo dónde cae.'
-            : matchResult.status === 'match'
-              ? `Va en ${matchResult.category.name}${matchResult.kind === 'income' ? ' (ingreso)' : ''} porque dice “${matchResult.rule.value}”.`
-              : matchResult.status === 'ambiguous'
-                ? 'Hay más de una regla empatada. Se queda sin categoría hasta ajustar prioridad o texto.'
-                : 'Ninguna regla aplica. Se queda sin categoría.'}
-        </p>
-      </section>
+      {rulesQ.isError ? (
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-4 text-sm text-[var(--neg)]"
+        >
+          No se pudieron cargar las reglas. Aún puedes ver y editar tus categorías.
+        </div>
+      ) : (
+        <section className="rounded-[20px] bg-[var(--piz)] p-4 text-[var(--pizi)]">
+          <p className="font-semibold">Prueba una compra</p>
+          <input
+            type="text"
+            value={testQuery}
+            onChange={(e) => setTestQuery(e.target.value)}
+            aria-label="Comercio de prueba"
+            placeholder="Ej. Uber Eats"
+            className="my-2.5 h-12 w-full rounded-[14px] border-0 bg-[var(--surf)] px-3.5 text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+          />
+          <p className="text-sm">
+            {!testQuery.trim()
+              ? 'Escribe un comercio y te digo dónde cae.'
+              : matchResult.status === 'match'
+                ? `Va en ${matchResult.category.name}${matchResult.kind === 'income' ? ' (ingreso)' : ''} porque dice “${matchResult.rule.value}”.`
+                : matchResult.status === 'ambiguous'
+                  ? 'Hay más de una regla empatada. Se queda sin categoría hasta ajustar prioridad o texto.'
+                  : 'Ninguna regla aplica. Se queda sin categoría.'}
+          </p>
+        </section>
+      )}
 
       {toggleRuleMut.error && (
         <p role="alert" className="text-xs text-[var(--neg)]">
           No se pudo actualizar la regla. Intenta de nuevo.
-        </p>
-      )}
-      {deleteRuleMut.error && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
-          No se pudo eliminar la regla. Intenta de nuevo.
         </p>
       )}
 
@@ -919,9 +933,14 @@ export default function CategoriesPage() {
           <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-4 py-1">
             {orphanedRules.map((rule) => (
               <div key={rule.id} className="flex min-h-[54px] items-center justify-between gap-3">
-                <span className="truncate text-sm font-medium text-[var(--fg)]">
-                  «{rule.value}»
-                </span>
+                <div className="min-w-0">
+                  <span className="block truncate text-sm font-medium text-[var(--fg)]">
+                    «{rule.value}»
+                  </span>
+                  <span className="block text-[11px] text-[var(--mut)]">
+                    {formatRuleMeta(rule)}
+                  </span>
+                </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"

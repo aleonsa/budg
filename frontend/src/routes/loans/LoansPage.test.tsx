@@ -198,4 +198,29 @@ describe('LoansPage', () => {
       ),
     )
   })
+
+  it('caps slider at remaining balance below $1,000, allows exact payoff, propagates simulated date, and keeps Nuevo préstamo in detail (B2-7, B2-8, B2-9)', async () => {
+    const user = userEvent.setup()
+    const smallLoan: Loan = { ...loan, remainingCents: 85_050 }
+    vi.mocked(loanApi.get).mockResolvedValue({ loan: smallLoan, payments: [payment] })
+    renderPage('/loans/loan-1')
+
+    // B2-7: dragging to max settles exact $850.50 without exceeding debt
+    const slider = await screen.findByRole('slider', { name: 'Abono a capital' })
+    expect(screen.getByRole('button', { name: 'Nuevo préstamo' })).toBeInTheDocument()
+    fireEvent.change(slider, { target: { value: slider.getAttribute('max')! } })
+    const applyBtn = screen.getByRole('button', { name: 'Abonar $850.50' })
+    expect(applyBtn).toBeEnabled()
+
+    // B2-8: simulated date flows into the prepayment dialog
+    const simDate = screen.getByLabelText('Fecha de aportación')
+    fireEvent.change(simDate, { target: { value: '2027-03-15' } })
+    await user.click(applyBtn)
+
+    const dialog = screen.getByRole('dialog', { name: 'Aportación a capital' })
+    expect(within(dialog).getByLabelText('Monto aplicado íntegramente a capital')).toHaveValue(
+      850.5,
+    )
+    expect(within(dialog).getByLabelText('Fecha')).toHaveValue('2027-03-15')
+  })
 })

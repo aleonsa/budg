@@ -176,21 +176,36 @@ function circularDayDistance(dayA: number, dayB: number): number {
   return Math.min(diff, 31 - diff)
 }
 
-function addOneMonthClamped(isoDate: string): string {
-  const [year, month, day] = isoDate.split('-').map(Number)
-  const targetYear = month === 12 ? year + 1 : year
-  const targetMonth = month === 12 ? 1 : month + 1
+function addMonthsFromAnchor(
+  baseYear: number,
+  baseMonth: number,
+  anchorDay: number,
+  monthsToAdd: number,
+): { iso: string; day: number } {
+  const zeroIdx = baseMonth - 1 + monthsToAdd
+  const targetYear = baseYear + Math.floor(zeroIdx / 12)
+  const targetMonth = (((zeroIdx % 12) + 12) % 12) + 1
   const lastDay = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate()
-  const clampedDay = Math.min(day, lastDay)
-  return `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`
+  const day = Math.min(anchorDay, lastDay)
+  const iso = `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+  return { iso, day }
 }
 
 function computeNextMonthlyStartDate(latestDateStr: string, todayStr: string): string {
-  let next = addOneMonthClamped(latestDateStr)
-  while (next <= todayStr) {
-    next = addOneMonthClamped(next)
+  const [year, month, anchorDay] = latestDateStr.split('-').map(Number)
+  let k = 1
+  let next = addMonthsFromAnchor(year, month, anchorDay, k)
+  while (next.iso <= todayStr) {
+    k += 1
+    next = addMonthsFromAnchor(year, month, anchorDay, k)
   }
-  return next
+  if (next.day === anchorDay) return next.iso
+  if (latestDateStr < todayStr) return latestDateStr
+  while (next.day < anchorDay) {
+    k += 1
+    next = addMonthsFromAnchor(year, month, anchorDay, k)
+  }
+  return next.iso
 }
 
 function isInstallmentOrLoanTransaction(tx: Transaction, loanKeys: Set<string>): boolean {
@@ -333,6 +348,7 @@ export default function RecurringTransactionsPage() {
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
   const [toggleError, setToggleError] = useState<string | null>(null)
+  const [suggestionError, setSuggestionError] = useState<string | null>(null)
   const [dismissedKeys, setDismissedKeys] = useState<string[]>(readDismissedKeys)
   const [acceptedKeys, setAcceptedKeys] = useState<string[]>([])
 
@@ -368,9 +384,9 @@ export default function RecurringTransactionsPage() {
       id: string
       input: Parameters<typeof api.updateRecurringTransaction>[1]
     }) => api.updateRecurringTransaction(id, input),
-    onSuccess: () => {
+    onSuccess: async () => {
       setToggleError(null)
-      invalidateAfterUpdate()
+      await invalidateAfterUpdate()
     },
     onError: () => {
       setToggleError('No se pudo actualizar el estado de la suscripción.')
@@ -385,14 +401,16 @@ export default function RecurringTransactionsPage() {
   })
 
   function invalidateRecurringTransactions() {
-    queryClient.invalidateQueries({ queryKey: queryKeys.recurringTransactions })
+    return queryClient.invalidateQueries({ queryKey: queryKeys.recurringTransactions })
   }
 
   function invalidateAfterUpdate() {
-    invalidateRecurringTransactions()
-    queryClient.invalidateQueries({ queryKey: queryKeys.transactions })
-    queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+    return Promise.all([
+      invalidateRecurringTransactions(),
+      queryClient.invalidateQueries({ queryKey: queryKeys.transactions }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.accounts }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    ])
   }
 
   const isLoading = accountsQ.isLoading || categoriesQ.isLoading || recurringQ.isLoading
@@ -497,6 +515,7 @@ export default function RecurringTransactionsPage() {
   }
 
   const handleDismissSuggestion = (key: string) => {
+    setSuggestionError(null)
     const previous = dismissedKeys
     const next = [...new Set([...previous, key])]
     setDismissedKeys(next)
@@ -511,6 +530,7 @@ export default function RecurringTransactionsPage() {
 
   const handleAcceptSuggestion = (candidate: DetectedSuggestion) => {
     if (createMut.isPending) return
+    setSuggestionError(null)
     createMut.reset()
     createMut.mutate(
       {
@@ -528,6 +548,9 @@ export default function RecurringTransactionsPage() {
             prev.includes(candidate.key) ? prev : [...prev, candidate.key],
           )
           showToast(`Agregaste ${candidate.label}`)
+        },
+        onError: () => {
+          setSuggestionError('No se pudo agregar la suscripción. Intenta de nuevo.')
         },
       },
     )
@@ -833,15 +856,12 @@ export default function RecurringTransactionsPage() {
               const avatarBg = getAvatarBg(category, index)
               const isExpanded = expandedId === item.id
               const isToggling = togglingId === item.id
-              const subtitle = formatChargeSubtitle(item)
+              const effectiveActive = isToggling ? !item.isActive : item.isActive
+              const subtitle = formatChargeSubtitle({ ...item, isActive: effectiveActive })
               const metaParts = [item.merchant, accountName, category?.name].filter(Boolean)
 
               return (
-                <div
-                  key={item.id}
-                  className="transition-opacity duration-200 motion-reduce:transition-none"
-                  style={{ opacity: item.isActive ? 1 : 0.55 }}
-                >
+                <div key={item.id}>
                   <div className="flex min-h-[68px] items-center gap-3 py-2.5">
                     <button
                       type="button"
@@ -853,13 +873,17 @@ export default function RecurringTransactionsPage() {
                     >
                       <span
                         aria-hidden="true"
-                        className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-semibold text-white"
-                        style={{ backgroundColor: avatarBg }}
+                        className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-sm font-semibold text-white transition-opacity duration-200 motion-reduce:transition-none"
+                        style={{ backgroundColor: avatarBg, opacity: effectiveActive ? 1 : 0.5 }}
                       >
                         {getInitial(item)}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate font-semibold text-[var(--fg)]">
+                        <span
+                          className={`block truncate font-semibold ${
+                            effectiveActive ? 'text-[var(--fg)]' : 'text-[var(--mut)]'
+                          }`}
+                        >
                           {item.description}
                         </span>
                         <span className="block truncate text-xs text-[var(--mut)]">{subtitle}</span>
@@ -869,7 +893,11 @@ export default function RecurringTransactionsPage() {
                           </span>
                         )}
                       </span>
-                      <span className="shrink-0 font-semibold tabular-nums text-[var(--fg)]">
+                      <span
+                        className={`shrink-0 font-semibold tabular-nums ${
+                          effectiveActive ? 'text-[var(--fg)]' : 'text-[var(--mut)]'
+                        }`}
+                      >
                         {formatSubAmount(item.amount)}
                       </span>
                     </button>
@@ -877,22 +905,25 @@ export default function RecurringTransactionsPage() {
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={item.isActive}
+                      aria-checked={effectiveActive}
                       aria-label={item.description}
                       disabled={isToggling}
                       onClick={() => handleToggleActive(item)}
-                      className="grid h-11 w-[50px] shrink-0 place-items-center disabled:opacity-50"
+                      className="grid h-11 w-[50px] shrink-0 place-items-center disabled:opacity-60"
                     >
                       <span
-                        className="relative block h-[28px] w-[46px] rounded-full transition-colors duration-200 motion-reduce:transition-none"
-                        style={{
-                          backgroundColor: item.isActive ? 'var(--fg)' : 'var(--track)',
-                        }}
+                        className={`relative block h-[28px] w-[46px] rounded-full border transition-colors duration-200 motion-reduce:transition-none ${
+                          effectiveActive
+                            ? 'border-transparent bg-[var(--fg)]'
+                            : 'border-[var(--line)] bg-[var(--ctrl)]'
+                        }`}
                       >
                         <span
-                          className="absolute left-[3px] top-[3px] block h-[22px] w-[22px] rounded-full bg-[var(--inv)] transition-transform duration-200 motion-reduce:transition-none"
+                          className={`absolute left-[2px] top-[2px] block h-[22px] w-[22px] rounded-full transition-transform duration-200 motion-reduce:transition-none ${
+                            effectiveActive ? 'bg-[var(--inv)]' : 'bg-[var(--mut)]'
+                          }`}
                           style={{
-                            transform: `translateX(${item.isActive ? 18 : 0}px)`,
+                            transform: `translateX(${effectiveActive ? 18 : 0}px)`,
                           }}
                         />
                       </span>
@@ -954,6 +985,14 @@ export default function RecurringTransactionsPage() {
               Agregarla
             </button>
           </div>
+          {suggestionError && (
+            <p
+              role="alert"
+              className="mt-2.5 rounded-[12px] bg-[var(--surf)] px-3 py-2 text-xs font-medium text-[var(--neg)]"
+            >
+              {suggestionError}
+            </p>
+          )}
         </section>
       )}
 

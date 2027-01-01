@@ -98,33 +98,64 @@ interface CurvePreview {
   fastPayoffIso: string
 }
 
-function simulateBalanceCurve(loan: Loan, pending: LoanPayment[], extraCents: Cents): CurvePreview {
+function simulateBalanceCurve(
+  loan: Loan,
+  pending: LoanPayment[],
+  extraCents: Cents,
+  extraDate?: string,
+): CurvePreview {
   const monthlyRate = loan.annualRateBps / 10_000 / 12
   const quota = loan.monthlyPaymentCents
   const maxSteps = Math.max(pending.length, loan.termMonths, 1)
+  const delayMonths =
+    extraDate && extraDate > today() ? pending.filter((p) => p.dueDate < extraDate).length : 0
 
-  const run = (startBalance: Cents) => {
+  const run = (startBalance: Cents, applyExtraAfterMonths?: number) => {
     const balances: Cents[] = [startBalance]
     let balance = startBalance
     let totalInterest = 0
+    let applied = applyExtraAfterMonths === undefined
+    let step = 0
     while (balance > 0 && balances.length <= maxSteps + 12) {
+      if (!applied && step === applyExtraAfterMonths) {
+        balance = Math.max(0, balance - Math.max(0, extraCents))
+        applied = true
+        if (balance === 0) {
+          if (step === 0) balances[0] = 0
+          else balances[balances.length - 1] = 0
+          break
+        }
+        if (step === 0) balances[0] = balance
+      }
       const interest = Math.round(balance * monthlyRate)
       const payment = Math.min(balance + interest, quota > interest ? quota : balance + interest)
       const principalPaid = Math.max(1, payment - interest)
       totalInterest += interest
       balance = Math.max(0, balance - principalPaid)
+      step += 1
+      if (!applied && step === applyExtraAfterMonths) {
+        balance = Math.max(0, balance - Math.max(0, extraCents))
+        applied = true
+      }
       balances.push(balance)
     }
     return { balances, totalInterest, months: balances.length - 1 }
   }
 
   const base = run(loan.remainingCents)
-  const fast = run(Math.max(0, loan.remainingCents - Math.max(0, extraCents)))
+  const fast =
+    extraCents > 0
+      ? run(loan.remainingCents, delayMonths)
+      : { balances: base.balances, totalInterest: base.totalInterest, months: base.months }
   const startIso = pending[0]?.dueDate ?? today()
   const basePayoffIso =
     pending[pending.length - 1]?.dueDate ?? addMonthsIso(startIso, Math.max(0, base.months - 1))
   const fastPayoffIso =
-    fast.months <= 0 ? today() : addMonthsIso(startIso, Math.max(0, fast.months - 1))
+    fast.months <= 0
+      ? extraDate && extraDate > today()
+        ? extraDate
+        : today()
+      : addMonthsIso(startIso, Math.max(0, fast.months - 1))
 
   return {
     baseBalances: base.balances,
@@ -304,7 +335,12 @@ export default function LoansPage() {
     },
   })
 
-  function open(mode: Action, payment?: LoanPayment, prefillExtraCents?: Cents) {
+  function open(
+    mode: Action,
+    payment?: LoanPayment,
+    prefillExtraCents?: Cents,
+    prefillDate?: string,
+  ) {
     mutation.reset()
     setError('')
     operationKey.current = crypto.randomUUID()
@@ -319,6 +355,7 @@ export default function LoansPage() {
     if (mode === 'extra') {
       values.principal =
         prefillExtraCents && prefillExtraCents > 0 ? centsToInput(prefillExtraCents) : ''
+      if (prefillDate) values.date = prefillDate
     }
     if (payment) {
       values.principal = centsToInput(payment.principalCents)
@@ -417,7 +454,7 @@ export default function LoansPage() {
         title={loan?.description ?? 'Préstamos'}
         backTo={loanId ? '/loans' : '/more'}
         mobileOnlyBack={!loanId}
-        onCreate={!loanId ? () => open('create') : undefined}
+        onCreate={() => open('create')}
       />
 
       {(listQ.isLoading || (loanId && detailQ.isLoading)) && (
@@ -529,7 +566,9 @@ export default function LoansPage() {
               key={`${loan.id}-${loan.remainingCents}-${pending.length}`}
               loan={loan}
               pending={pending}
-              onApplyExtra={(amountCents) => open('extra', undefined, amountCents)}
+              onApplyExtra={(amountCents, simulatedDate) =>
+                open('extra', undefined, amountCents, simulatedDate)
+              }
             />
           )}
 
@@ -895,17 +934,13 @@ function LoanCalculator({
 }: {
   loan: Loan
   pending: LoanPayment[]
-  onApplyExtra: (amountCents: Cents) => void
+  onApplyExtra: (amountCents: Cents, date: string) => void
 }) {
-  const maxSliderPesos = Math.max(
-    1_000,
-    Math.min(
-      Math.round(loan.remainingCents / 100),
-      Math.max(80_000, Math.round(loan.remainingCents / 100)),
-    ),
-  )
-  const stepPesos = maxSliderPesos >= 10_000 ? 1_000 : 100
-  const [sliderPesos, setSliderPesos] = useState(0)
+  const exactMaxPesos = Math.max(1, Math.ceil(loan.remainingCents / 100))
+  const stepPesos =
+    exactMaxPesos >= 10_000 ? 1_000 : exactMaxPesos >= 1_000 ? 100 : Math.min(100, exactMaxPesos)
+  const maxSliderPesos = Math.ceil(exactMaxPesos / stepPesos) * stepPesos
+  const [sliderCents, setSliderCents] = useState<Cents>(0)
   const [amount, setAmount] = useState('')
   const [date, setDate] = useState(today)
 
@@ -914,11 +949,11 @@ function LoanCalculator({
   })
 
   const typedCents = Number.isFinite(Number(amount)) && Number(amount) > 0 ? toCents(amount) : 0
-  const activeExtraCents = typedCents > 0 ? typedCents : sliderPesos * 100
+  const activeExtraCents = typedCents > 0 ? typedCents : sliderCents
 
   const preview = useMemo(
-    () => simulateBalanceCurve(loan, pending, activeExtraCents),
-    [loan, pending, activeExtraCents],
+    () => simulateBalanceCurve(loan, pending, activeExtraCents, date),
+    [loan, pending, activeExtraCents, date],
   )
 
   const backendData = simulation.data
@@ -928,10 +963,13 @@ function LoanCalculator({
     : preview.interestSavedCents
   const effectivePayoffIso = backendData ? backendData.newPayoffDate : preview.fastPayoffIso
 
+  const isFutureExtraDate = date > today()
   const fastCurveBalances =
     backendData && backendData.schedule.length > 0
       ? [
-          Math.max(0, loan.remainingCents - activeExtraCents),
+          isFutureExtraDate
+            ? loan.remainingCents
+            : Math.max(0, loan.remainingCents - activeExtraCents),
           ...backendData.schedule.map((row) => row.remainingCents),
         ]
       : preview.fastBalances
@@ -991,12 +1029,28 @@ function LoanCalculator({
         min={0}
         max={maxSliderPesos}
         step={stepPesos}
-        value={Math.min(maxSliderPesos, Math.round(activeExtraCents / 100))}
+        value={
+          activeExtraCents >= loan.remainingCents
+            ? maxSliderPesos
+            : Math.min(maxSliderPesos, Math.round(activeExtraCents / 100))
+        }
         aria-label="Abono a capital"
         onChange={(e) => {
-          const pesos = Number(e.target.value)
-          setSliderPesos(pesos)
-          setAmount(pesos > 0 ? String(pesos) : '')
+          const rawPesos = Number(e.target.value)
+          const nextCents =
+            rawPesos <= 0
+              ? 0
+              : rawPesos >= exactMaxPesos
+                ? loan.remainingCents
+                : Math.min(loan.remainingCents, rawPesos * 100)
+          setSliderCents(nextCents)
+          setAmount(
+            nextCents > 0
+              ? nextCents % 100 === 0
+                ? String(nextCents / 100)
+                : centsToInput(nextCents)
+              : '',
+          )
           simulation.reset()
         }}
         className="block h-11 w-full cursor-pointer touch-pan-y accent-[var(--fg)]"
@@ -1026,7 +1080,7 @@ function LoanCalculator({
       <button
         type="button"
         disabled={activeExtraCents <= 0}
-        onClick={() => onApplyExtra(activeExtraCents)}
+        onClick={() => onApplyExtra(activeExtraCents, date)}
         className="mt-3.5 flex h-[52px] w-full items-center justify-center rounded-full bg-[var(--fg)] text-[15px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-45 motion-reduce:transition-none"
       >
         {activeExtraCents > 0
@@ -1049,7 +1103,11 @@ function LoanCalculator({
             onChange={(v) => {
               setAmount(v)
               const parsed = Number(v)
-              setSliderPesos(Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0)
+              setSliderCents(
+                Number.isFinite(parsed) && parsed > 0
+                  ? Math.min(loan.remainingCents, toCents(v))
+                  : 0,
+              )
               simulation.reset()
             }}
           />
