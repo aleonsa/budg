@@ -4,7 +4,6 @@ import {
   addDaysISO,
   computeCashFlowForecast,
   historicalDailyCashFlow,
-  projectLoanOccurrences,
   projectMSIOccurrences,
   projectRecurringOccurrences,
   sampleForecastTimeline,
@@ -494,20 +493,7 @@ describe('cash-flow-forecast', () => {
   })
 
   describe('45-day horizon, loans, and card statement events (B4-10)', () => {
-    it('projects active loan due dates and incorporates loan and card outflows over 45 days', () => {
-      const loanDates = projectLoanOccurrences(
-        {
-          status: 'active',
-          remainingCents: 1_000_000,
-          monthlyPaymentCents: 100_000,
-          startDate: '2026-01-13',
-          dayOfMonth: 13,
-        },
-        '2026-08-01',
-        '2026-09-15',
-      )
-      expect(loanDates).toEqual(['2026-08-13', '2026-09-13'])
-
+    it('incorporates loan and card outflows over 45 days including overdue items charged today', () => {
       const forecast = computeCashFlowForecast({
         accounts: [
           {

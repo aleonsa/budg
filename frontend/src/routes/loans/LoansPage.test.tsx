@@ -212,16 +212,16 @@ describe('LoansPage', () => {
     const applyBtn = screen.getByRole('button', { name: 'Abonar $850.50' })
     expect(applyBtn).toBeEnabled()
 
-    // B2-8: simulated date flows into the prepayment dialog
+    // M1: future simulated date must NOT carry over to the real prepayment dialog (defaults to today)
     const simDate = screen.getByLabelText('Fecha de aportación')
-    fireEvent.change(simDate, { target: { value: '2027-03-15' } })
+    fireEvent.change(simDate, { target: { value: '2099-03-15' } })
     await user.click(applyBtn)
 
     const dialog = screen.getByRole('dialog', { name: 'Aportación a capital' })
     expect(within(dialog).getByLabelText('Monto aplicado íntegramente a capital')).toHaveValue(
       850.5,
     )
-    expect(within(dialog).getByLabelText('Fecha')).toHaveValue('2027-03-15')
+    expect(within(dialog).getByLabelText('Fecha')).not.toHaveValue('2099-03-15')
   })
 
   it('shows a retryable error state when loan detail fails to load', async () => {

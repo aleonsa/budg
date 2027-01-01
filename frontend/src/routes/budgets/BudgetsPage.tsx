@@ -894,10 +894,6 @@ export default function BudgetsPage() {
                         setInlineErrorId(null)
                         setDraftLimits((prev) => ({ ...prev, [budget.id]: nextCents }))
                       }}
-                      onPointerUp={() => {
-                        const target = draftLimits[budget.id]
-                        if (target !== undefined) commitInlineLimit(budget, target)
-                      }}
                       className="block h-11 w-full cursor-pointer touch-pan-y accent-[var(--fg)] disabled:opacity-50"
                     />
 

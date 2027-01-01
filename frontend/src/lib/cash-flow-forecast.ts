@@ -218,42 +218,6 @@ function formatShortDateLabel(iso: string): string {
   })
 }
 
-/** Project upcoming monthly due dates of an active loan within [fromDate, toDate]. */
-export function projectLoanOccurrences(
-  loan: {
-    status: string
-    remainingCents: Cents
-    monthlyPaymentCents: Cents
-    startDate: string
-    dayOfMonth: number
-  },
-  fromDate: string,
-  toDate: string,
-): string[] {
-  if (loan.status !== 'active' || loan.remainingCents <= 0 || loan.monthlyPaymentCents <= 0) {
-    return []
-  }
-  const [startYear, startMonth] = parseISODateParts(loan.startDate)
-  const anchorDay = Math.max(1, Math.min(31, loan.dayOfMonth))
-  const occurrences: string[] = []
-  let k = 0
-  let cursor = addMonthsClamped(startYear, startMonth, anchorDay, k)
-  while (cursor < fromDate && k < 1200) {
-    k++
-    cursor = addMonthsClamped(startYear, startMonth, anchorDay, k)
-  }
-  let guard = 0
-  while (cursor <= toDate && guard < 120) {
-    if (cursor >= fromDate) {
-      occurrences.push(cursor)
-    }
-    k++
-    cursor = addMonthsClamped(startYear, startMonth, anchorDay, k)
-    guard++
-  }
-  return occurrences
-}
-
 /**
  * Computes deterministic cash flow forecast over 30, 45, 60, or 90 days.
  */

@@ -24,7 +24,6 @@ import {
   addDaysISO,
   computeCashFlowForecast,
   historicalDailyCashFlow,
-  projectLoanOccurrences,
   type ExtraScheduledEventInput,
 } from '@/lib/cash-flow-forecast'
 import { cn } from '@/lib/utils'
@@ -379,6 +378,16 @@ export default function StatsPage() {
   const msiQ = useMSIPurchases()
   const yieldsQ = useYieldReconciliations()
   const loansQ = useQuery({ queryKey: queryKeys.loans, queryFn: loanApi.list })
+  const activeLoans = useMemo(
+    () => (loansQ.data ?? []).filter((loan) => loan.status === 'active' && loan.remainingCents > 0),
+    [loansQ.data],
+  )
+  const loanDetailQueries = useQueries({
+    queries: activeLoans.map((loan) => ({
+      queryKey: [...queryKeys.loans, loan.id],
+      queryFn: () => loanApi.get(loan.id),
+    })),
+  })
   const activeCreditAccounts = useMemo(
     () => (accQ.data ?? []).filter((account) => account.isActive && account.type === 'credit'),
     [accQ.data],
@@ -539,41 +548,41 @@ export default function StatsPage() {
   // Cash flow forecast
   const recurring = recQ.data ?? []
   const msi = msiQ.data ?? []
-  const loans = loansQ.data ?? []
   const yieldReconciliations = yieldsQ.data ?? []
   const forecastEndDate = addDaysISO(currentDate, forecastHorizon)
   const extraScheduledEvents: ExtraScheduledEventInput[] = []
-  for (const loan of loans) {
-    if (loan.status !== 'active' || loan.remainingCents <= 0 || loan.monthlyPaymentCents <= 0) {
-      continue
-    }
-    const dueDates = projectLoanOccurrences(loan, currentDate, forecastEndDate)
-    for (const dueDate of dueDates) {
+  activeLoans.forEach((loan, index) => {
+    const payments = loanDetailQueries[index]?.data?.payments ?? []
+    for (const payment of payments) {
+      if (payment.status !== 'pending' || payment.totalCents <= 0) continue
+      const isOverdue = payment.dueDate < currentDate
+      const effectiveDate = isOverdue ? currentDate : payment.dueDate
+      if (effectiveDate > forecastEndDate) continue
       extraScheduledEvents.push({
-        date: dueDate,
+        date: effectiveDate,
         type: 'loan',
-        description: `Pagas ${loan.description}`,
+        description: isOverdue
+          ? `Pagas ${loan.description} (vencido)`
+          : `Pagas ${loan.description}`,
         merchant: loan.lender ?? null,
-        amountCents: Math.min(
-          loan.monthlyPaymentCents,
-          loan.remainingCents +
-            Math.round((loan.remainingCents * loan.annualRateBps) / 10_000 / 12),
-        ),
+        amountCents: payment.totalCents,
         accountId: loan.accountId,
       })
     }
-  }
+  })
   activeCreditAccounts.forEach((card, index) => {
     const statements = statementQueries[index]?.data ?? []
     for (const st of statements) {
       if (st.status === 'paid') continue
       const remaining = Math.max(0, st.statementBalance - st.paidAmount)
       if (remaining <= 0) continue
-      if (st.paymentDueDate < currentDate || st.paymentDueDate > forecastEndDate) continue
+      if (st.paymentDueDate > forecastEndDate) continue
+      const isOverdue = st.paymentDueDate < currentDate
+      const effectiveDate = isOverdue ? currentDate : st.paymentDueDate
       extraScheduledEvents.push({
-        date: st.paymentDueDate,
+        date: effectiveDate,
         type: 'card',
-        description: `Pagas ${card.name}`,
+        description: isOverdue ? `Pagas ${card.name} (vencido)` : `Pagas ${card.name}`,
         amountCents: remaining,
         accountId: card.id,
       })
@@ -583,6 +592,7 @@ export default function StatsPage() {
     recQ.isError ||
     msiQ.isError ||
     loansQ.isError ||
+    loanDetailQueries.some((query) => query.isError) ||
     statementQueries.some((query) => query.isError)
 
   const { dailyIncomeCents: dailyIncomeRate, dailyExpenseCents: dailyBurnRate } =

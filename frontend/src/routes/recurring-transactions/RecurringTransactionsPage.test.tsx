@@ -246,7 +246,8 @@ describe('RecurringTransactionsPage', () => {
           createdAt: date,
         }))
 
-      // Charged today on Jan 31 -> schedules Mar 31 (strictly after today, anchor day 31 preserved)
+      // M3 + R2-3: Charged today on Jan 31 -> creates on Feb 28 (does not skip February or double-charge today)
+      // and immediately realigns startDate to Jan 31 via PUT (includeToday=false keeps nextDate=Feb 28 and anchor=31)
       vi.setSystemTime(new Date(2026, 0, 31, 12))
       setQueries({
         transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
@@ -255,8 +256,16 @@ describe('RecurringTransactionsPage', () => {
       await user.click(screen.getByRole('button', { name: 'Agregarla' }))
       await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(1))
       expect(vi.mocked(api.createRecurringTransaction).mock.calls[0][0].startDate).toBe(
-        '2026-03-31',
+        '2026-02-28',
       )
+      await waitFor(() => expect(api.updateRecurringTransaction).toHaveBeenCalledTimes(1))
+      expect(vi.mocked(api.updateRecurringTransaction).mock.calls[0]).toEqual([
+        recurring.id,
+        expect.objectContaining({
+          startDate: '2026-01-31',
+          isActive: true,
+        }),
+      ])
       cleanup()
 
       // Charged Jan 31, today is Feb 5 -> sends Jan 31 so backend aligns nextDate=Feb 28 and keeps anchor 31

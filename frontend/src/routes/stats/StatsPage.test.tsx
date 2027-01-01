@@ -44,6 +44,7 @@ vi.mock('@/lib/api', () => ({
 vi.mock('@/lib/api/loans', () => ({
   loanApi: {
     list: vi.fn(),
+    get: vi.fn(),
   },
 }))
 
@@ -246,6 +247,22 @@ describe('StatsPage', () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 6, 20, 12))
     vi.mocked(loanApi.list).mockResolvedValue([])
+    vi.mocked(loanApi.get).mockResolvedValue({
+      loan: {
+        id: 'loan-default',
+        accountId: 'checking',
+        description: 'Préstamo',
+        principalCents: 0,
+        remainingCents: 0,
+        annualRateBps: 0,
+        monthlyPaymentCents: 0,
+        termMonths: 0,
+        dayOfMonth: 1,
+        startDate: '2026-01-01',
+        status: 'paid_off',
+      },
+      payments: [],
+    })
     vi.mocked(api.getCreditCardStatements).mockResolvedValue([])
     setQueries()
   })
@@ -919,41 +936,89 @@ describe('StatsPage', () => {
     expect(screen.getByText('Laptop Trabajo (3/12)')).toBeInTheDocument()
   })
 
-  it('includes active loan payments and pending card statement due dates in forecast scrubber (B4-10)', async () => {
-    vi.mocked(loanApi.list).mockResolvedValue([
-      {
-        id: 'loan-1',
-        accountId: 'checking',
-        description: 'Auto K4',
-        lender: 'Inbursa',
-        principalCents: 2_000_000,
-        remainingCents: 1_500_000,
-        annualRateBps: 1200,
-        monthlyPaymentCents: 50_000,
-        termMonths: 36,
-        dayOfMonth: 25,
-        startDate: '2026-01-25',
-        status: 'active',
-      },
-    ])
-    const pendingStatement: CreditCardStatement = {
-      id: 'st-1',
+  it('uses real pending loan schedule (no early-paid double count or phantom final installments) and charges overdue statements/loans today (A1, A2)', async () => {
+    const activeLoan = {
+      id: 'loan-1',
+      accountId: 'checking',
+      description: 'Auto K4',
+      lender: 'Inbursa',
+      principalCents: 2_000_000,
+      remainingCents: 100_000,
+      annualRateBps: 1200,
+      monthlyPaymentCents: 500_000,
+      termMonths: 36,
+      dayOfMonth: 25,
+      startDate: '2024-01-25',
+      status: 'active' as const,
+    }
+    vi.mocked(loanApi.list).mockResolvedValue([activeLoan])
+    // Today is 2026-07-20:
+    // - Jul 25 installment was ALREADY paid early (status: 'paid') -> must NOT appear
+    // - Only 1 final pending installment exists on Aug 25 for $1,005 -> must appear ONCE (not twice!)
+    // - Plus an overdue pending installment on Jul 10 -> must still be deducted today (A2)
+    vi.mocked(loanApi.get).mockResolvedValue({
+      loan: activeLoan,
+      payments: [
+        {
+          id: 'p-overdue',
+          loanId: 'loan-1',
+          sequence: 34,
+          dueDate: '2026-07-10',
+          principalCents: 40_000,
+          interestCents: 5_000,
+          totalCents: 45_000,
+          status: 'pending',
+          createdAt: '2026-07-01T00:00:00Z',
+        },
+        {
+          id: 'p-early-paid',
+          loanId: 'loan-1',
+          sequence: 35,
+          dueDate: '2026-07-25',
+          principalCents: 490_000,
+          interestCents: 10_000,
+          totalCents: 500_000,
+          paidAt: '2026-07-18',
+          status: 'paid',
+          createdAt: '2026-07-01T00:00:00Z',
+        },
+        {
+          id: 'p-final',
+          loanId: 'loan-1',
+          sequence: 36,
+          dueDate: '2026-08-25',
+          principalCents: 100_000,
+          interestCents: 500,
+          totalCents: 100_500,
+          status: 'pending',
+          createdAt: '2026-07-01T00:00:00Z',
+        },
+      ],
+    })
+    // Overdue unpaid statement (due 2026-07-15 < today 2026-07-20) must NOT vanish from forecast (A2)
+    const overdueStatement: CreditCardStatement = {
+      id: 'st-overdue',
       accountId: 'card',
-      cycleStartDate: '2026-06-15',
-      cycleEndDate: '2026-07-14',
-      paymentDueDate: '2026-08-03',
+      cycleStartDate: '2026-06-01',
+      cycleEndDate: '2026-06-30',
+      paymentDueDate: '2026-07-15',
       statementBalance: 40_000,
       paidAmount: 10_000,
-      status: 'partial',
-      confirmedAt: '2026-07-15T00:00:00Z',
+      status: 'overdue',
+      confirmedAt: '2026-07-01T00:00:00Z',
     }
-    vi.mocked(api.getCreditCardStatements).mockResolvedValue([pendingStatement])
+    vi.mocked(api.getCreditCardStatements).mockResolvedValue([overdueStatement])
     renderPage()
 
     await waitFor(() => {
-      expect(screen.getAllByText('Pagas Auto K4').length).toBeGreaterThanOrEqual(1)
-      expect(screen.getByText('Pagas Tarjeta Azul')).toBeInTheDocument()
+      expect(screen.getByText('Pagas Tarjeta Azul (vencido)')).toBeInTheDocument()
+      expect(screen.getByText('Pagas Auto K4 (vencido)')).toBeInTheDocument()
     })
+    // Early-paid Jul 25 installment must NOT be counted; exactly 3 scheduled events total:
+    // overdue loan ($450) + overdue card ($300) + 1 final loan installment ($1,005) = $1,755.00
+    expect(screen.getByText('Calendario de pagos (3)')).toBeInTheDocument()
+    expect(screen.getByText('Pagas Auto K4')).toBeInTheDocument()
+    expect(screen.getByText('-$1,755.00')).toBeInTheDocument()
   })
 
   it('detects liquidity risk and highlights negative minimum balance', () => {

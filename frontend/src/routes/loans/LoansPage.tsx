@@ -618,7 +618,12 @@ export default function LoansPage() {
                     loan={loan}
                     pending={pending}
                     onApplyExtra={(amountCents, simulatedDate) =>
-                      open('extra', undefined, amountCents, simulatedDate)
+                      open(
+                        'extra',
+                        undefined,
+                        amountCents,
+                        simulatedDate > today() ? today() : simulatedDate,
+                      )
                     }
                   />
                 </div>

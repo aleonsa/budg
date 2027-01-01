@@ -198,7 +198,10 @@ function addMonthsFromAnchor(
   return { iso, day }
 }
 
-function computeNextMonthlyStartDate(latestDateStr: string, todayStr: string): string {
+function computeNextMonthlySchedule(
+  latestDateStr: string,
+  todayStr: string,
+): { initialStartDate: string; anchorStartDate?: string } {
   const [year, month, anchorDay] = latestDateStr.split('-').map(Number)
   let k = 1
   let next = addMonthsFromAnchor(year, month, anchorDay, k)
@@ -206,13 +209,12 @@ function computeNextMonthlyStartDate(latestDateStr: string, todayStr: string): s
     k += 1
     next = addMonthsFromAnchor(year, month, anchorDay, k)
   }
-  if (next.day === anchorDay) return next.iso
-  if (latestDateStr < todayStr) return latestDateStr
-  while (next.day < anchorDay) {
-    k += 1
-    next = addMonthsFromAnchor(year, month, anchorDay, k)
-  }
-  return next.iso
+  if (next.day === anchorDay) return { initialStartDate: next.iso }
+  if (latestDateStr < todayStr) return { initialStartDate: latestDateStr }
+  // Charged today on a month-end anchor (e.g. Jan 31 -> Feb 28):
+  // Create with next.iso (Feb 28) so today is not charged again and February is not skipped,
+  // then realign startDate to latestDateStr via PUT (includeToday=false keeps nextDate=Feb 28 and anchor=31).
+  return { initialStartDate: next.iso, anchorStartDate: latestDateStr }
 }
 
 function isInstallmentOrLoanTransaction(tx: Transaction, loanKeys: Set<string>): boolean {
@@ -368,6 +370,42 @@ export default function RecurringTransactionsPage() {
   const [startDate, setStartDate] = useState(today)
   const [isActive, setIsActive] = useState(true)
   const [showFormError, setShowFormError] = useState(false)
+
+  const acceptSuggestionMut = useMutation({
+    mutationFn: async (candidate: DetectedSuggestion) => {
+      const { initialStartDate, anchorStartDate } = computeNextMonthlySchedule(
+        candidate.startDate,
+        currentDate,
+      )
+      const baseInput = {
+        accountId: candidate.accountId,
+        categoryId: candidate.categoryId,
+        description: candidate.label,
+        merchant: candidate.merchant,
+        amount: candidate.amount,
+        frequency: 'monthly' as const,
+      }
+      const created = await api.createRecurringTransaction({
+        ...baseInput,
+        startDate: initialStartDate,
+      })
+      if (anchorStartDate) {
+        try {
+          await api.updateRecurringTransaction(created.id, {
+            ...baseInput,
+            startDate: anchorStartDate,
+            isActive: true,
+          })
+        } catch {
+          // Template is already created for next month without skipping it
+        }
+      }
+      return created
+    },
+    onSuccess: async () => {
+      await invalidateRecurringTransactions()
+    },
+  })
 
   const createMut = useMutation({
     mutationFn: api.createRecurringTransaction,
@@ -536,31 +574,18 @@ export default function RecurringTransactionsPage() {
   }
 
   const handleAcceptSuggestion = (candidate: DetectedSuggestion) => {
-    if (createMut.isPending) return
+    if (acceptSuggestionMut.isPending) return
     setSuggestionError(null)
-    createMut.reset()
-    createMut.mutate(
-      {
-        accountId: candidate.accountId,
-        categoryId: candidate.categoryId,
-        description: candidate.label,
-        merchant: candidate.merchant,
-        amount: candidate.amount,
-        frequency: 'monthly',
-        startDate: computeNextMonthlyStartDate(candidate.startDate, currentDate),
+    acceptSuggestionMut.reset()
+    acceptSuggestionMut.mutate(candidate, {
+      onSuccess: () => {
+        setAcceptedKeys((prev) => (prev.includes(candidate.key) ? prev : [...prev, candidate.key]))
+        showToast(`Agregaste ${candidate.label}`)
       },
-      {
-        onSuccess: () => {
-          setAcceptedKeys((prev) =>
-            prev.includes(candidate.key) ? prev : [...prev, candidate.key],
-          )
-          showToast(`Agregaste ${candidate.label}`)
-        },
-        onError: () => {
-          setSuggestionError('No se pudo agregar la suscripción. Intenta de nuevo.')
-        },
+      onError: () => {
+        setSuggestionError('No se pudo agregar la suscripción. Intenta de nuevo.')
       },
-    )
+    })
   }
 
   const handleSubmit = () => {
@@ -1023,7 +1048,7 @@ export default function RecurringTransactionsPage() {
             </button>
             <button
               type="button"
-              disabled={createMut.isPending}
+              disabled={acceptSuggestionMut.isPending}
               onClick={() => handleAcceptSuggestion(suggestion)}
               className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--fg)] text-[14px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-50 motion-reduce:transition-none"
             >

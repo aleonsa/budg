@@ -252,13 +252,20 @@ describe('BudgetsPage', () => {
     fireEvent.change(slider, { target: { value: '6000' } })
     expect(api.updateBudget).not.toHaveBeenCalled()
 
+    // M2: releasing pointer on slider must NOT save without clicking Guardar
     fireEvent.pointerUp(slider)
+    await flushMutation()
+    expect(api.updateBudget).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar $6,000' }))
     await flushMutation()
     expect(api.updateBudget).toHaveBeenCalledWith('super-budget', { amount: 600_000 })
 
-    // Clicking pace suggestion loads draft for explicit confirmation (B1-6)
+    // Clicking pace suggestion loads draft; touching/releasing slider still must NOT save (M2)
     const suggestionButton = screen.getByRole('button', { name: /Usar \$[\d,]+, según tu ritmo/ })
     fireEvent.click(suggestionButton)
+    fireEvent.pointerUp(slider)
+    await flushMutation()
     expect(api.updateBudget).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: /Guardar \$[\d,]+/ }))
     await flushMutation()
