@@ -840,70 +840,154 @@ describe('CaptureSheet', () => {
     }
   })
 
-  it('prefills transfer amount, date, and unambiguous accounts from initialText without guessing ambiguous accounts', async () => {
+  it('79-opus B1: resolves transfer accounts in any order without guessing defaults or hiding ambiguous dates', async () => {
     const user = userEvent.setup()
-    const accountsWithSavings: Account[] = [
-      ...ACCOUNTS,
-      {
-        id: 'acc-savings',
-        name: 'Ahorro Nu',
-        type: 'debit',
-        institution: 'Nu',
-        last4: '1177',
-        currency: 'MXN',
-        balance: 5_000_000,
-        annualYieldBps: 900,
-        isActive: true,
-      },
-    ]
+    const nu: Account = {
+      id: 'acc-nu',
+      name: 'Nu',
+      type: 'debit',
+      institution: 'Nu',
+      last4: '1177',
+      currency: 'MXN',
+      balance: 500_000,
+      annualYieldBps: 900,
+      isActive: true,
+    }
+    const bbva: Account = {
+      id: 'acc-bbva',
+      name: 'BBVA',
+      type: 'debit',
+      institution: 'BBVA',
+      last4: '4021',
+      currency: 'MXN',
+      balance: 1_000_000,
+      isActive: true,
+    }
+    const hsbc: Account = {
+      id: 'acc-hsbc',
+      name: 'HSBC',
+      type: 'debit',
+      institution: 'HSBC',
+      last4: '9988',
+      currency: 'MXN',
+      balance: 800_000,
+      isActive: true,
+    }
 
-    // 1. Unambiguous origin + destination + amount + date
-    const first = renderSheet({
+    // 1. Reversed order ("a nu de bbva" and "a nu desde bbva") must NEVER invert to nu -> bbva
+    for (const phrase of ['moví 500 a nu de bbva', 'moví 500 a nu desde bbva']) {
+      const reversed = renderSheet({
+        initialType: 'transfer',
+        initialText: phrase,
+        accounts: [nu, bbva],
+        transactions: [],
+      })
+      expect(screen.getByLabelText('Cuenta origen')).toHaveValue('acc-bbva')
+      expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-nu')
+      await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+      expect(reversed.onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'transfer',
+          amount: 50_000,
+          accountId: 'acc-bbva',
+          transferToAccountId: 'acc-nu',
+        }),
+      )
+      reversed.unmount()
+    }
+
+    // 2. Origin only ("moví 500 de bbva"): fills origin=BBVA, leaves destination empty and blocks Guardar
+    const originOnly = renderSheet({
       initialType: 'transfer',
-      initialText: 'transferí 5000 de ahorro a débito ayer',
-      accounts: accountsWithSavings,
+      initialText: 'moví 500 de bbva',
+      accounts: [nu, bbva],
       transactions: [],
     })
-    expect((screen.getByLabelText('Cuenta origen') as HTMLSelectElement).value).toBe('acc-savings')
-    expect((screen.getByLabelText('Cuenta destino') as HTMLSelectElement).value).toBe('acc-debit')
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('acc-bbva')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('')
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+    expect(originOnly.onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Selecciona una cuenta de destino.')).toBeInTheDocument()
+    originOnly.unmount()
 
-    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($5,000.00)' }))
-    expect(first.onSubmit).toHaveBeenCalledWith(
+    // 3. Leading "de 500" ("transferencia de 500 de bbva a nu"): strips amount first, resolves BBVA -> Nu (NOT default HSBC)
+    const leadingDeAmount = renderSheet({
+      initialType: 'transfer',
+      initialText: 'transferencia de 500 de bbva a nu',
+      accounts: [hsbc, nu, bbva],
+      transactions: [],
+    })
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('acc-bbva')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-nu')
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+    expect(leadingDeAmount.onSubmit).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'transfer',
-        amount: 500_000,
-        accountId: 'acc-savings',
-        transferToAccountId: 'acc-debit',
+        amount: 50_000,
+        accountId: 'acc-bbva',
+        transferToAccountId: 'acc-nu',
       }),
     )
-    expect(first.onSubmit.mock.calls[0][0].date).not.toBe(today())
-    first.unmount()
+    leadingDeAmount.unmount()
 
-    // 2. Ambiguous account name ("bbva" matches two accounts): prefills amount, does NOT guess destination
-    const ambiguousAccounts: Account[] = [
-      ACCOUNTS[0], // Débito BBVA (default origin)
-      accountsWithSavings[2], // Ahorro Nu (default destination)
-      {
-        ...ACCOUNTS[1],
-        id: 'acc-bbva-2',
-        name: 'BBVA Platino',
-        institution: 'BBVA',
-      },
-    ]
-    const second = renderSheet({
+    // 4. Unknown account ("transferí 500 de banorte a nu"): leaves origin empty (NOT HSBC) and blocks Guardar
+    const unknownOrigin = renderSheet({
+      initialType: 'transfer',
+      initialText: 'transferí 500 de banorte a nu',
+      accounts: [hsbc, nu, bbva],
+      transactions: [],
+    })
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-nu')
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+    expect(unknownOrigin.onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Confirma la cuenta de origen antes de guardar.')).toBeInTheDocument()
+    unknownOrigin.unmount()
+
+    // 5. Unrecognized date ("el viernes" / "el 15"): still resolves BBVA -> Nu, does NOT silently accept today, and blocks Guardar until date chosen
+    for (const phrase of [
+      'transferí 500 de bbva a nu el viernes',
+      'transferí 500 de bbva a nu el 15',
+    ]) {
+      const badDate = renderSheet({
+        initialType: 'transfer',
+        initialText: phrase,
+        accounts: [hsbc, nu, bbva],
+        transactions: [],
+      })
+      expect(screen.getByLabelText('Cuenta origen')).toHaveValue('acc-bbva')
+      expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-nu')
+      expect(screen.getByRole('button', { name: 'Elige fecha' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+      expect(badDate.onSubmit).not.toHaveBeenCalled()
+      expect(screen.getByText(/No se entendió la fecha del texto/i)).toBeInTheDocument()
+      badDate.unmount()
+    }
+
+    // 6. Ambiguous destination ("transferí 2500 a bbva" with 2 BBVA accounts): prefills amount, leaves BOTH empty, blocks Guardar
+    const bbvaDebit: Account = {
+      ...bbva,
+      id: 'acc-bbva-debit',
+      name: 'Débito BBVA',
+    }
+    const bbvaPlatino: Account = {
+      ...bbva,
+      id: 'acc-bbva-2',
+      name: 'BBVA Platino',
+      last4: '5555',
+    }
+    const ambiguous = renderSheet({
       initialType: 'transfer',
       initialText: 'transferí 2500 a bbva',
-      accounts: ambiguousAccounts,
+      accounts: [bbvaDebit, nu, bbvaPlatino],
       transactions: [],
     })
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('')
     await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($2,500.00)' }))
-    expect(second.onSubmit).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'transfer',
-        amount: 250_000,
-        accountId: 'acc-debit',
-        transferToAccountId: 'acc-savings',
-      }),
-    )
+    expect(ambiguous.onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Selecciona una cuenta de origen.')).toBeInTheDocument()
+    expect(screen.getByText('Confirma la cuenta de destino antes de guardar.')).toBeInTheDocument()
+    ambiguous.unmount()
   })
 })

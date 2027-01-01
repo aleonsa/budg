@@ -63,7 +63,7 @@ function classifyQuickInput(raw: string, categories: readonly Category[]): Quick
     return 'question'
   }
 
-  if (/^(?:transferi|traspase|movi|transferencia|traspaso)\b/.test(norm)) {
+  if (/^(?:transferi|transfiere|traspase|traspasa|movi|pase|transferencia|traspaso)\b/.test(norm)) {
     return 'transfer'
   }
 
