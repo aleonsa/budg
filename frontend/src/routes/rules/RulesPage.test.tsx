@@ -190,12 +190,15 @@ describe('RulesPage (unified route)', () => {
     await waitFor(() => expect(api.toggleRule).toHaveBeenCalledWith('uber-rule'))
   })
 
-  it('announces rules query failure while keeping categories visible and editable (B4-13)', () => {
+  it('announces rules query failure with retry while keeping categories visible and editable (B4-13)', async () => {
+    const user = userEvent.setup()
+    const refetch = vi.fn()
     vi.mocked(useRules).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
-    } as ReturnType<typeof useRules>)
+      refetch,
+    } as unknown as ReturnType<typeof useRules>)
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent(
@@ -203,6 +206,8 @@ describe('RulesPage (unified route)', () => {
     )
     expect(screen.getByText('Transporte')).toBeInTheDocument()
     expect(screen.getByText('Comida')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
   })
 
   it('shows loading state while rules are pending', () => {
@@ -224,10 +229,13 @@ describe('RulesPage (unified route)', () => {
     await user.click(screen.getByRole('button', { name: 'Regla avanzada' }))
     const dialog = screen.getByRole('dialog', { name: 'Crear regla' })
 
-    // Blank value does not submit
+    // Blank value does not submit and announces validation error
     await user.type(within(dialog).getByRole('textbox', { name: 'Valor' }), '   ')
     await user.click(within(dialog).getByRole('button', { name: 'Crear' }))
     expect(api.createRule).not.toHaveBeenCalled()
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(
+      'Ingresa un valor y elige una categoría destino.',
+    )
 
     // Missing category does not submit
     await user.clear(within(dialog).getByRole('textbox', { name: 'Valor' }))

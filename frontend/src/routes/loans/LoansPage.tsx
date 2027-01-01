@@ -179,6 +179,14 @@ function buildSvgPath(balances: Cents[], totalMonths: number, maxBalance: Cents)
     .join(' ')
 }
 
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
+
 function Field({
   name,
   label,
@@ -193,11 +201,14 @@ function Field({
   onChange: (value: string) => void
 }) {
   return (
-    <div className="space-y-1">
-      <Label htmlFor={`loan-${name}`}>{label}</Label>
+    <div className="space-y-1.5">
+      <Label htmlFor={`loan-${name}`} className={FIELD_LABEL_CLASS}>
+        {label}
+      </Label>
       <Input
         id={`loan-${name}`}
         type={type}
+        className={FIELD_INPUT_CLASS}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         step={type === 'number' ? '0.01' : undefined}
@@ -433,8 +444,7 @@ export default function LoansPage() {
     />
   )
 
-  const selectClass =
-    'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]'
+  const selectClass = FIELD_SELECT_CLASS
 
   const latestHistory = [...payments]
     .filter((p) => p.status !== 'pending')
@@ -458,30 +468,61 @@ export default function LoansPage() {
       />
 
       {(listQ.isLoading || (loanId && detailQ.isLoading)) && (
-        <div className="space-y-2.5">
+        <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
-          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)]" />
-          <div className="h-44 animate-pulse rounded-[20px] bg-[var(--surf)]" />
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-44 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       )}
 
       {(listQ.isError || detailQ.isError || accountsQ.isError) && (
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar los préstamos o cuentas.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar los préstamos o cuentas.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (listQ.isError) void listQ.refetch?.()
+              if (detailQ.isError) void detailQ.refetch?.()
+              if (accountsQ.isError) void accountsQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
+      )}
+
+      {loanId && !detailQ.isLoading && !detailQ.isError && !loan && (
+        <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
+          title="Préstamo no encontrado"
+          description="El préstamo solicitado no existe o fue eliminado."
+          action={
+            <Link
+              to="/loans"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--fg)] px-6 text-sm font-semibold text-[var(--inv)]"
+            >
+              Ver préstamos
+            </Link>
+          }
+        />
       )}
 
       {!loanId && !listQ.isLoading && !listQ.isError && (
         <div className="space-y-3">
           {listQ.data?.length === 0 ? (
             <EmptyState
+              className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
               title="Sin préstamos registrados"
               description="Agrega tu financiamiento para generar tabla de amortización."
               action={
-                <Button size="lg" className="rounded-full" onClick={() => open('create')}>
+                <Button
+                  size="lg"
+                  className="min-h-[44px] rounded-full px-6"
+                  onClick={() => open('create')}
+                >
                   Nuevo préstamo
                 </Button>
               }
@@ -797,9 +838,8 @@ export default function LoansPage() {
       >
         <div className="space-y-3">
           {action === 'create' && (
-            <Button
-              variant="outline"
-              size="sm"
+            <button
+              type="button"
               onClick={() =>
                 setFields((f) => ({
                   ...f,
@@ -813,16 +853,21 @@ export default function LoansPage() {
                   day: '13',
                 }))
               }
+              className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
             >
               Usar cotización K4
-            </Button>
+            </button>
           )}
           {(action === 'create' || action === 'edit') && (
             <>
-              {field('description', 'Nombre')}
-              {field('lender', 'Financiera')}
-              <div className="space-y-1">
-                <Label htmlFor="loan-account">Cuenta de pago (débito MXN)</Label>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {field('description', 'Nombre')}
+                {field('lender', 'Financiera')}
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="loan-account" className={FIELD_LABEL_CLASS}>
+                  Cuenta de pago (débito MXN)
+                </Label>
                 <select
                   id="loan-account"
                   className={selectClass}
@@ -838,7 +883,7 @@ export default function LoansPage() {
                 </select>
               </div>
               {!accounts.length && (
-                <p className="text-xs text-[var(--mut)]">
+                <p className="rounded-[12px] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--mut)]">
                   Activa seguimiento de saldo en una cuenta débito MXN.
                 </p>
               )}
@@ -846,16 +891,20 @@ export default function LoansPage() {
           )}
           {action === 'create' && (
             <>
-              {field('principal', 'Capital inicial (MXN)', 'number')}
+              <div className="grid grid-cols-2 gap-2.5">
+                {field('principal', 'Capital inicial (MXN)', 'number')}
+                {field('months', 'Plazo (meses)', 'number')}
+              </div>
               {field(
                 'rate',
                 'Tasa anual nominal para cálculo (%; incluir IVA si aplica)',
                 'number',
               )}
-              {field('months', 'Plazo (meses)', 'number')}
-              {field('monthly', 'Pago mensual de capital + interés (MXN)', 'number')}
-              {field('day', 'Día de vencimiento', 'number')}
-              <p className="text-xs text-[var(--mut)]">
+              <div className="grid grid-cols-2 gap-2.5">
+                {field('monthly', 'Pago mensual de capital + interés (MXN)', 'number')}
+                {field('day', 'Día de vencimiento', 'number')}
+              </div>
+              <p className="rounded-[12px] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--mut)]">
                 Cotización K4: $6,404.28 P&amp;I; el cobro del primer año incluye además $336.90 de
                 seguro de vida. Confirma mensualidad con financiera al pagar seguro auto al contado.
               </p>
@@ -869,8 +918,10 @@ export default function LoansPage() {
           {action === 'pay' && (
             <>
               {field('total', 'Total real cobrado (incluye seguros / otros cargos)', 'number')}
-              {field('principal', 'Capital aplicado', 'number')}
-              {field('interest', 'Interés con IVA aplicado', 'number')}
+              <div className="grid grid-cols-2 gap-2.5">
+                {field('principal', 'Capital aplicado', 'number')}
+                {field('interest', 'Interés con IVA aplicado', 'number')}
+              </div>
             </>
           )}
           {(action === 'extra' || action === 'reconcile') &&
@@ -882,8 +933,10 @@ export default function LoansPage() {
               'number',
             )}
           {(action === 'pay' || action === 'extra') && (
-            <div className="space-y-1">
-              <Label htmlFor="loan-category">Categoría del movimiento</Label>
+            <div className="space-y-1.5">
+              <Label htmlFor="loan-category" className={FIELD_LABEL_CLASS}>
+                Categoría del movimiento
+              </Label>
               <select
                 id="loan-category"
                 className={selectClass}
@@ -900,13 +953,13 @@ export default function LoansPage() {
             </div>
           )}
           {action === 'reconcile' && loan && (
-            <p className="text-sm tabular-nums text-[var(--fg)]">
+            <p className="rounded-[12px] bg-[var(--bg)] px-3 py-2 text-sm tabular-nums text-[var(--fg)]">
               Diferencia: {formatMoney(toCents(fields.principal || '0') - loan.remainingCents)}{' '}
               (saldo banco − Budg).
             </p>
           )}
           {(error || mutation.isError) && (
-            <p role="alert" className="text-sm text-[var(--neg)]">
+            <p role="alert" className={FORM_ALERT_CLASS}>
               {error || mutation.error?.message}
             </p>
           )}

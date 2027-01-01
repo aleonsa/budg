@@ -223,4 +223,21 @@ describe('LoansPage', () => {
     )
     expect(within(dialog).getByLabelText('Fecha')).toHaveValue('2027-03-15')
   })
+
+  it('shows a retryable error state when loan detail fails to load', async () => {
+    const user = userEvent.setup()
+    vi.mocked(loanApi.get)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({
+        loan,
+        payments: [payment],
+      })
+    renderPage('/loans/loan-1')
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'No se pudieron cargar los préstamos o cuentas.',
+    )
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(await screen.findByText('Te falta pagar')).toBeInTheDocument()
+  })
 })

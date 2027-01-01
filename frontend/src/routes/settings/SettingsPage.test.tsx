@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -155,16 +155,20 @@ describe('SettingsPage', () => {
     expect(creditBtn).toHaveAttribute('aria-pressed', 'true')
   })
 
-  it('handles accounts error gracefully without breaking theme or profile actions', async () => {
+  it('handles accounts error gracefully with retry without breaking theme or profile actions', async () => {
     const user = userEvent.setup()
+    const refetch = vi.fn()
     vi.mocked(useAccounts).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
-    } as ReturnType<typeof useAccounts>)
+      refetch,
+    } as unknown as ReturnType<typeof useAccounts>)
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las cuentas.')
+    await user.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
     await user.click(screen.getByRole('button', { name: 'Oscuro' }))
     expect(themeState.setTheme).toHaveBeenCalledWith('dark')
   })
@@ -264,15 +268,20 @@ describe('SettingsPage', () => {
     const createObjectURL = vi.fn(() => 'blob:mock')
     vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() })
 
+    const refetch = vi.fn()
     vi.mocked(useAccounts).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
-    } as ReturnType<typeof useAccounts>)
+      refetch,
+    } as unknown as ReturnType<typeof useAccounts>)
 
     renderPage()
     await user.click(screen.getByRole('button', { name: 'Exportar CSV' }))
     expect(screen.getByText(/No se pudieron cargar tus datos para exportar/)).toBeInTheDocument()
+    const dialog = screen.getByRole('dialog', { name: 'Exportar CSV' })
+    await user.click(within(dialog).getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
     await user.click(screen.getByRole('button', { name: 'Descargar CSV' }))
     expect(createObjectURL).not.toHaveBeenCalled()
 

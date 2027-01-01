@@ -25,6 +25,14 @@ const GOAL_TONES = [
   { soft: 'var(--cir)', ink: 'var(--ciri)', vivid: 'var(--cirv)' },
 ] as const
 
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
+
 const dateFormatter = new Intl.DateTimeFormat('es-MX', {
   day: 'numeric',
   month: 'short',
@@ -460,11 +468,21 @@ export default function GoalsPage() {
     return (
       <div className="space-y-4 pb-6">
         <GoalsTopBar />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar las metas. Intenta de nuevo.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar las metas. Intenta de nuevo.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (goalsQuery.isError) void goalsQuery.refetch?.()
+              if (accountsQuery.isError) void accountsQuery.refetch?.()
+              if (overviewQuery.isError) void overviewQuery.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -476,10 +494,11 @@ export default function GoalsPage() {
     return (
       <div className="space-y-4 pb-6">
         <GoalsTopBar onCreate={() => openGoalPanel()} />
-        <div className="space-y-2.5">
-          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)]" />
-          <div className="h-36 animate-pulse rounded-[22px] bg-[var(--surf)]" />
-          <div className="h-36 animate-pulse rounded-[22px] bg-[var(--surf)]" />
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-36 animate-pulse rounded-[22px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-36 animate-pulse rounded-[22px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       </div>
     )
@@ -511,10 +530,13 @@ export default function GoalsPage() {
       onSubmit={handleGoalSave}
     >
       <div className="space-y-1.5">
-        <Label htmlFor="goal-name">Nombre</Label>
+        <Label htmlFor="goal-name" className={FIELD_LABEL_CLASS}>
+          Nombre
+        </Label>
         <Input
           id="goal-name"
           placeholder="Ej. Fondo de emergencia"
+          className={FIELD_INPUT_CLASS}
           value={fName}
           onChange={(e) => setFName(e.target.value)}
           aria-invalid={goalNameInvalid || Boolean(activeGoalMutation.error) || undefined}
@@ -527,34 +549,39 @@ export default function GoalsPage() {
           }
         />
         {goalNameInvalid && (
-          <p id="goal-name-error" role="alert" className="text-xs text-[var(--neg)]">
+          <p id="goal-name-error" role="alert" className={FORM_ALERT_CLASS}>
             El nombre es obligatorio.
           </p>
         )}
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="goal-target">Objetivo</Label>
+        <Label htmlFor="goal-target" className={FIELD_LABEL_CLASS}>
+          Objetivo
+        </Label>
         <Input
           id="goal-target"
           placeholder="$0.00"
           inputMode="decimal"
+          className={FIELD_INPUT_CLASS}
           value={fTarget}
           onChange={(e) => setFTarget(e.target.value)}
           aria-invalid={goalTargetInvalid || undefined}
           aria-describedby={goalTargetInvalid ? 'goal-target-error' : undefined}
         />
         {goalTargetInvalid && (
-          <p id="goal-target-error" role="alert" className="text-xs text-[var(--neg)]">
+          <p id="goal-target-error" role="alert" className={FORM_ALERT_CLASS}>
             El objetivo debe ser mayor que cero.
           </p>
         )}
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="goal-account">Cuenta vinculada</Label>
+          <Label htmlFor="goal-account" className={FIELD_LABEL_CLASS}>
+            Cuenta vinculada
+          </Label>
           <select
             id="goal-account"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={fAccount}
             onChange={(e) => setFAccount(e.target.value)}
           >
@@ -567,17 +594,20 @@ export default function GoalsPage() {
           </select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="goal-date">Fecha objetivo</Label>
+          <Label htmlFor="goal-date" className={FIELD_LABEL_CLASS}>
+            Fecha objetivo
+          </Label>
           <Input
             id="goal-date"
             type="date"
+            className={FIELD_INPUT_CLASS}
             value={fDate}
             onChange={(e) => setFDate(e.target.value)}
           />
         </div>
       </div>
       {activeGoalMutation.error && (
-        <p id="goal-save-error" role="alert" className="text-xs text-[var(--neg)]">
+        <p id="goal-save-error" role="alert" className={FORM_ALERT_CLASS}>
           No se pudo {editingGoal ? 'actualizar' : 'crear'} la meta. Intenta de nuevo.
         </p>
       )}
@@ -589,10 +619,15 @@ export default function GoalsPage() {
       <div className="space-y-4 pb-6">
         <GoalsTopBar onCreate={() => openGoalPanel()} />
         <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Sin metas activas"
           description="Define una meta de ahorro para trackear tu progreso."
           action={
-            <Button size="lg" className="rounded-full" onClick={() => openGoalPanel()}>
+            <Button
+              size="lg"
+              className="min-h-[44px] rounded-full px-6"
+              onClick={() => openGoalPanel()}
+            >
               Crear meta
             </Button>
           }
@@ -1204,7 +1239,7 @@ export default function GoalsPage() {
         }}
       >
         {deleteMut.error && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             No se pudo eliminar la meta. Intenta de nuevo.
           </p>
         )}
@@ -1220,7 +1255,9 @@ export default function GoalsPage() {
         onSubmit={handleManage}
       >
         <div className="space-y-1.5">
-          <Label htmlFor="goal-manage-mode">Operación</Label>
+          <Label htmlFor="goal-manage-mode" className={FIELD_LABEL_CLASS}>
+            Operación
+          </Label>
           <select
             id="goal-manage-mode"
             value={manageMode}
@@ -1228,7 +1265,7 @@ export default function GoalsPage() {
               setManageMode(event.target.value as typeof manageMode)
               setManageOperationId(crypto.randomUUID())
             }}
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
           >
             <option value="assign">Asignar saldo existente</option>
             <option value="release">Liberar saldo</option>
@@ -1237,32 +1274,40 @@ export default function GoalsPage() {
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
-            <Label htmlFor="goal-manage-amount">Monto</Label>
+            <Label htmlFor="goal-manage-amount" className={FIELD_LABEL_CLASS}>
+              Monto
+            </Label>
             <Input
               id="goal-manage-amount"
               placeholder="$0.00"
               inputMode="decimal"
+              className={FIELD_INPUT_CLASS}
               value={fManageAmount}
               onChange={(event) => setFManageAmount(event.target.value)}
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="goal-manage-date">Fecha</Label>
+            <Label htmlFor="goal-manage-date" className={FIELD_LABEL_CLASS}>
+              Fecha
+            </Label>
             <Input
               id="goal-manage-date"
               type="date"
+              className={FIELD_INPUT_CLASS}
               value={fManageDate}
               onChange={(event) => setFManageDate(event.target.value)}
             />
           </div>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="goal-manage-account">Cuenta de ahorro</Label>
+          <Label htmlFor="goal-manage-account" className={FIELD_LABEL_CLASS}>
+            Cuenta de ahorro
+          </Label>
           <select
             id="goal-manage-account"
             value={fManageAccount}
             onChange={(event) => setFManageAccount(event.target.value)}
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
           >
             <option value="">Selecciona</option>
             {savingsEligibleAccounts.map((account) => (
@@ -1274,12 +1319,14 @@ export default function GoalsPage() {
         </div>
         {manageMode === 'reallocate' && (
           <div className="space-y-1.5">
-            <Label htmlFor="goal-manage-target">Meta destino</Label>
+            <Label htmlFor="goal-manage-target" className={FIELD_LABEL_CLASS}>
+              Meta destino
+            </Label>
             <select
               id="goal-manage-target"
               value={fManageTarget}
               onChange={(event) => setFManageTarget(event.target.value)}
-              className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+              className={FIELD_SELECT_CLASS}
             >
               {goals
                 .filter((goal) => goal.id !== managingGoal?.id)
@@ -1292,12 +1339,12 @@ export default function GoalsPage() {
           </div>
         )}
         {showManageErrors && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             Completa cuenta, monto, fecha y meta destino cuando aplique.
           </p>
         )}
         {manageMut.error && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             No se pudo actualizar la asignación. Revisa el saldo disponible.
           </p>
         )}
@@ -1314,11 +1361,14 @@ export default function GoalsPage() {
       >
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
-            <Label htmlFor="goal-save-amount">Monto</Label>
+            <Label htmlFor="goal-save-amount" className={FIELD_LABEL_CLASS}>
+              Monto
+            </Label>
             <Input
               id="goal-save-amount"
               placeholder="$0.00"
               inputMode="decimal"
+              className={FIELD_INPUT_CLASS}
               value={fSaveAmount}
               onChange={(event) => setFSaveAmount(event.target.value)}
               aria-invalid={showSaveErrors && toCents(fSaveAmount) <= 0 ? true : undefined}
@@ -1326,10 +1376,13 @@ export default function GoalsPage() {
             />
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="goal-save-date">Fecha</Label>
+            <Label htmlFor="goal-save-date" className={FIELD_LABEL_CLASS}>
+              Fecha
+            </Label>
             <Input
               id="goal-save-date"
               type="date"
+              className={FIELD_INPUT_CLASS}
               value={fSaveDate}
               onChange={(event) => setFSaveDate(event.target.value)}
             />
@@ -1337,12 +1390,14 @@ export default function GoalsPage() {
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
-            <Label htmlFor="goal-save-source">Desde</Label>
+            <Label htmlFor="goal-save-source" className={FIELD_LABEL_CLASS}>
+              Desde
+            </Label>
             <select
               id="goal-save-source"
               value={fSaveSource}
               onChange={(event) => setFSaveSource(event.target.value)}
-              className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+              className={FIELD_SELECT_CLASS}
             >
               <option value="">Selecciona</option>
               {savingsEligibleAccounts.map((account) => (
@@ -1353,12 +1408,14 @@ export default function GoalsPage() {
             </select>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="goal-save-destination">Hacia</Label>
+            <Label htmlFor="goal-save-destination" className={FIELD_LABEL_CLASS}>
+              Hacia
+            </Label>
             <select
               id="goal-save-destination"
               value={fSaveDestination}
               onChange={(event) => setFSaveDestination(event.target.value)}
-              className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+              className={FIELD_SELECT_CLASS}
             >
               <option value="">Selecciona</option>
               {savingsEligibleAccounts.map((account) => (
@@ -1370,12 +1427,12 @@ export default function GoalsPage() {
           </div>
         </div>
         {showSaveErrors && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             Ingresa monto, fecha y dos cuentas distintas con saldo automático.
           </p>
         )}
         {saveMut.error && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             No se pudo transferir y asignar el ahorro. Intenta de nuevo.
           </p>
         )}

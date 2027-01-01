@@ -465,13 +465,17 @@ describe('RecurringTransactionsPage', () => {
     expect(screen.queryByText('Sin suscripciones registradas')).not.toBeInTheDocument()
     cleanup()
 
+    const refetch = vi.fn()
     vi.mocked(useRecurringTransactions).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
-    } as ReturnType<typeof useRecurringTransactions>)
+      refetch,
+    } as unknown as ReturnType<typeof useRecurringTransactions>)
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las suscripciones')
+    screen.getByRole('button', { name: 'Reintentar' }).click()
+    expect(refetch).toHaveBeenCalledOnce()
   })
 })

@@ -150,14 +150,17 @@ describe('BudgetsPage', () => {
   })
 
   it.each(['budgets', 'categories', 'transactions'] as const)(
-    'announces a %s query error without rendering false empty data',
+    'announces a %s query error without rendering false empty data and offers retry',
     (query) => {
-      state[query].isError = true
+      const refetch = vi.fn()
+      Object.assign(state[query], { isError: true, refetch })
 
       renderPage()
 
       expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar los presupuestos')
       expect(screen.queryByText('Sin presupuestos')).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+      expect(refetch).toHaveBeenCalledOnce()
     },
   )
 

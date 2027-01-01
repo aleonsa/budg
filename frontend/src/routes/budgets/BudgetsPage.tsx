@@ -41,6 +41,13 @@ const monthOnlyFormatter = new Intl.DateTimeFormat('es-MX', {
 })
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
 
 function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`
@@ -368,10 +375,11 @@ export default function BudgetsPage() {
     return (
       <div className="space-y-4 pb-6">
         <BudgetsTopBar onCreate={() => openPanel()} />
-        <div className="space-y-2.5">
-          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)]" />
-          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)]" />
-          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)]" />
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       </div>
     )
@@ -381,11 +389,21 @@ export default function BudgetsPage() {
     return (
       <div className="space-y-4 pb-6">
         <BudgetsTopBar />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar los presupuestos.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar los presupuestos.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (budgetsQuery.isError) void budgetsQuery.refetch?.()
+              if (transactionsQuery.isError) void transactionsQuery.refetch?.()
+              if (categoriesQuery.isError) void categoriesQuery.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -418,10 +436,12 @@ export default function BudgetsPage() {
       onSubmit={handleSubmit}
     >
       <div className="space-y-1.5">
-        <Label htmlFor="budget-category">Categoría</Label>
+        <Label htmlFor="budget-category" className={FIELD_LABEL_CLASS}>
+          Categoría
+        </Label>
         <select
           id="budget-category"
-          className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]"
+          className={FIELD_SELECT_CLASS}
           value={fCategory}
           onChange={(e) => setFCategory(e.target.value)}
         >
@@ -435,11 +455,14 @@ export default function BudgetsPage() {
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="budget-limit">Límite</Label>
+          <Label htmlFor="budget-limit" className={FIELD_LABEL_CLASS}>
+            Límite
+          </Label>
           <Input
             id="budget-limit"
             placeholder="$0.00"
             inputMode="decimal"
+            className={FIELD_INPUT_CLASS}
             value={fLimit}
             aria-invalid={Boolean(budgetError)}
             aria-describedby={budgetError ? 'budget-limit-error' : undefined}
@@ -450,10 +473,12 @@ export default function BudgetsPage() {
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="budget-period">Periodo</Label>
+          <Label htmlFor="budget-period" className={FIELD_LABEL_CLASS}>
+            Periodo
+          </Label>
           <select
             id="budget-period"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={fPeriod}
             onChange={(e) => setFPeriod(e.target.value as BudgetPeriod)}
           >
@@ -464,7 +489,7 @@ export default function BudgetsPage() {
         </div>
       </div>
       {budgetError && (
-        <p id="budget-limit-error" role="alert" className="text-xs text-[var(--neg)]">
+        <p id="budget-limit-error" role="alert" className={FORM_ALERT_CLASS}>
           {budgetError}
         </p>
       )}
@@ -476,10 +501,15 @@ export default function BudgetsPage() {
       <div className="space-y-4 pb-6">
         <BudgetsTopBar onCreate={() => openPanel()} />
         <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Sin presupuestos"
           description="Crea un presupuesto para trackear tu gasto por categoría."
           action={
-            <Button size="lg" className="rounded-full" onClick={() => openPanel()}>
+            <Button
+              size="lg"
+              className="min-h-[44px] rounded-full px-6"
+              onClick={() => openPanel()}
+            >
               Crear presupuesto
             </Button>
           }
@@ -524,7 +554,7 @@ export default function BudgetsPage() {
         </div>
       )}
       {deleteMut.error && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
+        <p role="alert" className={FORM_ALERT_CLASS}>
           No se pudo eliminar el presupuesto. Intenta de nuevo.
         </p>
       )}

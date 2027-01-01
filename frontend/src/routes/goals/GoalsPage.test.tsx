@@ -172,13 +172,16 @@ describe('GoalsPage', () => {
     expect(screen.queryByText('Sin asignar en Ahorro')).not.toBeInTheDocument()
   })
 
-  it('announces a query failure instead of presenting loaded empty data', () => {
-    state.goals.isError = true
+  it('announces a query failure instead of presenting loaded empty data and offers retry', () => {
+    const refetch = vi.fn()
+    Object.assign(state.goals, { isError: true, refetch })
 
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las metas')
     expect(screen.queryByText('Sin metas activas')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
   })
 
   it('creates the first goal from its empty-state action', async () => {

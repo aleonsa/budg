@@ -42,6 +42,26 @@ const COLOR_OPTIONS: AccentColor[] = [
   'gray',
 ]
 
+const COLOR_LABELS: Record<AccentColor, string> = {
+  blue: 'Azul',
+  green: 'Verde',
+  red: 'Rojo',
+  purple: 'Morado',
+  yellow: 'Amarillo',
+  orange: 'Naranja',
+  cyan: 'Cian',
+  pink: 'Rosa',
+  gray: 'Gris',
+}
+
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
+
 function latestMonthKey(txs: Transaction[]): string {
   const currentDate = today()
   const activity = txs.filter((t) => t.type !== 'transfer' && t.date <= currentDate)
@@ -142,6 +162,7 @@ export default function CategoriesPage() {
   const [fRuleOperator, setFRuleOperator] = useState<Rule['operator']>('contains')
   const [fRuleValue, setFRuleValue] = useState('')
   const [fRuleCategory, setFRuleCategory] = useState('')
+  const [ruleFormError, setRuleFormError] = useState('')
 
   function invalidateCategoryQueries() {
     queryClient.invalidateQueries({ queryKey: queryKeys.categories })
@@ -264,11 +285,13 @@ export default function CategoriesPage() {
     setFRuleOperator('contains')
     setFRuleValue(preset?.value ?? '')
     setFRuleCategory(preset?.categoryId ?? '')
+    setRuleFormError('')
     setIsRulePanelOpen(true)
   }
 
   const closeRulePanel = () => {
     createRuleMut.reset()
+    setRuleFormError('')
     setIsRulePanelOpen(false)
   }
 
@@ -302,7 +325,11 @@ export default function CategoriesPage() {
   }
 
   const handleRuleSubmit = () => {
-    if (!fRuleValue.trim() || !fRuleCategory) return
+    if (!fRuleValue.trim() || !fRuleCategory) {
+      setRuleFormError('Ingresa un valor y elige una categoría destino.')
+      return
+    }
+    setRuleFormError('')
     createRuleMut.reset()
     createRuleMut.mutate(
       {
@@ -377,10 +404,13 @@ export default function CategoriesPage() {
       onSubmit={handleCategorySubmit}
     >
       <div className="space-y-1.5">
-        <Label htmlFor="category-name">Nombre</Label>
+        <Label htmlFor="category-name" className={FIELD_LABEL_CLASS}>
+          Nombre
+        </Label>
         <Input
           id="category-name"
           placeholder="Ej. Mascotas"
+          className={FIELD_INPUT_CLASS}
           value={fName}
           aria-invalid={Boolean(formError)}
           aria-describedby={formError ? 'category-name-error' : undefined}
@@ -390,12 +420,12 @@ export default function CategoriesPage() {
           }}
         />
         {formError && (
-          <p id="category-name-error" role="alert" className="text-xs text-[var(--neg)]">
+          <p id="category-name-error" role="alert" className={FORM_ALERT_CLASS}>
             {formError}
           </p>
         )}
         {activeCategoryMutation.isError && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             {activeCategoryMutation.error instanceof Error
               ? activeCategoryMutation.error.message
               : editingCategory
@@ -406,10 +436,12 @@ export default function CategoriesPage() {
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="category-kind">Tipo</Label>
+          <Label htmlFor="category-kind" className={FIELD_LABEL_CLASS}>
+            Tipo
+          </Label>
           <select
             id="category-kind"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={fKind}
             onChange={(e) => setFKind(e.target.value as CategoryKind)}
             disabled={Boolean(editingCategory)}
@@ -419,23 +451,32 @@ export default function CategoriesPage() {
           </select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="category-color">Color</Label>
-          <select
-            id="category-color"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
-            value={fColor}
-            onChange={(e) => setFColor(e.target.value as AccentColor)}
-          >
-            {COLOR_OPTIONS.map((c) => (
-              <option key={c} value={c}>
-                {c.charAt(0).toUpperCase() + c.slice(1)}
-              </option>
-            ))}
-          </select>
+          <Label htmlFor="category-color" className={FIELD_LABEL_CLASS}>
+            Color
+          </Label>
+          <div className="flex items-center gap-2">
+            <span
+              aria-hidden="true"
+              className="h-9 w-9 shrink-0 rounded-full border border-[var(--line)]/60"
+              style={{ backgroundColor: categoryPalette(fColor).vivid }}
+            />
+            <select
+              id="category-color"
+              className={FIELD_SELECT_CLASS}
+              value={fColor}
+              onChange={(e) => setFColor(e.target.value as AccentColor)}
+            >
+              {COLOR_OPTIONS.map((c) => (
+                <option key={c} value={c}>
+                  {COLOR_LABELS[c]}
+                </option>
+              ))}
+            </select>
+          </div>
         </div>
       </div>
       <div className="space-y-1.5">
-        <Label>Icono</Label>
+        <Label className={FIELD_LABEL_CLASS}>Icono</Label>
         <CategoryIconPicker value={fIcon} color={fColor} onChange={setFIcon} />
       </div>
     </MockActionPanel>
@@ -457,7 +498,7 @@ export default function CategoriesPage() {
       }}
     >
       {deleteCatMut.error && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
+        <p role="alert" className={FORM_ALERT_CLASS}>
           {deleteCatMut.error instanceof Error
             ? deleteCatMut.error.message
             : 'No se pudo eliminar la categoría.'}
@@ -478,7 +519,7 @@ export default function CategoriesPage() {
       onSubmit={confirmDeleteRule}
     >
       {deleteRuleMut.error && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
+        <p role="alert" className={FORM_ALERT_CLASS}>
           No se pudo eliminar la regla. Intenta de nuevo.
         </p>
       )}
@@ -497,10 +538,12 @@ export default function CategoriesPage() {
     >
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="rule-field">Campo</Label>
+          <Label htmlFor="rule-field" className={FIELD_LABEL_CLASS}>
+            Campo
+          </Label>
           <select
             id="rule-field"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={fRuleField}
             onChange={(e) => setFRuleField(e.target.value as Rule['field'])}
           >
@@ -509,10 +552,12 @@ export default function CategoriesPage() {
           </select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="rule-operator">Operador</Label>
+          <Label htmlFor="rule-operator" className={FIELD_LABEL_CLASS}>
+            Operador
+          </Label>
           <select
             id="rule-operator"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={fRuleOperator}
             onChange={(e) => setFRuleOperator(e.target.value as Rule['operator'])}
           >
@@ -522,23 +567,34 @@ export default function CategoriesPage() {
         </div>
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="rule-value">Valor</Label>
+        <Label htmlFor="rule-value" className={FIELD_LABEL_CLASS}>
+          Valor
+        </Label>
         <Input
           id="rule-value"
           placeholder="Ej. Uber"
+          className={FIELD_INPUT_CLASS}
           value={fRuleValue}
-          onChange={(e) => setFRuleValue(e.target.value)}
-          aria-invalid={Boolean(createRuleMut.error) || undefined}
-          aria-describedby={createRuleMut.error ? 'rule-create-error' : undefined}
+          onChange={(e) => {
+            setFRuleValue(e.target.value)
+            if (ruleFormError) setRuleFormError('')
+          }}
+          aria-invalid={Boolean(ruleFormError || createRuleMut.error) || undefined}
+          aria-describedby={ruleFormError || createRuleMut.error ? 'rule-create-error' : undefined}
         />
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="rule-category">Categoría destino</Label>
+        <Label htmlFor="rule-category" className={FIELD_LABEL_CLASS}>
+          Categoría destino
+        </Label>
         <select
           id="rule-category"
-          className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+          className={FIELD_SELECT_CLASS}
           value={fRuleCategory}
-          onChange={(e) => setFRuleCategory(e.target.value)}
+          onChange={(e) => {
+            setFRuleCategory(e.target.value)
+            if (ruleFormError) setRuleFormError('')
+          }}
         >
           <option value="">Selecciona…</option>
           {categories.map((c) => (
@@ -548,9 +604,9 @@ export default function CategoriesPage() {
           ))}
         </select>
       </div>
-      {createRuleMut.error && (
-        <p id="rule-create-error" role="alert" className="text-xs text-[var(--neg)]">
-          No se pudo crear la regla. Intenta de nuevo.
+      {(ruleFormError || createRuleMut.error) && (
+        <p id="rule-create-error" role="alert" className={FORM_ALERT_CLASS}>
+          {createRuleMut.error ? 'No se pudo crear la regla. Intenta de nuevo.' : ruleFormError}
         </p>
       )}
     </MockActionPanel>
@@ -562,8 +618,11 @@ export default function CategoriesPage() {
     return (
       <div className="space-y-4 pb-6">
         <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
-        <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-[var(--mut)]">Cargando…</span>
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-20 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
         {categoryPanel}
       </div>
@@ -574,11 +633,21 @@ export default function CategoriesPage() {
     return (
       <div className="space-y-4 pb-6">
         <CategoriesTopBar />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar las categorías y reglas.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar las categorías y reglas.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (catQ.isError) void catQ.refetch?.()
+              if (txQ.isError) void txQ.refetch?.()
+              if (budQ.isError) void budQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -589,10 +658,15 @@ export default function CategoriesPage() {
       <div className="space-y-4 pb-6">
         <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
         <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Sin categorías"
           description="No hay categorías configuradas todavía."
           action={
-            <Button size="lg" className="rounded-full" onClick={openCreateCategoryPanel}>
+            <Button
+              size="lg"
+              className="min-h-[44px] rounded-full px-6"
+              onClick={openCreateCategoryPanel}
+            >
               Crear categoría
             </Button>
           }
@@ -835,11 +909,19 @@ export default function CategoriesPage() {
 
       {/* Live Rule Tester ("Prueba una compra") */}
       {rulesQ.isError ? (
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-4 text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar las reglas. Aún puedes ver y editar tus categorías.
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-[var(--surf)] px-4 py-4">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar las reglas. Aún puedes ver y editar tus categorías.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              void rulesQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       ) : (
         <section className="rounded-[20px] bg-[var(--piz)] p-4 text-[var(--pizi)]">

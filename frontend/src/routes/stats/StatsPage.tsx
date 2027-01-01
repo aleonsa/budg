@@ -433,8 +433,11 @@ export default function StatsPage() {
     return (
       <div className="space-y-4 pb-6">
         <StatsTopBar />
-        <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-[var(--mut)]">Cargando…</span>
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-44 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       </div>
     )
@@ -444,11 +447,22 @@ export default function StatsPage() {
     return (
       <div className="space-y-4 pb-6">
         <StatsTopBar />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar las estadísticas.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar las estadísticas.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (txQ.isError) void txQ.refetch?.()
+              if (catQ.isError) void catQ.refetch?.()
+              if (accQ.isError) void accQ.refetch?.()
+              if (budQ.isError) void budQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -464,6 +478,7 @@ export default function StatsPage() {
       <div className="space-y-4 pb-6">
         <StatsTopBar />
         <EmptyState
+          className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
           title="Sin datos suficientes"
           description="Registra movimientos para ver estadísticas."
         />

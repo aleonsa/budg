@@ -261,17 +261,21 @@ describe('StatsPage', () => {
     expect(screen.queryByText('Periodo actual')).not.toBeInTheDocument()
   })
 
-  it('shows an accessible failure instead of an empty state when a query fails', () => {
+  it('shows an accessible failure with retry instead of an empty state when a query fails', () => {
+    const refetch = vi.fn()
     vi.mocked(useTransactions).mockReturnValue({
       data: undefined,
       isLoading: false,
       isError: true,
       error: new Error('transactions unavailable'),
-    } as ReturnType<typeof useTransactions>)
+      refetch,
+    } as unknown as ReturnType<typeof useTransactions>)
     renderPage()
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las estadísticas.')
     expect(screen.queryByText('Sin datos suficientes')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(refetch).toHaveBeenCalledOnce()
   })
 
   it('shows the empty state after transactions load empty', () => {

@@ -28,6 +28,13 @@ import type {
 
 const DISMISSED_STORAGE_KEY = 'budg.dismissed_recurring_suggestions'
 const DAY_MS = 24 * 60 * 60 * 1000
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
 
 const AVATAR_FALLBACK_COLORS = [
   'var(--terrv)',
@@ -600,10 +607,12 @@ export default function RecurringTransactionsPage() {
       onSubmit={handleSubmit}
     >
       <div className="space-y-1.5">
-        <Label htmlFor="recurring-account">Cuenta</Label>
+        <Label htmlFor="recurring-account" className={FIELD_LABEL_CLASS}>
+          Cuenta
+        </Label>
         <select
           id="recurring-account"
-          className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+          className={FIELD_SELECT_CLASS}
           value={accountId}
           onChange={(event) => setAccountId(event.target.value)}
         >
@@ -616,40 +625,51 @@ export default function RecurringTransactionsPage() {
         </select>
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="recurring-description">Descripción</Label>
+        <Label htmlFor="recurring-description" className={FIELD_LABEL_CLASS}>
+          Descripción
+        </Label>
         <Input
           id="recurring-description"
           placeholder="Ej. Membresía del gym"
+          className={FIELD_INPUT_CLASS}
           value={description}
           onChange={(event) => setDescription(event.target.value)}
           aria-invalid={showFormError || Boolean(activeMutation.error) || undefined}
         />
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor="recurring-merchant">Comercio</Label>
+        <Label htmlFor="recurring-merchant" className={FIELD_LABEL_CLASS}>
+          Comercio
+        </Label>
         <Input
           id="recurring-merchant"
           placeholder="Ej. Spotify"
+          className={FIELD_INPUT_CLASS}
           value={merchant}
           onChange={(event) => setMerchant(event.target.value)}
         />
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="recurring-amount">Monto</Label>
+          <Label htmlFor="recurring-amount" className={FIELD_LABEL_CLASS}>
+            Monto
+          </Label>
           <Input
             id="recurring-amount"
             placeholder="$0.00"
             inputMode="decimal"
+            className={FIELD_INPUT_CLASS}
             value={amount}
             onChange={(event) => setAmount(event.target.value)}
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="recurring-frequency">Frecuencia</Label>
+          <Label htmlFor="recurring-frequency" className={FIELD_LABEL_CLASS}>
+            Frecuencia
+          </Label>
           <select
             id="recurring-frequency"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={frequency}
             onChange={(event) => setFrequency(event.target.value as RecurringTransactionFrequency)}
           >
@@ -660,10 +680,12 @@ export default function RecurringTransactionsPage() {
       </div>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
-          <Label htmlFor="recurring-category">Categoría</Label>
+          <Label htmlFor="recurring-category" className={FIELD_LABEL_CLASS}>
+            Categoría
+          </Label>
           <select
             id="recurring-category"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={categoryId}
             onChange={(event) => setCategoryId(event.target.value)}
           >
@@ -676,10 +698,13 @@ export default function RecurringTransactionsPage() {
           </select>
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="recurring-start-date">Inicio</Label>
+          <Label htmlFor="recurring-start-date" className={FIELD_LABEL_CLASS}>
+            Inicio
+          </Label>
           <Input
             id="recurring-start-date"
             type="date"
+            className={FIELD_INPUT_CLASS}
             value={startDate}
             onChange={(event) => setStartDate(event.target.value)}
           />
@@ -687,10 +712,12 @@ export default function RecurringTransactionsPage() {
       </div>
       {editingTransaction && (
         <div className="space-y-1.5">
-          <Label htmlFor="recurring-status">Estado</Label>
+          <Label htmlFor="recurring-status" className={FIELD_LABEL_CLASS}>
+            Estado
+          </Label>
           <select
             id="recurring-status"
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            className={FIELD_SELECT_CLASS}
             value={isActive ? 'active' : 'inactive'}
             onChange={(event) => setIsActive(event.target.value === 'active')}
           >
@@ -700,7 +727,7 @@ export default function RecurringTransactionsPage() {
         </div>
       )}
       {(showFormError || activeMutation.error) && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
+        <p role="alert" className={FORM_ALERT_CLASS}>
           {activeMutation.error
             ? editingTransaction
               ? 'No se pudo actualizar la suscripción. Intenta de nuevo.'
@@ -727,7 +754,7 @@ export default function RecurringTransactionsPage() {
       }}
     >
       {deleteMut.error && (
-        <p role="alert" className="text-xs text-[var(--neg)]">
+        <p role="alert" className={FORM_ALERT_CLASS}>
           No se pudo eliminar la suscripción. Intenta de nuevo.
         </p>
       )}
@@ -738,8 +765,11 @@ export default function RecurringTransactionsPage() {
     return (
       <div className="space-y-4 pb-6">
         <SubscriptionsTopBar onCreate={openCreatePanel} />
-        <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-[var(--mut)]">Cargando…</span>
+        <div role="status" aria-live="polite" className="space-y-2.5">
+          <p className="text-xs text-[var(--mut)]">Cargando…</p>
+          <div className="h-28 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-24 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
+          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)] motion-reduce:animate-none" />
         </div>
       </div>
     )
@@ -749,11 +779,21 @@ export default function RecurringTransactionsPage() {
     return (
       <div className="space-y-4 pb-6">
         <SubscriptionsTopBar onCreate={openCreatePanel} />
-        <div
-          role="alert"
-          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
-        >
-          No se pudieron cargar las suscripciones. Intenta de nuevo.
+        <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
+          <p role="alert" className="text-sm font-medium text-[var(--neg)]">
+            No se pudieron cargar las suscripciones. Intenta de nuevo.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              if (accountsQ.isError) void accountsQ.refetch?.()
+              if (categoriesQ.isError) void categoriesQ.refetch?.()
+              if (recurringQ.isError) void recurringQ.refetch?.()
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-full bg-[var(--ctrl)] px-5 text-xs font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     )
@@ -774,10 +814,15 @@ export default function RecurringTransactionsPage() {
       {recurringItems.length === 0 ? (
         <div className="space-y-3">
           <EmptyState
+            className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
             title="Sin suscripciones registradas"
             description="Agrega gastos mensuales o anuales para registrarlos automáticamente."
             action={
-              <Button size="lg" className="rounded-full" onClick={openCreatePanel}>
+              <Button
+                size="lg"
+                className="min-h-[44px] rounded-full px-6"
+                onClick={openCreatePanel}
+              >
                 Agregar suscripción
               </Button>
             }

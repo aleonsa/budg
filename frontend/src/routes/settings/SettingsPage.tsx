@@ -11,6 +11,14 @@ import { useTheme, type ThemeChoice } from '@/stores/theme'
 import { useToastStore } from '@/stores/toast'
 import { buildTransactionsCsv, type ExportRange } from './csv-export'
 
+const FIELD_INPUT_CLASS =
+  'h-11 rounded-[14px] border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:border-[var(--fg)] focus-visible:ring-[var(--fg)]/20'
+const FIELD_SELECT_CLASS =
+  'h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--bg)] px-3.5 text-[14px] text-[var(--fg)] focus-visible:border-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]/20 disabled:cursor-not-allowed disabled:opacity-50'
+const FIELD_LABEL_CLASS = 'text-[13px] font-medium text-[var(--mut)]'
+const FORM_ALERT_CLASS =
+  'rounded-[12px] bg-[var(--ros)] px-3 py-2 text-xs font-medium text-[var(--neg)]'
+
 const THEME_OPTIONS: Array<{
   value: ThemeChoice
   label: string
@@ -219,11 +227,24 @@ export default function SettingsPage() {
         <div className="rounded-[20px] bg-[var(--surf)] px-[18px] pb-4 pt-3">
           <p className="mb-2.5 text-[13px] text-[var(--mut)]">Cuenta que ya viene elegida</p>
           {accountsQ.isLoading ? (
-            <p className="text-xs text-[var(--mut)]">Cargando cuentas…</p>
-          ) : accountsQ.isError ? (
-            <p role="alert" className="text-xs text-[var(--neg)]">
-              No se pudieron cargar las cuentas.
+            <p role="status" className="text-xs text-[var(--mut)]">
+              Cargando cuentas…
             </p>
+          ) : accountsQ.isError ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+                No se pudieron cargar las cuentas.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  void accountsQ.refetch?.()
+                }}
+                className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+              >
+                Reintentar
+              </button>
+            </div>
           ) : activeAccounts.length === 0 ? (
             <p className="text-xs text-[var(--mut)]">Aún no tienes cuentas activas.</p>
           ) : (
@@ -306,10 +327,13 @@ export default function SettingsPage() {
         }}
       >
         <div className="space-y-1.5">
-          <Label htmlFor="settings-profile-name">Nombre</Label>
+          <Label htmlFor="settings-profile-name" className={FIELD_LABEL_CLASS}>
+            Nombre
+          </Label>
           <Input
             id="settings-profile-name"
             placeholder="Tu nombre"
+            className={FIELD_INPUT_CLASS}
             value={profileName}
             onChange={(e) => {
               setProfileName(e.target.value)
@@ -318,11 +342,19 @@ export default function SettingsPage() {
           />
         </div>
         <div className="space-y-1.5">
-          <Label htmlFor="settings-profile-email">Correo</Label>
-          <Input id="settings-profile-email" defaultValue={displayEmail} type="email" disabled />
+          <Label htmlFor="settings-profile-email" className={FIELD_LABEL_CLASS}>
+            Correo
+          </Label>
+          <Input
+            id="settings-profile-email"
+            defaultValue={displayEmail}
+            type="email"
+            className={FIELD_INPUT_CLASS}
+            disabled
+          />
         </div>
         {profileError && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
+          <p role="alert" className={FORM_ALERT_CLASS}>
             {profileError}
           </p>
         )}
@@ -339,13 +371,15 @@ export default function SettingsPage() {
         onSubmit={handleExportCsv}
       >
         <div className="space-y-1.5">
-          <Label htmlFor="export-range">Rango</Label>
+          <Label htmlFor="export-range" className={FIELD_LABEL_CLASS}>
+            Rango
+          </Label>
           <select
             id="export-range"
             value={exportRange}
             disabled={exportLoading || exportError}
             onChange={(e) => setExportRange(e.target.value as ExportRange)}
-            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] disabled:opacity-50"
+            className={FIELD_SELECT_CLASS}
           >
             <option value="month">Mes actual</option>
             <option value="3m">Últimos 3 meses</option>
@@ -358,9 +392,22 @@ export default function SettingsPage() {
           </p>
         )}
         {exportError && (
-          <p role="alert" className="text-xs text-[var(--neg)]">
-            No se pudieron cargar tus datos para exportar. Intenta de nuevo.
-          </p>
+          <div className="space-y-2">
+            <p role="alert" className={FORM_ALERT_CLASS}>
+              No se pudieron cargar tus datos para exportar. Intenta de nuevo.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (transactionsQ.isError) void transactionsQ.refetch?.()
+                if (accountsQ.isError) void accountsQ.refetch?.()
+                if (categoriesQ.isError) void categoriesQ.refetch?.()
+              }}
+              className="inline-flex min-h-[44px] items-center rounded-full bg-[var(--ctrl)] px-4 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+            >
+              Reintentar
+            </button>
+          </div>
         )}
       </MockActionPanel>
     </div>
