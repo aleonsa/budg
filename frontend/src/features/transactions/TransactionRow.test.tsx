@@ -42,7 +42,7 @@ function transaction(overrides: Partial<Transaction> = {}): Transaction {
 }
 
 describe('TransactionRow', () => {
-  it('shows expense context, status, and handles row selection', async () => {
+  it('shows expense context without minus sign, status, and handles row selection', async () => {
     const user = userEvent.setup()
     const onClick = vi.fn()
     render(
@@ -51,18 +51,20 @@ describe('TransactionRow', () => {
         category={category}
         account={account}
         showAccount
+        expanded={false}
         onClick={onClick}
       />,
     )
 
     expect(screen.getByText('Supermercado')).toBeInTheDocument()
-    expect(screen.getByText('Cuenta Nómina')).toBeInTheDocument()
-    expect(screen.getByText(/Mercado Central/)).toBeInTheDocument()
+    expect(screen.getByText('Alimentos, Cuenta Nómina, Mercado Central')).toBeInTheDocument()
     expect(screen.getByText('MSI')).toBeInTheDocument()
-    expect(screen.getByText('−$123.45')).toBeInTheDocument()
+    expect(screen.getByText('$123.45')).toBeInTheDocument()
     expect(screen.getByText('pendiente')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button'))
+    const rowButton = screen.getByRole('button')
+    expect(rowButton).toHaveAttribute('aria-expanded', 'false')
+    await user.click(rowButton)
     expect(onClick).toHaveBeenCalledOnce()
   })
 
@@ -73,10 +75,10 @@ describe('TransactionRow', () => {
     expect(screen.queryByText('pendiente')).not.toBeInTheDocument()
   })
 
-  it('shows a transfer as money leaving its source account', () => {
+  it('shows an outgoing transfer without a plus sign', () => {
     render(<TransactionRow transaction={transaction({ type: 'transfer', isReconciled: true })} />)
 
-    expect(screen.getByText('−$123.45')).toBeInTheDocument()
+    expect(screen.getByText('$123.45')).toBeInTheDocument()
     expect(screen.queryByText('+$123.45')).not.toBeInTheDocument()
   })
 
@@ -109,7 +111,7 @@ describe('TransactionRow', () => {
     )
 
     expect(screen.getByText('+$123.45')).toBeInTheDocument()
-    expect(screen.getByText('Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
+    expect(screen.getByText('Entre cuentas, Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
 
     rerender(
       <TransactionRow
@@ -121,26 +123,47 @@ describe('TransactionRow', () => {
       />,
     )
 
-    expect(screen.getByText('−$123.45')).toBeInTheDocument()
-    expect(screen.getByText('Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
+    expect(screen.getByText('$123.45')).toBeInTheDocument()
+    expect(screen.getByText('Entre cuentas, Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
   })
 })
 
 describe('DayGroupHeader', () => {
-  it('shows the day and positive net total', () => {
-    render(<DayGroupHeader date="2026-07-18" totalSpent={5000} totalIncome={12000} />)
+  it('shows day heading with relative Hoy/Ayer labels and day expense total', () => {
+    const { rerender } = render(
+      <DayGroupHeader
+        date="2026-07-18"
+        totalSpent={5000}
+        totalIncome={12000}
+        referenceDate="2026-07-18"
+      />,
+    )
 
-    expect(screen.getByText(/sáb/i)).toBeInTheDocument()
-    expect(screen.getByText('+$70.00')).toBeInTheDocument()
+    expect(screen.getByText(/Hoy, sábado 18/i)).toBeInTheDocument()
+    expect(screen.getByText('$50.00')).toBeInTheDocument()
+
+    rerender(
+      <DayGroupHeader
+        date="2026-07-17"
+        totalSpent={0}
+        totalIncome={12000}
+        referenceDate="2026-07-18"
+      />,
+    )
+    expect(screen.getByText(/Ayer, viernes 17/i)).toBeInTheDocument()
+    expect(screen.getByText('+$120.00')).toBeInTheDocument()
   })
 
-  it('shows a negative net total and omits a zero total', () => {
-    const { rerender } = render(
-      <DayGroupHeader date="2026-07-18" totalSpent={12000} totalIncome={5000} />,
+  it('omits total when day has neither expenses nor income', () => {
+    render(
+      <DayGroupHeader
+        date="2026-07-12"
+        totalSpent={0}
+        totalIncome={0}
+        referenceDate="2026-07-18"
+      />,
     )
-    expect(screen.getByText('−$70.00')).toBeInTheDocument()
-
-    rerender(<DayGroupHeader date="2026-07-18" totalSpent={5000} totalIncome={5000} />)
-    expect(screen.queryByText(/[+−]\$70\.00/)).not.toBeInTheDocument()
+    expect(screen.getByText('Domingo 12')).toBeInTheDocument()
+    expect(screen.queryByText(/\$/)).not.toBeInTheDocument()
   })
 })

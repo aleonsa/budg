@@ -331,8 +331,8 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
       {
         name: accName.trim(),
         type: accType,
-        institution: 'Banco',
-        last4: '0000',
+        institution: '',
+        last4: '',
         currency: 'MXN',
         ...(accType === 'credit'
           ? { creditLimit: balance, availableCredit: balance }

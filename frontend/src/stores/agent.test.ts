@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { streamAgentChat } from '@/lib/agent/client'
-import { useAgentStore } from './agent'
+import { parseAgentProposal, useAgentStore } from './agent'
 
 vi.mock('@/lib/agent/client', () => ({
   streamAgentChat: vi.fn(),
@@ -219,5 +219,206 @@ describe('agent store', () => {
     // Confirmed request with confirmationToken -> count increments
     await useAgentStore.getState().send('Sí, confirmo', null, 'valid-token')
     expect(useAgentStore.getState().mutationExecutionCount).toBe(1)
+  })
+
+  it('stores validated proposal from response.completed and resolves it on confirm or cancel', async () => {
+    expect(parseAgentProposal(null)).toBeNull()
+    expect(parseAgentProposal(['bad'])).toBeNull()
+    expect(parseAgentProposal('bad')).toBeNull()
+    expect(parseAgentProposal({ amountCents: 18_000 })).toEqual({ amountCents: 18_000 })
+
+    const proposal = {
+      type: 'expense',
+      amountCents: 18_000,
+      accountName: 'Crédito',
+      categoryName: 'Comida',
+      date: '2026-12-17',
+      description: 'Pizza',
+    }
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'confirmation_required',
+        message: '¿Confirmas?',
+        summary: 'Propuesta',
+        artifacts: [],
+        confirmationToken: 'tok-pizza',
+        confirmationTool: 'create_transaction',
+        proposal,
+      })
+    })
+
+    await useAgentStore.getState().send('180 pizza ayer con crédito', { route: '/' })
+    expect(useAgentStore.getState().pendingConfirmation).toMatchObject({
+      token: 'tok-pizza',
+      toolName: 'create_transaction',
+      proposal,
+    })
+    expect(useAgentStore.getState().turns.at(-1)?.proposal).toEqual({
+      toolName: 'create_transaction',
+      token: 'tok-pizza',
+      data: proposal,
+      resolution: 'pending',
+    })
+    expect(useAgentStore.getState().mutationExecutionCount).toBe(0)
+
+    // Confirm with token -> resolves to confirmed & increments count
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'completed',
+        message: 'Listo, registrado.',
+        summary: 'OK',
+        artifacts: [],
+      })
+    })
+    await useAgentStore.getState().send('Sí, confirmo.', { route: '/' }, 'tok-pizza')
+    expect(useAgentStore.getState().turns[1]?.proposal?.resolution).toBe('confirmed')
+    expect(useAgentStore.getState().mutationExecutionCount).toBe(1)
+
+    // Second proposal cancelled -> resolves to cancelled without incrementing count
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'confirmation_required',
+        message: '¿Confirmas?',
+        summary: 'Propuesta',
+        artifacts: [],
+        confirmationToken: 'tok-cancel',
+        confirmationTool: 'create_transaction',
+        proposal,
+      })
+    })
+    await useAgentStore.getState().send('otra pizza', { route: '/' })
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'completed',
+        message: 'Cancelado.',
+        summary: 'Cancelado',
+        artifacts: [],
+      })
+    })
+    await useAgentStore.getState().send('No, cancela esa acción.', { route: '/' })
+    expect(useAgentStore.getState().turns[5]?.proposal?.resolution).toBe('cancelled')
+    expect(useAgentStore.getState().mutationExecutionCount).toBe(1)
+  })
+
+  it('A4-2 & R5-1: binds each proposal to its own token, marks A uncertain + refreshes cache if confirming A yields B', async () => {
+    const proposalA = { type: 'expense', amountCents: 18_000, description: 'Pizza' }
+    const proposalB = { type: 'expense', amountCents: 9_500, description: 'Uber' }
+
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'confirmation_required',
+        message: '¿Confirmas Pizza?',
+        summary: 'Propuesta A',
+        artifacts: [],
+        confirmationToken: 'tok-A',
+        confirmationTool: 'create_transaction',
+        proposal: proposalA,
+      })
+    })
+    await useAgentStore.getState().send('180 pizza', { route: '/' })
+
+    // Confirming A produces a new proposal B (tok-B)
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'confirmation_required',
+        message: '¿Confirmas Uber?',
+        summary: 'Propuesta B',
+        artifacts: [],
+        confirmationToken: 'tok-B',
+        confirmationTool: 'create_transaction',
+        proposal: proposalB,
+      })
+    })
+    await useAgentStore.getState().send('Sí, confirmo.', { route: '/' }, 'tok-A')
+
+    const state = useAgentStore.getState()
+    const turnA = state.turns[1]
+    const turnB = state.turns[3]
+    expect(turnA.proposal?.token).toBe('tok-A')
+    expect(turnA.proposal?.resolution).toBe('uncertain')
+    expect(state.refreshCount).toBe(1)
+    expect(turnB.proposal?.token).toBe('tok-B')
+    expect(turnB.proposal?.resolution).toBe('pending')
+
+    // Confirming B marks ONLY B as confirmed; A remains uncertain (never Cancelled or Confirmed)
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'completed',
+        message: 'Uber registrado.',
+        summary: 'OK',
+        artifacts: [],
+      })
+    })
+    await useAgentStore.getState().send('Sí, confirmo.', { route: '/' }, 'tok-B')
+
+    const afterB = useAgentStore.getState()
+    expect(afterB.turns[1].proposal?.resolution).toBe('uncertain')
+    expect(afterB.turns[3].proposal?.resolution).toBe('confirmed')
+  })
+
+  it('A4-3: marks confirmation network error as uncertain (never Cancelled on follow-up) and triggers cache refresh', async () => {
+    const proposal = { type: 'expense', amountCents: 18_000, description: 'Pizza' }
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'confirmation_required',
+        message: '¿Confirmas Pizza?',
+        summary: 'Propuesta',
+        artifacts: [],
+        confirmationToken: 'tok-net',
+        confirmationTool: 'create_transaction',
+        proposal,
+      })
+    })
+    await useAgentStore.getState().send('180 pizza', { route: '/' })
+
+    // Network drops during confirmation
+    vi.mocked(streamAgentChat).mockRejectedValueOnce(new Error('Network lost'))
+    await useAgentStore.getState().send('Sí, confirmo.', { route: '/' }, 'tok-net')
+
+    const afterFail = useAgentStore.getState()
+    expect(afterFail.turns[1].proposal?.resolution).toBe('uncertain')
+    expect(afterFail.pendingConfirmation?.token).toBe('tok-net')
+    expect(afterFail.refreshCount).toBe(1)
+
+    // User asks "¿quedó?" without token -> proposal MUST stay uncertain (NOT cancelled!)
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'completed',
+        message: 'Déjame revisar.',
+        summary: 'OK',
+        artifacts: [],
+      })
+    })
+    await useAgentStore.getState().send('¿quedó?', { route: '/' })
+    expect(useAgentStore.getState().turns[1].proposal?.resolution).toBe('uncertain')
+  })
+
+  it('A4-4: marks proposal as failed when confirmation finishes without status=completed (e.g. expired token)', async () => {
+    const proposal = { type: 'expense', amountCents: 18_000, description: 'Pizza' }
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'confirmation_required',
+        message: '¿Confirmas Pizza?',
+        summary: 'Propuesta',
+        artifacts: [],
+        confirmationToken: 'tok-exp',
+        confirmationTool: 'create_transaction',
+        proposal,
+      })
+    })
+    await useAgentStore.getState().send('180 pizza', { route: '/' })
+
+    vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
+      callbacks.onCompleted?.({
+        status: 'refused',
+        message: 'La confirmación venció. Vuelve a pedirlo.',
+        summary: 'Vencida',
+        artifacts: [],
+      })
+    })
+    await useAgentStore.getState().send('Sí, confirmo.', { route: '/' }, 'tok-exp')
+
+    expect(useAgentStore.getState().turns[1].proposal?.resolution).toBe('failed')
+    expect(useAgentStore.getState().pendingConfirmation).toBeNull()
   })
 })

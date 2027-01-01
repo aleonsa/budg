@@ -8,6 +8,7 @@ import { formatMoney, toCents } from '@/lib/format'
 import { MAX_CAPTURE_AMOUNT_CENTS, normalizeText, parseCaptureText } from '@/lib/local-parser'
 import { cn } from '@/lib/utils'
 import { useAgentStore } from '@/stores/agent'
+import { resolveDefaultAccountId, usePreferences } from '@/stores/preferences'
 import {
   buildPayloadFingerprint,
   useQuickActionStore,
@@ -234,9 +235,17 @@ export function CaptureSheet({
 
   const uncertainAttempt = useQuickActionStore((s) => s.uncertainAttempt)
   const storeConfirmIdenticalFp = useQuickActionStore((s) => s.confirmIdenticalFingerprint)
+  const preferredDefaultAccountId = usePreferences((s) => s.defaultAccountId)
 
   const activeAccounts = useMemo(() => accounts.filter((a) => a.isActive), [accounts])
   const selectableAccounts = activeAccounts.length > 0 ? activeAccounts : accounts
+  const defaultAccountId = useMemo(
+    () =>
+      resolveDefaultAccountId(accounts, preferredDefaultAccountId) ??
+      selectableAccounts[0]?.id ??
+      '',
+    [accounts, preferredDefaultAccountId, selectableAccounts],
+  )
   const creditAccounts = useMemo(
     () => selectableAccounts.filter((a) => a.type === 'credit'),
     [selectableAccounts],
@@ -347,13 +356,13 @@ export function CaptureSheet({
   const nonMsiCandidateAccountId =
     manual.accountId !== undefined
       ? manual.accountId
-      : (parsed?.accountId ?? prefill?.accountId ?? selectableAccounts[0]?.id ?? '')
+      : (parsed?.accountId ?? prefill?.accountId ?? defaultAccountId)
 
   const effectiveAccountId =
     type === 'transfer' || !effectiveMsiEnabled
       ? selectableAccounts.some((a) => a.id === nonMsiCandidateAccountId)
         ? nonMsiCandidateAccountId
-        : (selectableAccounts[0]?.id ?? '')
+        : defaultAccountId
       : manual.accountId !== undefined
         ? eligibleAccounts.some((a) => a.id === manual.accountId)
           ? manual.accountId
@@ -367,7 +376,7 @@ export function CaptureSheet({
             : ''
 
   // B5: Never silently substitute transfer destination if user chose the same account as origin
-  const defaultTransferToId = selectableAccounts[1]?.id ?? ''
+  const defaultTransferToId = selectableAccounts.find((a) => a.id !== effectiveAccountId)?.id ?? ''
   const effectiveTransferToId =
     manual.transferToAccountId !== undefined ? manual.transferToAccountId : defaultTransferToId
 

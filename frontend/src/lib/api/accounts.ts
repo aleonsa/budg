@@ -1,5 +1,5 @@
 import { authFetch } from '@/lib/api/backend'
-import type { Account } from '@/types'
+import type { Account, AccountColor } from '@/types'
 
 /**
  * Account API client.
@@ -80,6 +80,7 @@ export interface BackendAccount {
   type: 'debit' | 'credit'
   institution: string
   last4: string
+  color?: AccountColor | null
   currency: 'MXN' | 'USD'
   balance?: number
   creditLimit?: number
@@ -99,8 +100,9 @@ export function toFrontend(a: BackendAccount): Account {
     id: a.id,
     name: a.name,
     type: a.type,
-    institution: a.institution,
-    last4: a.last4,
+    institution: a.institution ?? '',
+    last4: a.last4 ?? '',
+    color: a.color ?? null,
     currency: a.currency,
     balance: a.balance,
     creditLimit: a.creditLimit,
@@ -124,6 +126,7 @@ function toBackend(
     type: input.type,
     institution: input.institution,
     last4: input.last4,
+    ...(input.color !== undefined ? { color: input.color } : {}),
     currency: input.currency,
     balance: input.balance,
     creditLimit: input.creditLimit,
@@ -140,6 +143,7 @@ function toBackendPatch(patch: Partial<Account>): Partial<BackendAccount> {
   if (patch.name !== undefined) out.name = patch.name
   if (patch.institution !== undefined) out.institution = patch.institution
   if (patch.last4 !== undefined) out.last4 = patch.last4
+  if (patch.color !== undefined) out.color = patch.color
   if (patch.currency !== undefined) out.currency = patch.currency
   if (patch.isActive !== undefined) out.isActive = patch.isActive
   if (patch.balance !== undefined) out.balance = patch.balance

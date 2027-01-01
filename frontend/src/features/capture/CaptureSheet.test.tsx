@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CaptureSheet } from './CaptureSheet'
 import { useAgentStore } from '@/stores/agent'
+import { usePreferences } from '@/stores/preferences'
 import { useQuickActionStore } from '@/stores/quickAction'
 import type { Account, Category, Rule, Transaction } from '@/types'
 
@@ -811,5 +812,30 @@ describe('CaptureSheet', () => {
     expect(singleTracked.onSubmit).not.toHaveBeenCalled()
     expect(screen.getByText(/tarjeta de crédito con saldo automático/i)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Usar Crédito Oro' })).toBeInTheDocument()
+  })
+
+  it('uses preferred defaultAccountId from preferences store and falls back when missing or inactive', async () => {
+    const user = userEvent.setup()
+    usePreferences.setState({ defaultAccountId: 'acc-credit' })
+
+    try {
+      const { onSubmit, unmount } = renderSheet({ accounts: ACCOUNTS, transactions: [] })
+      expect((screen.getByLabelText('Cuenta') as HTMLSelectElement).value).toBe('acc-credit')
+
+      // Tap amount 120 and category Comida -> submits with preferred defaultAccountId
+      await user.click(screen.getByRole('button', { name: '1' }))
+      await user.click(screen.getByRole('button', { name: '2' }))
+      await user.click(screen.getByRole('button', { name: '0' }))
+      await user.click(screen.getByRole('button', { name: 'Comida' }))
+      expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'acc-credit' }))
+      unmount()
+
+      // Missing/deleted preferred ID falls back to first active account
+      usePreferences.setState({ defaultAccountId: 'acc-deleted' })
+      renderSheet({ accounts: ACCOUNTS, transactions: [] })
+      expect((screen.getByLabelText('Cuenta') as HTMLSelectElement).value).toBe('acc-debit')
+    } finally {
+      usePreferences.setState({ defaultAccountId: null })
+    }
   })
 })

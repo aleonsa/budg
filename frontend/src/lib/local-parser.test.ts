@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { evaluateRules, parseAmountStringToCents, parseCaptureText } from './local-parser'
+import {
+  evaluateRules,
+  parseAmountStringToCents,
+  parseCaptureText,
+  parseSearchQuery,
+} from './local-parser'
 import type { Account, Category, Rule, Transaction } from '@/types'
 
 const ACCOUNTS: Account[] = [
@@ -1125,4 +1130,357 @@ describe('parseCaptureText — P3 round 3 regressions (Minors 1, 2, 9, 10)', () 
       expect(result.ambiguous.amount).toBe(false)
     },
   )
+})
+
+describe('parseSearchQuery', () => {
+  // Reference date: Friday, 2026-12-18
+  const REF_DATE = '2026-12-18'
+  const SEARCH_TXS: Transaction[] = [
+    {
+      id: 'tx-sushi',
+      accountId: 'acc-credit-1',
+      type: 'expense',
+      amount: 47_600,
+      categoryId: 'cat-food',
+      date: '2026-12-12',
+      description: 'Sushi',
+      isReconciled: true,
+      createdAt: '2026-12-12',
+    },
+    {
+      id: 'tx-comida',
+      accountId: 'acc-debit-1',
+      type: 'expense',
+      amount: 12_000,
+      categoryId: 'cat-food',
+      date: '2026-12-10',
+      description: 'Comida corrida',
+      isReconciled: true,
+      createdAt: '2026-12-10',
+    },
+    {
+      id: 'tx-cafe-today',
+      accountId: 'acc-debit-1',
+      type: 'expense',
+      amount: 6_800,
+      categoryId: 'cat-food',
+      date: '2026-12-18',
+      description: 'Cafetería',
+      isReconciled: true,
+      createdAt: '2026-12-18',
+    },
+    {
+      id: 'tx-uber-today',
+      accountId: 'acc-credit-1',
+      type: 'expense',
+      amount: 8_730,
+      categoryId: 'cat-transport',
+      date: '2026-12-18',
+      description: 'Uber',
+      isReconciled: true,
+      createdAt: '2026-12-18',
+    },
+    {
+      id: 'tx-chedraui-yesterday',
+      accountId: 'acc-credit-1',
+      type: 'expense',
+      amount: 87_960,
+      categoryId: 'cat-super',
+      date: '2026-12-17',
+      description: 'Chedraui',
+      isReconciled: true,
+      createdAt: '2026-12-17',
+    },
+    {
+      id: 'tx-dentista',
+      accountId: 'acc-credit-1',
+      type: 'expense',
+      amount: 80_000,
+      categoryId: 'cat-health',
+      date: '2026-12-15',
+      description: 'Dentista',
+      msiPurchaseId: 'msi-1',
+      isReconciled: true,
+      createdAt: '2026-12-15',
+    },
+    {
+      id: 'tx-nomina',
+      accountId: 'acc-debit-1',
+      type: 'income',
+      amount: 1_650_000,
+      categoryId: null,
+      date: '2026-12-15',
+      description: 'Nómina',
+      isReconciled: true,
+      createdAt: '2026-12-15',
+    },
+    {
+      id: 'tx-transfer',
+      accountId: 'acc-debit-1',
+      transferToAccountId: 'acc-savings-1',
+      type: 'transfer',
+      amount: 200_000,
+      categoryId: null,
+      date: '2026-11-20',
+      description: 'Ahorro mensual',
+      isReconciled: true,
+      createdAt: '2026-11-20',
+    },
+  ]
+
+  const searchCtx = {
+    accounts: ACCOUNTS,
+    categories: CATEGORIES,
+    transactions: SEARCH_TXS,
+    referenceDate: REF_DATE,
+  }
+  const predCtx = {
+    accountsById: new Map(ACCOUNTS.map((a) => [a.id, a])),
+    categoriesById: new Map(CATEGORIES.map((c) => [c.id, c])),
+  }
+
+  function runSearch(query: string) {
+    const parsed = parseSearchQuery(query, searchCtx)
+    const matched = SEARCH_TXS.filter((tx) => parsed.chips.every((c) => c.predicate(tx, predCtx)))
+    return { parsed, ids: matched.map((t) => t.id) }
+  }
+
+  it('returns empty chips and needsAgent=false for blank input', () => {
+    expect(parseSearchQuery('   ', searchCtx)).toEqual({ chips: [], needsAgent: false })
+  })
+
+  it('parses "comida la semana pasada" into previous Mon-Sun range + category Comida', () => {
+    const { parsed, ids } = runSearch('comida la semana pasada')
+    expect(parsed.chips.map((c) => c.label)).toEqual(['Del 7 al 13', 'Comida'])
+    expect(ids).toEqual(['tx-sushi', 'tx-comida'])
+    expect(parsed.needsAgent).toBe(false)
+  })
+
+  it('parses amount bounds in integer cents including mil/k and comparison symbols', () => {
+    const gt500 = runSearch('más de 500')
+    expect(gt500.parsed.chips.map((c) => c.label)).toEqual(['Más de $500'])
+    expect(gt500.ids).toEqual(['tx-chedraui-yesterday', 'tx-dentista', 'tx-nomina', 'tx-transfer'])
+
+    const lt100 = runSearch('menos de 100')
+    expect(lt100.parsed.chips.map((c) => c.label)).toEqual(['Menos de $100'])
+    expect(lt100.ids).toEqual(['tx-cafe-today', 'tx-uber-today'])
+
+    const sym = runSearch('>= 1 mil')
+    expect(sym.parsed.chips[0].label).toBe('Más de $1,000')
+    expect(sym.ids).toEqual(['tx-nomina', 'tx-transfer'])
+  })
+
+  it('parses relative dates: hoy, ayer, antier, esta semana, quincena, mes pasado, named months', () => {
+    expect(runSearch('hoy').ids).toEqual(['tx-cafe-today', 'tx-uber-today'])
+    expect(runSearch('con crédito ayer').ids).toEqual(['tx-chedraui-yesterday'])
+    expect(runSearch('esta semana').parsed.chips[0].label).toBe('Esta semana')
+    expect(runSearch('esta semana').ids).toEqual([
+      'tx-cafe-today',
+      'tx-uber-today',
+      'tx-chedraui-yesterday',
+      'tx-dentista',
+      'tx-nomina',
+    ])
+    expect(runSearch('la quincena').parsed.chips[0].label).toBe('Desde el 15')
+    expect(runSearch('mes pasado').parsed.chips[0].label).toBe('Noviembre')
+    expect(runSearch('mes pasado').ids).toEqual(['tx-transfer'])
+    expect(runSearch('noviembre').ids).toEqual(['tx-transfer'])
+  })
+
+  it('parses accounts (credit, debit, explicit by name/last4) and transaction types/MSI', () => {
+    expect(runSearch('con débito').ids).toEqual([
+      'tx-comida',
+      'tx-cafe-today',
+      'tx-nomina',
+      'tx-transfer',
+    ])
+    expect(runSearch('con 8830').parsed.chips[0].label).toBe('Crédito Oro')
+    expect(runSearch('con 8830').ids).toEqual([
+      'tx-sushi',
+      'tx-uber-today',
+      'tx-chedraui-yesterday',
+      'tx-dentista',
+    ])
+    expect(runSearch('ingresos').ids).toEqual(['tx-nomina'])
+    expect(runSearch('transferencias').ids).toEqual(['tx-transfer'])
+    expect(runSearch('msi').ids).toEqual(['tx-dentista'])
+  })
+
+  it('distinguishes literal user merchants ("uber") from dictionary fallback ("doctor" -> Salud)', () => {
+    const uber = runSearch('uber')
+    expect(uber.parsed.chips[0]).toMatchObject({ kind: 'term', label: 'Uber' })
+    expect(uber.ids).toEqual(['tx-uber-today'])
+
+    const doctor = runSearch('doctor')
+    expect(doctor.parsed.chips[0]).toMatchObject({ kind: 'category', label: 'Salud' })
+    expect(doctor.ids).toEqual(['tx-dentista'])
+  })
+
+  it('flags analytical or advisory questions with needsAgent=true', () => {
+    expect(parseSearchQuery('¿en qué gasté más este mes?', searchCtx).needsAgent).toBe(true)
+    expect(parseSearchQuery('cómo voy con mi presupuesto', searchCtx).needsAgent).toBe(true)
+    expect(parseSearchQuery('¿por qué gasté tanto?', searchCtx).needsAgent).toBe(true)
+    expect(parseSearchQuery('cuánto en uber', searchCtx).needsAgent).toBe(false)
+  })
+
+  it('A1-2: prefers exact account name for "con bbva" and matches all accounts for an institution', () => {
+    const bbvaAccounts: Account[] = [
+      {
+        id: 'acc-bbva',
+        name: 'BBVA',
+        type: 'debit',
+        institution: 'BBVA',
+        last4: '1001',
+        currency: 'MXN',
+        isActive: true,
+      },
+      {
+        id: 'acc-bbva-plat',
+        name: 'BBVA Platino',
+        type: 'credit',
+        institution: 'BBVA',
+        last4: '2002',
+        currency: 'MXN',
+        isActive: true,
+      },
+      {
+        id: 'acc-nu-deb',
+        name: 'Débito Nu',
+        type: 'debit',
+        institution: 'Nu',
+        last4: '3003',
+        currency: 'MXN',
+        isActive: true,
+      },
+      {
+        id: 'acc-nu-cred',
+        name: 'Crédito Nu',
+        type: 'credit',
+        institution: 'Nu',
+        last4: '4004',
+        currency: 'MXN',
+        isActive: true,
+      },
+    ]
+    const bbvaTxs: Transaction[] = [
+      {
+        id: 'tx-bbva',
+        accountId: 'acc-bbva',
+        type: 'expense',
+        amount: 10_000,
+        categoryId: 'cat-food',
+        date: '2026-12-18',
+        description: 'Tacos',
+        isReconciled: true,
+        createdAt: '2026-12-18',
+      },
+      {
+        id: 'tx-bbva-plat',
+        accountId: 'acc-bbva-plat',
+        type: 'expense',
+        amount: 20_000,
+        categoryId: 'cat-food',
+        date: '2026-12-18',
+        description: 'Sushi',
+        isReconciled: true,
+        createdAt: '2026-12-18',
+      },
+      {
+        id: 'tx-nu-deb',
+        accountId: 'acc-nu-deb',
+        type: 'expense',
+        amount: 5_000,
+        categoryId: 'cat-food',
+        date: '2026-12-18',
+        description: 'Café',
+        isReconciled: true,
+        createdAt: '2026-12-18',
+      },
+      {
+        id: 'tx-nu-cred',
+        accountId: 'acc-nu-cred',
+        type: 'expense',
+        amount: 15_000,
+        categoryId: 'cat-food',
+        date: '2026-12-18',
+        description: 'Pizza',
+        isReconciled: true,
+        createdAt: '2026-12-18',
+      },
+    ]
+    const ctxLocal = {
+      accounts: bbvaAccounts,
+      categories: CATEGORIES,
+      transactions: bbvaTxs,
+      referenceDate: REF_DATE,
+    }
+    const pCtx = {
+      accountsById: new Map(bbvaAccounts.map((a) => [a.id, a])),
+      categoriesById: new Map(CATEGORIES.map((c) => [c.id, c])),
+    }
+
+    const exact = parseSearchQuery('con bbva', ctxLocal)
+    expect(exact.chips.map((c) => c.label)).toEqual(['BBVA'])
+    expect(
+      bbvaTxs.filter((t) => exact.chips.every((c) => c.predicate(t, pCtx))).map((t) => t.id),
+    ).toEqual(['tx-bbva'])
+
+    const platino = parseSearchQuery('con bbva platino', ctxLocal)
+    expect(platino.chips.map((c) => c.label)).toEqual(['BBVA Platino'])
+    expect(
+      bbvaTxs.filter((t) => platino.chips.every((c) => c.predicate(t, pCtx))).map((t) => t.id),
+    ).toEqual(['tx-bbva-plat'])
+
+    const inst = parseSearchQuery('con nu', ctxLocal)
+    expect(inst.chips.map((c) => c.label)).toEqual(['Nu'])
+    expect(
+      bbvaTxs.filter((t) => inst.chips.every((c) => c.predicate(t, pCtx))).map((t) => t.id),
+    ).toEqual(['tx-nu-deb', 'tx-nu-cred'])
+  })
+
+  it('A1-3: resolves "tarjeta de débito", "más de 500 pesos", "crédito hipotecario", and "gastos"', () => {
+    const extraTxs: Transaction[] = [
+      ...SEARCH_TXS,
+      {
+        id: 'tx-hipoteca',
+        accountId: 'acc-debit-1',
+        type: 'expense',
+        amount: 1_200_000,
+        categoryId: 'cat-home',
+        date: '2026-12-05',
+        description: 'Pago crédito hipotecario',
+        isReconciled: true,
+        createdAt: '2026-12-05',
+      },
+    ]
+    const ctxExtra = { ...searchCtx, transactions: extraTxs }
+
+    const debitCard = parseSearchQuery('tarjeta de débito', ctxExtra)
+    expect(debitCard.chips.map((c) => c.label)).toEqual(['Débito'])
+    expect(
+      extraTxs
+        .filter((t) => debitCard.chips.every((c) => c.predicate(t, predCtx)))
+        .every((t) => predCtx.accountsById.get(t.accountId)?.type === 'debit'),
+    ).toBe(true)
+
+    const pesos = parseSearchQuery('más de 500 pesos', ctxExtra)
+    expect(pesos.chips.map((c) => c.label)).toEqual(['Más de $500'])
+    expect(
+      extraTxs.filter((t) => pesos.chips.every((c) => c.predicate(t, predCtx))).length,
+    ).toBeGreaterThan(0)
+
+    const mortgage = parseSearchQuery('crédito hipotecario', ctxExtra)
+    expect(mortgage.chips.some((c) => c.kind === 'accountType')).toBe(false)
+    expect(
+      extraTxs.filter((t) => mortgage.chips.every((c) => c.predicate(t, predCtx))).map((t) => t.id),
+    ).toEqual(['tx-hipoteca'])
+
+    const onlyExpenses = parseSearchQuery('gastos', ctxExtra)
+    expect(onlyExpenses.chips.map((c) => c.label)).toEqual(['Gastos'])
+    expect(
+      extraTxs
+        .filter((t) => onlyExpenses.chips.every((c) => c.predicate(t, predCtx)))
+        .every((t) => t.type === 'expense'),
+    ).toBe(true)
+  })
 })

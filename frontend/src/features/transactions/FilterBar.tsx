@@ -1,9 +1,18 @@
-import { Search, SlidersHorizontal, X } from 'lucide-react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  MessageCircle,
+  Search,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
 import { useState } from 'react'
-import { Input, Sheet, Separator, Button } from '@/components/ui'
+import { Button, Separator, Sheet } from '@/components/ui'
+import type { SearchFilterChip } from '@/lib/local-parser'
+import { useAgentStore } from '@/stores/agent'
 import { useTransactionFilters } from '@/stores/transactionFilters'
 import type { TransactionFilterType } from '@/stores/transactionFilters'
-import type { Category, Account } from '@/types'
+import type { Account, Category } from '@/types'
 import { cn } from '@/lib/utils'
 
 const TYPE_TABS: { label: string; value: TransactionFilterType }[] = [
@@ -13,128 +22,187 @@ const TYPE_TABS: { label: string; value: TransactionFilterType }[] = [
   { label: 'Transferencias', value: 'transfer' },
 ]
 
+const QUICK_SUGGESTIONS = ['uber', 'más de 500', 'con crédito ayer', 'doctor', 'ingresos']
+
 interface FilterBarProps {
   categories: Category[]
   accounts: Account[]
+  activeChips?: SearchFilterChip[]
+  onDismissChip?: (key: string) => void
+  onResetDismissedChips?: () => void
+  needsAgent?: boolean
+  filteredCount?: number
 }
 
-export function FilterBar({ categories, accounts }: FilterBarProps) {
+export function FilterBar({
+  categories,
+  accounts,
+  activeChips = [],
+  onDismissChip,
+  onResetDismissedChips,
+  needsAgent = false,
+  filteredCount,
+}: FilterBarProps) {
   const filters = useTransactionFilters()
+  const openWithDraft = useAgentStore((s) => s.openWithDraft)
   const [sheetOpen, setSheetOpen] = useState(false)
 
-  const activeFilterCount = (filters.accountId ? 1 : 0) + (filters.categoryId ? 1 : 0)
+  const hasSearch = Boolean(filters.search.trim())
+  const manualFilterCount =
+    (filters.accountId ? 1 : 0) + (filters.categoryId ? 1 : 0) + (filters.type !== 'all' ? 1 : 0)
+
+  const applySearch = (value: string) => {
+    onResetDismissedChips?.()
+    filters.setSearch(value)
+  }
+
+  const visibleSuggestions = hasSearch ? QUICK_SUGGESTIONS.slice(0, 2) : QUICK_SUGGESTIONS
+  const showAgentFallback = hasSearch && (needsAgent || filteredCount === 0)
 
   return (
-    <div className="space-y-2">
-      {/* Global search + advanced category filter */}
+    <div className="space-y-2.5">
+      {/* Search pill + advanced filters trigger */}
       <div className="flex items-center gap-2">
-        <div className="relative flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            aria-label="Buscar movimientos"
-            placeholder="Busca todo: descripción, comercio, cuenta o categoría…"
+        <div className="flex h-[52px] flex-1 items-center gap-2.5 rounded-full bg-[var(--surf)] pl-4 pr-1.5">
+          <Search className="h-5 w-5 shrink-0 text-[var(--mut)]" aria-hidden="true" />
+          <input
+            type="text"
+            aria-label="Buscar o preguntar"
+            placeholder="Busca o pregunta algo"
             value={filters.search}
-            onChange={(e) => filters.setSearch(e.target.value)}
-            className="pl-8"
+            onChange={(e) => applySearch(e.target.value)}
+            className="h-11 min-w-0 flex-1 bg-transparent text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus:outline-none"
           />
-          {filters.search && (
+          {hasSearch && (
             <button
+              type="button"
               aria-label="Limpiar búsqueda"
-              onClick={() => filters.setSearch('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              onClick={() => applySearch('')}
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--mut)] transition-colors hover:bg-[var(--ctrl)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-[18px] w-[18px]" aria-hidden="true" />
             </button>
           )}
         </div>
 
-        <Button
+        <button
+          type="button"
           aria-label="Abrir filtros"
-          variant="outline"
-          size="icon"
-          className="relative shrink-0"
           onClick={() => setSheetOpen(true)}
+          className={cn(
+            'relative flex h-[52px] w-[52px] shrink-0 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]',
+            manualFilterCount > 0
+              ? 'bg-[var(--fg)] text-[var(--inv)]'
+              : 'bg-[var(--surf)] text-[var(--fg)] hover:bg-[var(--ctrl)]',
+          )}
         >
-          <SlidersHorizontal className="h-4 w-4" />
-          {activeFilterCount > 0 && (
+          <SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden="true" />
+          {manualFilterCount > 0 && (
             <span
               aria-hidden="true"
-              className="absolute -right-1 -top-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[9px] font-bold text-primary-foreground"
+              className="absolute right-2.5 top-2.5 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--pos)] text-[10px] font-bold text-white"
             >
-              {activeFilterCount}
+              {manualFilterCount}
             </span>
           )}
-        </Button>
+        </button>
       </div>
 
-      {/* Account is frequent enough to deserve a visible one-tap selector. */}
-      <select
-        aria-label="Filtrar por cuenta"
-        className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
-        value={filters.accountId ?? ''}
-        onChange={(event) => filters.setAccount(event.target.value || null)}
-      >
-        <option value="">Todas las cuentas</option>
-        {accounts.map((account) => (
-          <option key={account.id} value={account.id}>
-            {account.name} · {account.last4}
-          </option>
-        ))}
-      </select>
-
-      {/* Type tabs — horizontally scrollable */}
-      <div className="scrollbar-hide flex gap-1 overflow-x-auto rounded-lg bg-muted p-0.5">
-        {TYPE_TABS.map((tab) => (
+      {/* Horizontal chips strip: active parsed chips + active manual filters + suggestions */}
+      <div className="scrollbar-hide -mx-3 flex items-center gap-2 overflow-x-auto px-3 py-0.5 sm:mx-0 sm:px-0">
+        {activeChips.map((chip) => (
           <button
-            key={tab.value}
-            onClick={() => filters.setType(tab.value)}
-            className={cn(
-              'h-6 shrink-0 rounded-[6px] px-2.5 text-[11px] font-medium transition-colors',
-              filters.type === tab.value
-                ? 'bg-background text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                : 'text-muted-foreground hover:text-foreground',
-            )}
+            key={chip.key}
+            type="button"
+            aria-label={`Quitar filtro ${chip.label}`}
+            onClick={() => onDismissChip?.(chip.key)}
+            className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fg)] px-4 text-[13px] font-semibold text-[var(--inv)] transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
           >
-            {tab.label}
+            <span>{chip.label}</span>
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        ))}
+
+        {filters.type !== 'all' && (
+          <ManualFilterChip
+            label={TYPE_TABS.find((t) => t.value === filters.type)?.label ?? filters.type}
+            onClear={() => filters.setType('all')}
+          />
+        )}
+
+        {filters.accountId && (
+          <ManualFilterChip
+            label={accounts.find((a) => a.id === filters.accountId)?.name ?? 'Cuenta'}
+            onClear={() => filters.setAccount(null)}
+          />
+        )}
+
+        {filters.categoryId && (
+          <ManualFilterChip
+            label={categories.find((c) => c.id === filters.categoryId)?.name ?? 'Categoría'}
+            onClear={() => filters.setCategory(null)}
+          />
+        )}
+
+        {showAgentFallback && (
+          <button
+            type="button"
+            onClick={(event) => openWithDraft(filters.search.trim(), event.currentTarget)}
+            className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--piz)] px-4 text-[13px] font-semibold text-[var(--pizi)] transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
+          >
+            <MessageCircle className="h-4 w-4" aria-hidden="true" />
+            <span>Preguntar a budg</span>
+          </button>
+        )}
+
+        {visibleSuggestions.map((suggestion) => (
+          <button
+            key={suggestion}
+            type="button"
+            onClick={() => applySearch(suggestion)}
+            className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
+          >
+            {suggestion}
           </button>
         ))}
       </div>
 
-      {/* Month selector */}
-      <MonthSelector value={filters.month} onChange={filters.setMonth} />
+      {/* Month selector — active when not doing a global search */}
+      {!hasSearch && <MonthSelector value={filters.month} onChange={filters.setMonth} />}
 
-      {/* Active filter chips */}
-      {activeFilterCount > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {filters.accountId && (
-            <FilterChip
-              label={accounts.find((a) => a.id === filters.accountId)?.name ?? 'Cuenta'}
-              onClear={() => filters.setAccount(null)}
-            />
-          )}
-          {filters.categoryId && (
-            <FilterChip
-              label={categories.find((c) => c.id === filters.categoryId)?.name ?? 'Categoría'}
-              onClear={() => filters.setCategory(null)}
-            />
-          )}
-        </div>
-      )}
-
-      {/* Advanced filters sheet */}
+      {/* Advanced filters sheet: preserves account, category & type (incl. transfers) */}
       <Sheet
         open={sheetOpen}
         onClose={() => setSheetOpen(false)}
         title="Filtros"
-        description="Filtra por cuenta o categoría"
+        description="Filtra por tipo, cuenta o categoría"
       >
         <div className="space-y-5">
+          {/* Type */}
+          <div>
+            <p className="mb-2 text-xs font-medium uppercase tracking-wider text-[var(--mut)]">
+              Tipo
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {TYPE_TABS.map((tab) => (
+                <FilterPill
+                  key={tab.value}
+                  active={filters.type === tab.value}
+                  onClick={() => filters.setType(tab.value)}
+                  label={tab.label}
+                />
+              ))}
+            </div>
+          </div>
+
+          <Separator />
+
           {/* Account */}
           <div>
-            <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <p className="mb-2 text-xs font-medium uppercase tracking-wider text-[var(--mut)]">
               Cuenta
             </p>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               <FilterPill
                 active={!filters.accountId}
                 onClick={() => filters.setAccount(null)}
@@ -146,7 +214,7 @@ export function FilterBar({ categories, accounts }: FilterBarProps) {
                   key={acc.id}
                   active={filters.accountId === acc.id}
                   onClick={() => filters.setAccount(acc.id)}
-                  label={`${acc.name} · ${acc.last4}`}
+                  label={acc.last4 ? `${acc.name} · ${acc.last4}` : acc.name}
                 />
               ))}
             </div>
@@ -156,10 +224,10 @@ export function FilterBar({ categories, accounts }: FilterBarProps) {
 
           {/* Category */}
           <div>
-            <p className="mb-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
+            <p className="mb-2 text-xs font-medium uppercase tracking-wider text-[var(--mut)]">
               Categoría
             </p>
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap gap-2">
               <FilterPill
                 active={!filters.categoryId}
                 onClick={() => filters.setCategory(null)}
@@ -179,11 +247,12 @@ export function FilterBar({ categories, accounts }: FilterBarProps) {
             </div>
           </div>
 
-          {(filters.accountId || filters.categoryId) && (
+          {manualFilterCount > 0 && (
             <Button
               variant="outline"
-              className="w-full"
+              className="min-h-[44px] w-full rounded-full"
               onClick={() => {
+                filters.setType('all')
                 filters.setAccount(null)
                 filters.setCategory(null)
               }}
@@ -197,15 +266,16 @@ export function FilterBar({ categories, accounts }: FilterBarProps) {
   )
 }
 
-function FilterChip({ label, onClear }: { label: string; onClear: () => void }) {
+function ManualFilterChip({ label, onClear }: { label: string; onClear: () => void }) {
   return (
     <button
+      type="button"
       aria-label={`Quitar filtro ${label}`}
       onClick={onClear}
-      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
+      className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fg)] px-4 text-[13px] font-semibold text-[var(--inv)] transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
     >
-      {label}
-      <X className="h-3 w-3" />
+      <span>{label}</span>
+      <X className="h-3.5 w-3.5" aria-hidden="true" />
     </button>
   )
 }
@@ -223,13 +293,14 @@ function FilterPill({
 }) {
   return (
     <button
+      type="button"
       aria-label={ariaLabel}
       onClick={onClick}
       className={cn(
-        'rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors',
+        'min-h-[44px] rounded-full px-4 py-2 text-[13px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]',
         active
-          ? 'bg-primary text-primary-foreground'
-          : 'bg-muted text-muted-foreground hover:bg-accent',
+          ? 'bg-[var(--fg)] text-[var(--inv)]'
+          : 'bg-[var(--ctrl)] text-[var(--fg)] hover:opacity-90',
       )}
     >
       {label}
@@ -251,37 +322,23 @@ function MonthSelector({ value, onChange }: { value: string; onChange: (m: strin
   }
 
   return (
-    <div className="flex items-center justify-between">
+    <div className="flex items-center justify-between pt-0.5">
       <button
+        type="button"
         aria-label="Mes anterior"
         onClick={() => shift(-1)}
-        className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--mut)] transition-colors hover:bg-[var(--ctrl)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
       >
-        <svg
-          className="h-4 w-4"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-        >
-          <path d="M15 18l-6-6 6-6" />
-        </svg>
+        <ChevronLeft className="h-4 w-4" aria-hidden="true" />
       </button>
-      <span className="text-xs font-medium capitalize">{label}</span>
+      <span className="text-[13px] font-semibold capitalize text-[var(--fg)]">{label}</span>
       <button
+        type="button"
         aria-label="Mes siguiente"
         onClick={() => shift(1)}
-        className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--mut)] transition-colors hover:bg-[var(--ctrl)] hover:text-[var(--fg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
       >
-        <svg
-          className="h-4 w-4"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-        >
-          <path d="M9 18l6-6-6-6" />
-        </svg>
+        <ChevronRight className="h-4 w-4" aria-hidden="true" />
       </button>
     </div>
   )

@@ -84,4 +84,30 @@ describe('streamAgentChat', () => {
 
     expect(cancelled).toBe(true)
   })
+
+  it('forwards optional proposal payload in response.completed frames', async () => {
+    vi.mocked(authFetch).mockResolvedValue(
+      streamResponse([
+        '{"type":"response.completed","runId":"run-2","sequence":1,"data":{"status":"confirmation_required","message":"¿Confirmas?","summary":"Propuesta","artifacts":[],"confirmationToken":"tok-9","confirmationTool":"create_transaction","proposal":{"type":"expense","amountCents":18000,"accountName":"Crédito","categoryName":"Comida","date":"2026-12-17","description":"Pizza"}}}',
+      ]),
+    )
+    const onCompleted = vi.fn()
+
+    await streamAgentChat({ messages: [{ role: 'user', content: '180 pizza' }] }, { onCompleted })
+
+    expect(onCompleted).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmationToken: 'tok-9',
+        confirmationTool: 'create_transaction',
+        proposal: {
+          type: 'expense',
+          amountCents: 18000,
+          accountName: 'Crédito',
+          categoryName: 'Comida',
+          date: '2026-12-17',
+          description: 'Pizza',
+        },
+      }),
+    )
+  })
 })

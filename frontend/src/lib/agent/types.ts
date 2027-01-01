@@ -54,10 +54,13 @@ export interface AgentSSEEvent {
   data?: unknown
 }
 
+export type AgentProposal = Record<string, unknown>
+
 export interface AgentCompletedData extends AgentFinalResponse {
   confirmationToken?: string
   confirmationExpiresAt?: string
   confirmationTool?: string
+  proposal?: AgentProposal | null
 }
 
 export interface AgentErrorData {
@@ -79,4 +82,5 @@ export interface PendingConfirmation {
   toolName: string
   token: string
   expiresAt: Date | null
+  proposal?: AgentProposal | null
 }

@@ -281,6 +281,155 @@ describe('StatementReconciliationPanel', () => {
     expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeEnabled()
   })
 
+  it('explains missing last4 clearly when account.last4 is empty and still blocks until confirmed', async () => {
+    const mismatched = reconciliation()
+    mismatched.statement.warnings = ['card_last4_mismatch']
+    vi.mocked(api.reconcileStatement).mockResolvedValue(mismatched)
+
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <StatementReconciliationPanel
+          open
+          onClose={vi.fn()}
+          account={{ ...card, last4: '' }}
+          debitAccounts={[debit]}
+          categories={categories}
+        />
+      </QueryClientProvider>,
+    )
+
+    const { user } = await uploadPdf()
+    await screen.findByText('2 faltantes')
+
+    expect(
+      screen.getByText(/no tiene últimos 4 dígitos guardados \(el PDF termina en 4321\)/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/••\)/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Registrar \d/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeDisabled()
+
+    await user.click(
+      screen.getByLabelText('Confirmo que este estado de cuenta (••4321) es de Joy.'),
+    )
+    expect(screen.getByRole('button', { name: 'Registrar 1 movimiento(s)' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Guardar corte en budg' })).toBeEnabled()
+  })
+
+  it('shows Todo cuadra only when reconciled cleanly and notes post-cut transactions', async () => {
+    const data = reconciliation()
+    data.statement.warnings = []
+    data.movements = data.movements.filter((m) => m.status === 'matched')
+    data.onlyInBudg = [
+      { id: 'tx-post', date: '2026-07-10', type: 'expense', description: 'Uber', amount: 8_730 },
+    ]
+    data.summary = {
+      matched: 1,
+      missing: 0,
+      installmentsMatched: 0,
+      installmentsUnmatched: 0,
+      onlyInBudg: 1,
+      missingCharges: 0,
+      missingCredits: 0,
+    }
+    vi.mocked(api.reconcileStatement).mockResolvedValue(data)
+    renderPanel()
+    await uploadPdf()
+    await screen.findByText('0 faltantes')
+
+    expect(screen.getByText('Diferencia con el banco')).toBeInTheDocument()
+    expect(screen.getByText('Todo cuadra')).toBeInTheDocument()
+    expect(screen.getByText(/entra en el siguiente corte/)).toBeInTheDocument()
+  })
+
+  it('A3-3: does not show Todo cuadra when warnings, unmatched installments, or in-period onlyInBudg remain, and says Cuadrará al registrar before applying', async () => {
+    // 1. Default reconciliation has charges_total_mismatch, 1 unmatched installment ($500), and 1 in-period onlyInBudg ($42)
+    renderPanel()
+    const { user } = await uploadPdf()
+    await screen.findByText('2 faltantes')
+
+    await user.click(screen.getByLabelText('Registrar SU ABONO...GRACIAS'))
+    expect(screen.queryByText('Todo cuadra')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('Revisa mensualidades, sobrantes del periodo o totales del PDF'),
+    ).toBeInTheDocument()
+
+    // 2. Clean reconciliation with only missing movements checked -> Cuadrará al registrar (not Todo cuadra yet!)
+    const clean = reconciliation()
+    clean.statement.warnings = []
+    clean.movements = clean.movements.filter((m) => m.status !== 'installment_unmatched')
+    clean.onlyInBudg = []
+    clean.summary.installmentsUnmatched = 0
+    clean.summary.onlyInBudg = 0
+    vi.mocked(api.reconcileStatement).mockResolvedValue(clean)
+
+    await user.click(screen.getByRole('button', { name: 'Subir otro PDF' }))
+    await uploadPdf()
+    await screen.findByText('2 faltantes')
+
+    await user.click(screen.getByLabelText('Registrar SU ABONO...GRACIAS'))
+    expect(screen.getByText('Cuadrará al registrar')).toBeInTheDocument()
+    expect(screen.queryByText('Todo cuadra')).not.toBeInTheDocument()
+  })
+
+  it('A3-1: reconciles cleanly to Todo cuadra when bank PDF has one full $800 payment matching the single linked payment', async () => {
+    const matchedSinglePayment: StatementReconciliation = {
+      statement: {
+        issuer: 'banamex',
+        product: 'JOY BANAMEX',
+        cardLast4: '4321',
+        periodStart: '2026-07-13',
+        periodEnd: '2026-08-12',
+        paymentDueDate: '2026-08-28',
+        paymentToAvoidInterest: 0,
+        minimumPayment: 0,
+        totalCharges: 17_500,
+        totalCredits: 80_000,
+        warnings: [],
+      },
+      movements: [
+        {
+          line: 1,
+          operationDate: '2026-07-20',
+          postingDate: '2026-07-20',
+          description: 'SUPERMERCADO',
+          amount: 17_500,
+          direction: 'charge',
+          status: 'matched',
+          transactionId: 'tx-1',
+        },
+        {
+          line: 2,
+          operationDate: '2026-07-22',
+          postingDate: '2026-07-22',
+          description: 'SU PAGO...GRACIAS',
+          amount: 80_000,
+          direction: 'credit',
+          status: 'matched',
+          transactionId: 'pay-all-1',
+        },
+      ],
+      onlyInBudg: [],
+      summary: {
+        matched: 2,
+        missing: 0,
+        installmentsMatched: 0,
+        installmentsUnmatched: 0,
+        onlyInBudg: 0,
+        missingCharges: 0,
+        missingCredits: 0,
+      },
+    }
+    vi.mocked(api.reconcileStatement).mockResolvedValue(matchedSinglePayment)
+    renderPanel()
+    await uploadPdf()
+    await screen.findByText('2 ya registrados')
+
+    expect(screen.getByText('$0.00')).toBeInTheDocument()
+    expect(screen.getByText('Todo cuadra')).toBeInTheDocument()
+    expect(screen.getByText('2 de 2 movimientos cuadran')).toBeInTheDocument()
+  })
+
   it('shows readable upload errors', async () => {
     vi.mocked(api.reconcileStatement).mockRejectedValue(
       new Error('Por ahora solo se soportan estados de cuenta de tarjeta Banamex.'),
