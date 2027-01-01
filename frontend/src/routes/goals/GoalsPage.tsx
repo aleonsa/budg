@@ -1,10 +1,10 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Header } from '@/components/layout/Header'
+import { ChevronLeft, Plus } from 'lucide-react'
 import { EmptyState } from '@/components/common/EmptyState'
-import { Amount } from '@/components/common/Amount'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
-import { Badge, Button, Card, Input, Label, Progress, Separator } from '@/components/ui'
+import { Button, Input, Label } from '@/components/ui'
 import {
   deriveGoalProgress,
   useAccounts,
@@ -12,10 +12,18 @@ import {
   useSavingsOverview,
 } from '@/hooks/useQueries'
 import { today } from '@/lib/date'
-import { centsToInput, formatMoney, toCents } from '@/lib/format'
+import { centsToInput, formatMoney, formatMoneyWhole, toCents } from '@/lib/format'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/query-keys'
-import type { SavingsGoal, SavingsGoalWithProgress } from '@/types'
+import { useQuickActionStore } from '@/stores/quickAction'
+import type { Cents, SavingsGoal, SavingsGoalWithProgress } from '@/types'
+
+const GOAL_TONES = [
+  { soft: 'var(--sal)', ink: 'var(--sali)', vivid: 'var(--salv)' },
+  { soft: 'var(--ocr)', ink: 'var(--ocri)', vivid: 'var(--ocrv)' },
+  { soft: 'var(--piz)', ink: 'var(--pizi)', vivid: 'var(--pizv)' },
+  { soft: 'var(--cir)', ink: 'var(--ciri)', vivid: 'var(--cirv)' },
+] as const
 
 const dateFormatter = new Intl.DateTimeFormat('es-MX', {
   day: 'numeric',
@@ -23,8 +31,17 @@ const dateFormatter = new Intl.DateTimeFormat('es-MX', {
   year: 'numeric',
 })
 
+const monthYearFormatter = new Intl.DateTimeFormat('es-MX', {
+  month: 'long',
+  year: 'numeric',
+})
+
 function formatPercent(value: number) {
   return `${Math.round(value * 100)}%`
+}
+
+function formatGoalAmount(cents: Cents): string {
+  return Math.abs(cents) % 100 === 0 ? formatMoneyWhole(cents) : formatMoney(cents)
 }
 
 function isValidAmountInput(value: string, allowBlank = false) {
@@ -35,12 +52,11 @@ function isValidAmountInput(value: string, allowBlank = false) {
 }
 
 function getDaysUntil(date: string) {
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-
+  const now = new Date()
+  now.setHours(0, 0, 0, 0)
   const target = new Date(`${date}T00:00:00`)
   const millisecondsPerDay = 24 * 60 * 60 * 1000
-  return Math.ceil((target.getTime() - today.getTime()) / millisecondsPerDay)
+  return Math.ceil((target.getTime() - now.getTime()) / millisecondsPerDay)
 }
 
 function getTargetDateLabel(goal: SavingsGoalWithProgress) {
@@ -51,8 +67,9 @@ function getTargetDateLabel(goal: SavingsGoalWithProgress) {
 
   if (goal.isCompleted) return { label: formattedDate, tone: 'muted' as const }
   if (daysUntil < 0) return { label: `Vencida · ${formattedDate}`, tone: 'danger' as const }
-  if (daysUntil <= 30)
+  if (daysUntil <= 30) {
     return { label: `${daysUntil} días · ${formattedDate}`, tone: 'warning' as const }
+  }
   return { label: formattedDate, tone: 'muted' as const }
 }
 
@@ -60,42 +77,65 @@ function getGoalState(goal: SavingsGoalWithProgress) {
   if (goal.isCompleted || goal.progress >= 1) {
     return { label: 'Completada', tone: 'success' as const }
   }
-
   if (!goal.targetDate) {
     return { label: 'En progreso', tone: 'muted' as const }
   }
-
   const daysUntil = getDaysUntil(goal.targetDate)
   if (daysUntil < 0) return { label: 'Vencida', tone: 'danger' as const }
   if (daysUntil <= 30) return { label: 'Próxima', tone: 'warning' as const }
   return { label: 'En progreso', tone: 'muted' as const }
 }
 
-function GoalStatusBadge({ goal }: { goal: SavingsGoalWithProgress }) {
-  const state = getGoalState(goal)
+function getGoalEtaText(goal: SavingsGoalWithProgress, displayedCurrent: Cents): string {
+  const remaining = Math.max(0, goal.targetAmount - displayedCurrent)
+  if (goal.isCompleted || remaining === 0) {
+    return 'Meta cumplida'
+  }
+  if (goal.targetDate) {
+    const daysUntil = getDaysUntil(goal.targetDate)
+    if (daysUntil < 0) {
+      return `Faltan ${formatMoney(remaining)}`
+    }
+    const monthsRemaining = Math.max(1, Math.ceil(daysUntil / 30))
+    const monthlyNeeded = Math.max(100, Math.ceil(remaining / monthsRemaining / 100) * 100)
+    const targetMonthYear = monthYearFormatter.format(new Date(`${goal.targetDate}T00:00:00`))
+    return `Con ${formatGoalAmount(monthlyNeeded)} al mes llegas en ${targetMonthYear}`
+  }
+  return `Faltan ${formatMoney(remaining)}`
+}
 
-  if (state.tone === 'success') return <Badge accent="green">{state.label}</Badge>
-  if (state.tone === 'danger') {
-    return (
-      <Badge
-        variant="muted"
-        className="bg-[hsl(var(--color-red-soft))] text-[hsl(var(--color-red))]"
+function GoalsTopBar({ onCreate }: { onCreate?: () => void }) {
+  return (
+    <header className="flex min-h-[44px] items-center gap-1 pt-2">
+      <Link
+        to="/more"
+        aria-label="Volver"
+        className="-ml-2.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--fg)] transition-transform active:scale-95 motion-reduce:transition-none sm:hidden"
       >
-        {state.label}
-      </Badge>
-    )
-  }
-  if (state.tone === 'warning') {
-    return (
-      <Badge
-        variant="muted"
-        className="bg-[hsl(var(--color-orange-soft))] text-[hsl(var(--color-orange))]"
-      >
-        {state.label}
-      </Badge>
-    )
-  }
-  return <Badge variant="muted">{state.label}</Badge>
+        <ChevronLeft className="h-6 w-6" aria-hidden="true" />
+      </Link>
+      <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold tracking-[-0.02em] text-[var(--fg)]">
+        Metas
+      </h1>
+      {onCreate && (
+        <button
+          type="button"
+          onClick={onCreate}
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60 active:scale-[0.98] motion-reduce:transition-none"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Nueva meta</span>
+        </button>
+      )}
+    </header>
+  )
+}
+
+interface SliderDraft {
+  goalId: string
+  accountId: string
+  targetCents: Cents
+  operationId: string
 }
 
 export default function GoalsPage() {
@@ -103,12 +143,16 @@ export default function GoalsPage() {
   const [editingGoal, setEditingGoal] = useState<SavingsGoal | null>(null)
   const [deletingGoal, setDeletingGoal] = useState<SavingsGoal | null>(null)
   const [savingGoal, setSavingGoal] = useState<SavingsGoal | null>(null)
+  const [selectedPoolAccountId, setSelectedPoolAccountId] = useState<string>('')
+  const [sliderDraft, setSliderDraft] = useState<SliderDraft | null>(null)
+
   const goalsQuery = useSavingsGoals()
   const accountsQuery = useAccounts()
   const overviewQuery = useSavingsOverview()
+  const openQuickAction = useQuickActionStore((s) => s.openQuickAction)
   const queryClient = useQueryClient()
 
-  // New goal form
+  // New/edit goal form
   const [fName, setFName] = useState('')
   const [fTarget, setFTarget] = useState('')
   const [fAccount, setFAccount] = useState('')
@@ -122,6 +166,8 @@ export default function GoalsPage() {
   const [fSaveDate, setFSaveDate] = useState(today())
   const [saveOperationId, setSaveOperationId] = useState('')
   const [showSaveErrors, setShowSaveErrors] = useState(false)
+
+  // Manage (assign / release / reallocate) form
   const [managingGoal, setManagingGoal] = useState<SavingsGoal | null>(null)
   const [manageMode, setManageMode] = useState<'assign' | 'release' | 'reallocate'>('assign')
   const [fManageAmount, setFManageAmount] = useState('')
@@ -197,11 +243,36 @@ export default function GoalsPage() {
           ),
     onSuccess: invalidateGoalQueries,
   })
+  const sliderMut = useMutation({
+    mutationFn: (input: {
+      goalId: string
+      accountId: string
+      deltaCents: Cents
+      date: string
+      operationId: string
+    }) =>
+      api.allocateSavings(
+        input.goalId,
+        {
+          accountId: input.accountId,
+          amount: input.deltaCents,
+          date: input.date,
+        },
+        { idempotencyKey: input.operationId },
+      ),
+    onSuccess: async () => {
+      await invalidateGoalQueries()
+      setSliderDraft(null)
+    },
+    onError: () => invalidateGoalQueries(),
+  })
 
   function invalidateGoalQueries() {
-    queryClient.invalidateQueries({ queryKey: queryKeys.savingsGoals })
-    queryClient.invalidateQueries({ queryKey: queryKeys.savingsOverview })
-    queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
+    return Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.savingsGoals }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.savingsOverview }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.dashboard }),
+    ])
   }
 
   const openGoalPanel = () => {
@@ -311,13 +382,7 @@ export default function GoalsPage() {
         return
       }
       updateMut.reset()
-      updateMut.mutate(
-        {
-          id: editingGoal.id,
-          patch,
-        },
-        { onSuccess: closeGoalPanel },
-      )
+      updateMut.mutate({ id: editingGoal.id, patch }, { onSuccess: closeGoalPanel })
       return
     }
     createMut.reset()
@@ -393,12 +458,15 @@ export default function GoalsPage() {
 
   if (goalsQuery.isError || accountsQuery.isError || overviewQuery.isError) {
     return (
-      <>
-        <Header title="Metas" subtitle="Ahorro y objetivos" />
-        <Card role="alert" className="my-4 p-3 text-sm text-destructive">
+      <div className="space-y-4 pb-6">
+        <GoalsTopBar />
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
           No se pudieron cargar las metas. Intenta de nuevo.
-        </Card>
-      </>
+        </div>
+      </div>
     )
   }
 
@@ -406,22 +474,14 @@ export default function GoalsPage() {
 
   if (isLoading) {
     return (
-      <>
-        <Header
-          title="Metas"
-          subtitle="Ahorro y objetivos"
-          action={
-            <Button size="sm" onClick={() => openGoalPanel()}>
-              Nueva meta
-            </Button>
-          }
-        />
-        <div className="space-y-3 py-4">
-          <Card className="h-24 animate-pulse bg-muted/40" />
-          <Card className="h-28 animate-pulse bg-muted/40" />
-          <Card className="h-28 animate-pulse bg-muted/40" />
+      <div className="space-y-4 pb-6">
+        <GoalsTopBar onCreate={() => openGoalPanel()} />
+        <div className="space-y-2.5">
+          <div className="h-32 animate-pulse rounded-[20px] bg-[var(--surf)]" />
+          <div className="h-36 animate-pulse rounded-[22px] bg-[var(--surf)]" />
+          <div className="h-36 animate-pulse rounded-[22px] bg-[var(--surf)]" />
         </div>
-      </>
+      </div>
     )
   }
 
@@ -435,6 +495,7 @@ export default function GoalsPage() {
   const goalTargetInvalid =
     showGoalErrors && (!isValidAmountInput(fTarget) || toCents(fTarget) <= 0)
   const activeGoalMutation = editingGoal ? updateMut : createMut
+
   const goalPanel = (
     <MockActionPanel
       open={isGoalPanelOpen}
@@ -466,36 +527,34 @@ export default function GoalsPage() {
           }
         />
         {goalNameInvalid && (
-          <p id="goal-name-error" role="alert" className="text-xs text-destructive">
+          <p id="goal-name-error" role="alert" className="text-xs text-[var(--neg)]">
             El nombre es obligatorio.
           </p>
         )}
       </div>
-      <div className="grid gap-2">
-        <div className="space-y-1.5">
-          <Label htmlFor="goal-target">Objetivo</Label>
-          <Input
-            id="goal-target"
-            placeholder="$0.00"
-            inputMode="decimal"
-            value={fTarget}
-            onChange={(e) => setFTarget(e.target.value)}
-            aria-invalid={goalTargetInvalid || undefined}
-            aria-describedby={goalTargetInvalid ? 'goal-target-error' : undefined}
-          />
-          {goalTargetInvalid && (
-            <p id="goal-target-error" role="alert" className="text-xs text-destructive">
-              El objetivo debe ser mayor que cero.
-            </p>
-          )}
-        </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="goal-target">Objetivo</Label>
+        <Input
+          id="goal-target"
+          placeholder="$0.00"
+          inputMode="decimal"
+          value={fTarget}
+          onChange={(e) => setFTarget(e.target.value)}
+          aria-invalid={goalTargetInvalid || undefined}
+          aria-describedby={goalTargetInvalid ? 'goal-target-error' : undefined}
+        />
+        {goalTargetInvalid && (
+          <p id="goal-target-error" role="alert" className="text-xs text-[var(--neg)]">
+            El objetivo debe ser mayor que cero.
+          </p>
+        )}
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <Label htmlFor="goal-account">Cuenta vinculada</Label>
           <select
             id="goal-account"
-            className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]"
             value={fAccount}
             onChange={(e) => setFAccount(e.target.value)}
           >
@@ -518,7 +577,7 @@ export default function GoalsPage() {
         </div>
       </div>
       {activeGoalMutation.error && (
-        <p id="goal-save-error" role="alert" className="text-xs text-destructive">
+        <p id="goal-save-error" role="alert" className="text-xs text-[var(--neg)]">
           No se pudo {editingGoal ? 'actualizar' : 'crear'} la meta. Intenta de nuevo.
         </p>
       )}
@@ -527,37 +586,49 @@ export default function GoalsPage() {
 
   if (goals.length === 0) {
     return (
-      <>
-        <Header
-          title="Metas"
-          subtitle="Ahorro y objetivos"
+      <div className="space-y-4 pb-6">
+        <GoalsTopBar onCreate={() => openGoalPanel()} />
+        <EmptyState
+          title="Sin metas activas"
+          description="Define una meta de ahorro para trackear tu progreso."
           action={
-            <Button size="sm" onClick={() => openGoalPanel()}>
-              Nueva meta
+            <Button size="lg" className="rounded-full" onClick={() => openGoalPanel()}>
+              Crear meta
             </Button>
           }
         />
-        <div className="py-4">
-          <EmptyState
-            title="Sin metas activas"
-            description="Define una meta de ahorro para trackear tu progreso."
-            action={
-              <Button size="sm" onClick={() => openGoalPanel()}>
-                Crear meta
-              </Button>
-            }
-          />
-        </div>
         {goalPanel}
-      </>
+      </div>
     )
   }
 
   const accountsMap = new Map(accounts.map((account) => [account.id, account]))
+  const overviewAccountsMap = new Map(overview.accounts.map((item) => [item.accountId, item]))
+  const savingsEligibleMxnAccounts = savingsEligibleAccounts.filter(
+    (account) => account.currency === 'MXN',
+  )
+  const sliderEligibleAccounts = [
+    ...overview.accounts,
+    ...savingsEligibleMxnAccounts
+      .filter((acc) => !overviewAccountsMap.has(acc.id))
+      .map((acc) => {
+        const balance = acc.balance ?? 0
+        return {
+          accountId: acc.id,
+          accountName: acc.name,
+          balance,
+          allocatedAmount: 0 as Cents,
+          unallocatedAmount: Math.max(0, balance) as Cents,
+        }
+      }),
+  ]
+  const sliderAccountsMap = new Map(sliderEligibleAccounts.map((item) => [item.accountId, item]))
+
   const goalsWithProgress = deriveGoalProgress(goals).sort((a, b) => {
     if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1
     return a.order - b.order
   })
+
   const totalTarget = goalsWithProgress.reduce((sum, goal) => sum + goal.targetAmount, 0)
   const totalSaved = goalsWithProgress.reduce((sum, goal) => sum + goal.currentAmount, 0)
   const totalRemaining = goalsWithProgress.reduce(
@@ -573,311 +644,513 @@ export default function GoalsPage() {
     .filter((goal) => Boolean(goal.targetDate))
     .sort((a, b) => getDaysUntil(a.targetDate ?? '') - getDaysUntil(b.targetDate ?? ''))[0]
 
+  // Keep top totals anchored to backend overview when available; only fall back to
+  // linked/eligible MXN debit accounts when overview.accounts is empty (first allocation).
+  const linkedGoalAccountIds = new Set(
+    goals.map((g) => g.accountId).filter((id): id is string => Boolean(id)),
+  )
+  const fallbackPoolAccounts = (() => {
+    const linked = sliderEligibleAccounts.filter((a) => linkedGoalAccountIds.has(a.accountId))
+    return linked.length > 0 ? linked : sliderEligibleAccounts
+  })()
+  const poolAccounts = overview.accounts.length > 0 ? overview.accounts : fallbackPoolAccounts
+  const poolAccountsMap = new Map(poolAccounts.map((item) => [item.accountId, item]))
+  const effectiveTotalAccountBalance =
+    overview.accounts.length > 0
+      ? overview.totalAccountBalance
+      : poolAccounts.length > 0
+        ? poolAccounts.reduce((sum, item) => sum + item.balance, 0)
+        : overview.totalAccountBalance
+  const effectiveTotalUnallocated =
+    overview.accounts.length > 0
+      ? overview.totalUnallocated
+      : poolAccounts.length > 0
+        ? poolAccounts.reduce((sum, item) => sum + item.unallocatedAmount, 0)
+        : overview.totalUnallocated
+
+  const activePoolAccount = selectedPoolAccountId
+    ? poolAccountsMap.get(selectedPoolAccountId)
+    : poolAccounts.length === 1
+      ? poolAccounts[0]
+      : undefined
+
+  const draftGoal = sliderDraft
+    ? goalsWithProgress.find((item) => item.id === sliderDraft.goalId)
+    : undefined
+  const activeDraftDelta =
+    sliderDraft && draftGoal ? sliderDraft.targetCents - draftGoal.currentAmount : 0
+  const basePoolUnallocated = activePoolAccount
+    ? activePoolAccount.unallocatedAmount
+    : effectiveTotalUnallocated
+  const draftAffectsActivePool = activePoolAccount
+    ? sliderDraft?.accountId === activePoolAccount.accountId
+    : sliderDraft
+      ? poolAccountsMap.has(sliderDraft.accountId)
+      : false
+  const displayedPoolUnallocated = Math.max(
+    0,
+    basePoolUnallocated - (draftAffectsActivePool ? activeDraftDelta : 0),
+  )
+
+  const poolTitle = activePoolAccount
+    ? `Sin asignar en ${activePoolAccount.accountName}`
+    : 'Sin asignar en Ahorro'
+
+  const defaultSliderAccountId =
+    activePoolAccount?.accountId ??
+    poolAccounts[0]?.accountId ??
+    sliderEligibleAccounts[0]?.accountId ??
+    ''
+
   return (
-    <>
-      <Header
-        title="Metas"
-        subtitle="Ahorro y objetivos"
-        action={
-          <Button size="sm" onClick={() => openGoalPanel()}>
-            Nueva meta
-          </Button>
-        }
-      />
-      <div className="space-y-3 py-4">
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-[1.4fr_1fr]">
-          <Card className="p-3.5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="text-xs text-muted-foreground">En cuentas de ahorro</p>
-                <Amount value={overview.totalAccountBalance} size="lg" className="mt-1 block" />
-              </div>
-              <div className="text-right">
-                <p className="text-[11px] text-muted-foreground">Objetivo agregado</p>
-                <p className="mt-1 text-sm font-semibold tabular-nums">
-                  {formatMoney(totalTarget)}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {activeCount} activas · {completedCount} completadas
-                </p>
-              </div>
-            </div>
-            <div className="mt-4 flex items-center gap-2">
-              <Progress
-                value={totalProgress}
-                variant={totalProgress >= 1 ? 'success' : 'default'}
-                aria-label="Progreso total de metas"
-                className="flex-1"
-              />
-              <span className="w-11 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
-                {formatPercent(totalProgress)}
-              </span>
-            </div>
-            <div className="mt-4 grid grid-cols-3 gap-2 text-xs">
-              <div className="rounded-md bg-muted/40 p-2">
-                <p className="text-muted-foreground">Asignado</p>
-                <p className="mt-1 font-semibold tabular-nums">
-                  {formatMoney(overview.totalAllocated)}
-                </p>
-              </div>
-              <div className="rounded-md bg-muted/40 p-2">
-                <p className="text-muted-foreground">Sin asignar</p>
-                <p className="mt-1 font-semibold tabular-nums">
-                  {formatMoney(overview.totalUnallocated)}
-                </p>
-              </div>
-              <div className="rounded-md bg-muted/40 p-2">
-                <p className="text-muted-foreground">Por ahorrar</p>
-                <p className="mt-1 font-semibold tabular-nums">{formatMoney(totalRemaining)}</p>
-              </div>
-            </div>
-          </Card>
+    <div className="space-y-3 pb-6">
+      <GoalsTopBar />
 
-          <Card className="p-3.5">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium">Próximo objetivo</p>
-                <p className="text-xs text-muted-foreground">La meta con fecha más cercana.</p>
-              </div>
-              <Badge variant="muted">Agenda</Badge>
-            </div>
-            {nextGoal ? (
-              <div className="mt-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{nextGoal.name}</p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {getTargetDateLabel(nextGoal)?.label}
-                    </p>
-                  </div>
-                  <GoalStatusBadge goal={nextGoal} />
-                </div>
-                <div className="mt-3 flex items-center gap-2">
-                  <Progress
-                    value={nextGoal.progress}
-                    accent="blue"
-                    aria-label={`Progreso de la meta ${nextGoal.name}`}
-                    className="flex-1"
-                  />
-                  <span className="w-11 shrink-0 text-right text-[11px] tabular-nums text-muted-foreground">
-                    {formatPercent(nextGoal.progress)}
-                  </span>
-                </div>
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Faltan {formatMoney(Math.max(nextGoal.remaining, 0))}
-                </p>
-              </div>
-            ) : (
-              <p className="mt-3 rounded-md bg-muted/40 p-3 text-xs text-muted-foreground">
-                No hay metas activas con fecha objetivo.
-              </p>
-            )}
-          </Card>
-        </div>
-
-        {overview.accounts.length > 0 && (
-          <section className="space-y-2">
-            <div>
-              <p className="text-sm font-medium">Cuentas de ahorro</p>
-              <p className="text-xs text-muted-foreground">Saldo real separado por asignación.</p>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {overview.accounts.map((account) => (
-                <Card key={account.accountId} className="p-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-medium">{account.accountName}</p>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {formatMoney(account.allocatedAmount)} asignado
-                      </p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-semibold tabular-nums">
-                        {formatMoney(account.balance)}
-                      </p>
-                      <p className="mt-1 text-[11px] text-muted-foreground">
-                        {formatMoney(account.unallocatedAmount)} libre
-                      </p>
-                    </div>
-                  </div>
-                </Card>
-              ))}
-            </div>
-          </section>
+      {/* Top Unallocated Savings Card */}
+      <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
+        {poolAccounts.length > 1 && (
+          <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Filtrar cuenta">
+            <button
+              type="button"
+              onClick={() => setSelectedPoolAccountId('')}
+              className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                selectedPoolAccountId === ''
+                  ? 'bg-[var(--fg)] text-[var(--inv)]'
+                  : 'bg-[var(--ctrl)] text-[var(--fg)]'
+              }`}
+            >
+              Todas
+            </button>
+            {poolAccounts.map((acc) => (
+              <button
+                key={acc.accountId}
+                type="button"
+                onClick={() => setSelectedPoolAccountId(acc.accountId)}
+                className={`min-h-[36px] rounded-full px-3 text-xs font-semibold transition-colors ${
+                  selectedPoolAccountId === acc.accountId
+                    ? 'bg-[var(--fg)] text-[var(--inv)]'
+                    : 'bg-[var(--ctrl)] text-[var(--fg)]'
+                }`}
+              >
+                {acc.accountName}
+              </button>
+            ))}
+          </div>
         )}
 
-        <section className="space-y-2">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-medium">Metas activas</p>
-              <p className="text-xs text-muted-foreground">Objetivos abiertos y próximos hitos.</p>
+        <p className="text-[14px] text-[var(--mut)]">{poolTitle}</p>
+        <p className="mt-0.5 text-[44px] font-semibold leading-[1.12] tracking-[-0.04em] tabular-nums text-[var(--fg)]">
+          {formatGoalAmount(displayedPoolUnallocated)}
+        </p>
+        <p className="mt-0.5 text-[13px] text-[var(--mut)]">
+          {defaultSliderAccountId
+            ? 'Desliza una meta para repartirlo'
+            : 'Vincula una cuenta de débito con seguimiento para repartirlo'}
+        </p>
+
+        <div className="mt-4 border-t border-[var(--line)]/60 pt-3">
+          <div className="flex items-center gap-2">
+            <div
+              role="progressbar"
+              aria-label="Progreso total de metas"
+              aria-valuenow={Math.round(totalProgress * 100)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--track)]"
+            >
+              <div
+                className="h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none"
+                style={{
+                  width: `${Math.min(100, Math.max(0, totalProgress * 100))}%`,
+                  backgroundColor: totalProgress >= 1 ? 'var(--pos)' : 'var(--fg)',
+                }}
+              />
             </div>
-            <Badge variant="muted">{activeGoals.length}</Badge>
+            <span className="shrink-0 text-xs font-semibold tabular-nums text-[var(--mut)]">
+              {formatPercent(totalProgress)}
+            </span>
           </div>
-
-          {activeGoals.length === 0 ? (
-            <Card className="p-3">
-              <p className="text-sm font-medium">Sin metas pendientes</p>
-              <p className="mt-1 text-xs text-muted-foreground">
-                Todas tus metas registradas están completadas.
+          <div className="mt-2.5 grid grid-cols-3 gap-2 text-xs tabular-nums">
+            <div>
+              <p className="text-[var(--mut)]">En cuentas</p>
+              <p className="mt-0.5 font-semibold text-[var(--fg)]">
+                {formatMoney(effectiveTotalAccountBalance)}
               </p>
-            </Card>
-          ) : (
-            activeGoals.map((goal) => {
-              const account = goal.accountId ? accountsMap.get(goal.accountId) : undefined
-              const isComplete = goal.isCompleted || goal.progress >= 1
-              const targetDate = getTargetDateLabel(goal)
+            </div>
+            <div>
+              <p className="text-[var(--mut)]">Asignado</p>
+              <p className="mt-0.5 font-semibold text-[var(--fg)]">
+                {formatMoney(overview.totalAllocated)}
+              </p>
+            </div>
+            <div className="text-right">
+              <p className="text-[var(--mut)]">Por ahorrar</p>
+              <p className="mt-0.5 font-semibold text-[var(--fg)]">{formatMoney(totalRemaining)}</p>
+            </div>
+          </div>
+          <p className="mt-2 text-[11px] text-[var(--mut)]">
+            Objetivo agregado {formatMoney(totalTarget)} · {activeCount} activas · {completedCount}{' '}
+            completadas
+          </p>
+        </div>
+      </section>
 
-              return (
-                <Card key={goal.id} className={`p-3 ${isComplete ? 'bg-muted/30' : ''}`}>
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <p className="truncate text-sm font-medium">{goal.name}</p>
-                        <GoalStatusBadge goal={goal} />
-                      </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {formatMoney(goal.currentAmount)} / {formatMoney(goal.targetAmount)}
-                      </p>
-                    </div>
-                    <div className="shrink-0 text-right">
-                      <p className="text-sm font-semibold tabular-nums">
-                        {formatPercent(goal.progress)}
-                      </p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {isComplete ? 'Objetivo logrado' : `${formatMoney(goal.remaining)} faltan`}
-                      </p>
-                    </div>
-                  </div>
+      {/* Active Goal Tonal Cards */}
+      <section aria-label="Metas activas" className="space-y-2.5">
+        {activeGoals.length === 0 ? (
+          <div className="rounded-[20px] bg-[var(--surf)] p-4">
+            <p className="text-sm font-semibold text-[var(--fg)]">Sin metas pendientes</p>
+            <p className="mt-1 text-xs text-[var(--mut)]">
+              Todas tus metas registradas están completadas.
+            </p>
+          </div>
+        ) : (
+          activeGoals.map((goal, index) => {
+            const tone = GOAL_TONES[index % GOAL_TONES.length]
+            const account = goal.accountId ? accountsMap.get(goal.accountId) : undefined
+            const targetDate = getTargetDateLabel(goal)
+            const goalState = getGoalState(goal)
+            const isDrafting = sliderDraft?.goalId === goal.id
+            const displayedCurrent = isDrafting ? sliderDraft.targetCents : goal.currentAmount
+            const displayedProgress =
+              goal.targetAmount > 0 ? displayedCurrent / goal.targetAmount : 0
+            const sliderAccountId = goal.accountId
+              ? sliderAccountsMap.has(goal.accountId)
+                ? goal.accountId
+                : ''
+              : defaultSliderAccountId
+            const sliderAccountOverview = sliderAccountId
+              ? sliderAccountsMap.get(sliderAccountId)
+              : undefined
+            const accountFree = sliderAccountOverview ? sliderAccountOverview.unallocatedAmount : 0
+            const maxAllowedCents = Math.min(
+              Math.max(goal.targetAmount, goal.currentAmount),
+              goal.currentAmount + Math.max(0, accountFree),
+            )
+            const sliderMaxPesos = Math.max(
+              100,
+              Math.round(Math.max(goal.targetAmount, goal.currentAmount) / 100),
+            )
+            const sliderStepPesos = goal.targetAmount < 100_000 ? 100 : 500
+            const deltaCents = displayedCurrent - goal.currentAmount
+            const canUseSlider = Boolean(sliderAccountId)
+            const sliderAccountName = sliderAccountOverview?.accountName ?? account?.name ?? ''
 
-                  <Progress
-                    value={goal.progress}
-                    variant={isComplete ? 'success' : 'default'}
-                    accent={isComplete ? undefined : 'blue'}
-                    aria-label={`Progreso de la meta ${goal.name}`}
-                    className="mt-3"
-                  />
-
-                  <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {targetDate && (
-                      <Badge
-                        variant="muted"
-                        className={
-                          targetDate.tone === 'danger'
-                            ? 'bg-[hsl(var(--color-red-soft))] text-[hsl(var(--color-red))]'
-                            : targetDate.tone === 'warning'
-                              ? 'bg-[hsl(var(--color-orange-soft))] text-[hsl(var(--color-orange))]'
-                              : undefined
-                        }
-                      >
-                        {targetDate.label}
-                      </Badge>
-                    )}
-                    {account && (
-                      <Badge variant="outline">
-                        {account.name} · {account.institution}
-                      </Badge>
-                    )}
-                    <div className="ml-auto flex items-center gap-1">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Editar ${goal.name}`}
-                        onClick={() => openEditPanel(goal)}
-                      >
-                        Editar
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                        aria-label={`Eliminar ${goal.name}`}
-                        onClick={() => openDeletePanel(goal)}
-                      >
-                        Eliminar
-                      </Button>
-                      {!isComplete && (
-                        <>
-                          <Button variant="ghost" size="sm" onClick={() => openManagePanel(goal)}>
-                            Gestionar
-                          </Button>
-                          <Button variant="outline" size="sm" onClick={() => openSavePanel(goal)}>
-                            Ahorrar
-                          </Button>
-                        </>
+            return (
+              <article
+                key={goal.id}
+                className="relative overflow-hidden rounded-[22px] p-[18px] pb-3.5"
+                style={{ backgroundColor: tone.soft, color: tone.ink }}
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-0 transition-[width] duration-250 motion-reduce:transition-none"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, displayedProgress * 100))}%`,
+                    backgroundColor: tone.vivid,
+                    opacity: 0.26,
+                  }}
+                />
+                <div className="relative">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h2 className="truncate text-[17px] font-semibold">{goal.name}</h2>
+                      {goalState.tone !== 'muted' && (
+                        <span className="shrink-0 rounded-full bg-[var(--well)] px-2 py-0.5 text-[11px] font-semibold">
+                          {goalState.label}
+                        </span>
                       )}
                     </div>
+                    <span
+                      role="progressbar"
+                      aria-label={`Progreso de la meta ${goal.name}`}
+                      aria-valuenow={Math.round(displayedProgress * 100)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      className="shrink-0 text-[17px] font-semibold tabular-nums"
+                    >
+                      {formatPercent(displayedProgress)}
+                    </span>
                   </div>
-                </Card>
-              )
-            })
-          )}
-        </section>
 
-        {completedGoals.length > 0 && (
-          <section className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-sm font-medium">Metas completadas</p>
-                <p className="text-xs text-muted-foreground">Patrimonio objetivo ya alcanzado.</p>
-              </div>
-              <Badge accent="green">{completedGoals.length}</Badge>
-            </div>
-            <Card className="p-3">
-              <div className="space-y-3">
-                {completedGoals.map((goal, index) => {
-                  const account = goal.accountId ? accountsMap.get(goal.accountId) : undefined
-                  return (
-                    <div key={goal.id}>
-                      {index > 0 && <Separator className="mb-3" />}
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-medium">{goal.name}</p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            {account
-                              ? `${account.name} · ${account.institution}`
-                              : 'Sin cuenta vinculada'}
-                          </p>
-                        </div>
-                        <div className="shrink-0 text-right">
-                          <p className="text-sm font-semibold tabular-nums">
-                            {formatMoney(goal.targetAmount)}
-                          </p>
-                          <p className="mt-0.5 text-[11px] text-[hsl(var(--color-green))]">
-                            Completada
-                          </p>
-                          <div className="mt-1 flex items-center justify-end gap-1">
-                            <Button variant="ghost" size="sm" onClick={() => openManagePanel(goal)}>
-                              Gestionar
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Editar ${goal.name}`}
-                              onClick={() => openEditPanel(goal)}
-                            >
-                              Editar
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                              aria-label={`Eliminar ${goal.name}`}
-                              onClick={() => openDeletePanel(goal)}
-                            >
-                              Eliminar
-                            </Button>
-                          </div>
-                        </div>
+                  <p className="mt-3.5 text-[28px] font-semibold tracking-[-0.03em] tabular-nums">
+                    {formatGoalAmount(displayedCurrent)}{' '}
+                    <span className="text-[14px] font-medium tracking-normal">
+                      de {formatGoalAmount(goal.targetAmount)}
+                    </span>
+                  </p>
+
+                  <p className="mt-0.5 text-[13px]">{getGoalEtaText(goal, displayedCurrent)}</p>
+
+                  {canUseSlider && (
+                    <input
+                      type="range"
+                      min={0}
+                      max={sliderMaxPesos}
+                      step={sliderStepPesos}
+                      value={Math.round(displayedCurrent / 100)}
+                      disabled={sliderMut.isPending}
+                      aria-label={`Repartir ahorro en ${goal.name}`}
+                      style={{ accentColor: tone.ink }}
+                      onChange={(e) => {
+                        const rawCents = Number(e.target.value) * 100
+                        const clampedCents = Math.max(0, Math.min(rawCents, maxAllowedCents))
+                        sliderMut.reset()
+                        if (clampedCents === goal.currentAmount) {
+                          setSliderDraft(null)
+                          return
+                        }
+                        setSliderDraft({
+                          goalId: goal.id,
+                          accountId: sliderAccountId,
+                          targetCents: clampedCents,
+                          operationId: crypto.randomUUID(),
+                        })
+                      }}
+                      className="mt-1 block h-11 w-full cursor-pointer touch-pan-y disabled:opacity-50"
+                    />
+                  )}
+
+                  {isDrafting && deltaCents !== 0 && (
+                    <div className="mt-1 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={sliderMut.isPending}
+                          onClick={() => {
+                            if (!sliderDraft) return
+                            sliderMut.reset()
+                            sliderMut.mutate({
+                              goalId: sliderDraft.goalId,
+                              accountId: sliderDraft.accountId,
+                              deltaCents,
+                              date: today(),
+                              operationId: sliderDraft.operationId,
+                            })
+                          }}
+                          className="min-h-[44px] flex-1 rounded-full bg-[var(--fg)] px-4 text-[13px] font-semibold text-[var(--inv)] disabled:opacity-50"
+                        >
+                          {sliderMut.isPending
+                            ? 'Aplicando…'
+                            : deltaCents > 0
+                              ? `Asignar ${formatGoalAmount(deltaCents)}${sliderAccountName ? ` desde ${sliderAccountName}` : ''}`
+                              : `Liberar ${formatGoalAmount(Math.abs(deltaCents))}${sliderAccountName ? ` a ${sliderAccountName}` : ''}`}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={sliderMut.isPending}
+                          onClick={() => {
+                            sliderMut.reset()
+                            setSliderDraft(null)
+                          }}
+                          className="min-h-[44px] rounded-full bg-[var(--well)] px-3.5 text-[13px] font-semibold"
+                        >
+                          Cancelar
+                        </button>
                       </div>
+                      {sliderMut.error && (
+                        <p role="alert" className="text-xs font-medium text-[var(--neg)]">
+                          No se pudo aplicar el reparto. Revisa el saldo disponible e intenta de
+                          nuevo.
+                        </p>
+                      )}
                     </div>
-                  )
-                })}
-              </div>
-            </Card>
-          </section>
+                  )}
+
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                    {targetDate && (
+                      <span className="rounded-full bg-[var(--well)] px-2.5 py-1 text-[11px] font-medium">
+                        {targetDate.label}
+                      </span>
+                    )}
+                    {account && (
+                      <span className="rounded-full bg-[var(--well)] px-2.5 py-1 text-[11px] font-medium">
+                        {account.name} · {account.institution}
+                      </span>
+                    )}
+                    <div className="ml-auto flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openSavePanel(goal)}
+                        className="min-h-[44px] rounded-full bg-[var(--well)] px-3 text-xs font-semibold transition-opacity hover:opacity-85"
+                      >
+                        Ahorrar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openManagePanel(goal)}
+                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium hover:bg-[var(--well)]"
+                      >
+                        Gestionar
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Editar ${goal.name}`}
+                        onClick={() => openEditPanel(goal)}
+                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium hover:bg-[var(--well)]"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Eliminar ${goal.name}`}
+                        onClick={() => openDeletePanel(goal)}
+                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium text-[var(--neg)] hover:bg-[var(--well)]"
+                      >
+                        Eliminar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            )
+          })
         )}
+      </section>
+
+      {/* Bottom Primary Actions */}
+      <div className="grid grid-cols-2 gap-2 pt-1">
+        <button
+          type="button"
+          onClick={() => openQuickAction('transfer')}
+          className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
+        >
+          Pasar dinero
+        </button>
+        <button
+          type="button"
+          onClick={() => openGoalPanel()}
+          className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--fg)] text-[14px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
+        >
+          Nueva meta
+        </button>
       </div>
+
+      {/* Savings Accounts Breakdown */}
+      {overview.accounts.length > 0 && (
+        <section className="space-y-2 pt-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--fg)]">Cuentas de ahorro</h2>
+            <p className="text-xs text-[var(--mut)]">Saldo real separado por asignación.</p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {overview.accounts.map((account) => (
+              <div
+                key={account.accountId}
+                className="flex items-start justify-between gap-3 rounded-[20px] bg-[var(--surf)] p-4"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-[var(--fg)]">{account.accountName}</p>
+                  <p className="mt-1 text-xs text-[var(--mut)] tabular-nums">
+                    {formatMoney(account.allocatedAmount)} asignado
+                  </p>
+                </div>
+                <div className="text-right tabular-nums">
+                  <p className="text-sm font-semibold text-[var(--fg)]">
+                    {formatMoney(account.balance)}
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--mut)]">
+                    {formatMoney(account.unallocatedAmount)} libre
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Next Goal Highlight */}
+      <section className="rounded-[20px] bg-[var(--surf)] p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[var(--fg)]">Próximo objetivo</h2>
+            <p className="text-xs text-[var(--mut)]">La meta con fecha más cercana.</p>
+          </div>
+        </div>
+        {nextGoal ? (
+          <div className="mt-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-[var(--fg)]">{nextGoal.name}</p>
+              <p className="mt-0.5 text-xs text-[var(--mut)]">
+                {getTargetDateLabel(nextGoal)?.label}
+              </p>
+            </div>
+            <div className="shrink-0 text-right tabular-nums">
+              <p className="text-sm font-semibold text-[var(--fg)]">
+                {formatPercent(nextGoal.progress)}
+              </p>
+              <p className="text-xs text-[var(--mut)]">
+                Faltan {formatMoney(Math.max(nextGoal.remaining, 0))}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <p className="mt-3 text-xs text-[var(--mut)]">No hay metas activas con fecha objetivo.</p>
+        )}
+      </section>
+
+      {/* Completed Goals */}
+      {completedGoals.length > 0 && (
+        <section className="space-y-2 pt-1">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-[var(--fg)]">Metas completadas</h2>
+              <p className="text-xs text-[var(--mut)]">Patrimonio objetivo ya alcanzado.</p>
+            </div>
+            <span className="rounded-full bg-[var(--sal)] px-2.5 py-0.5 text-xs font-semibold tabular-nums text-[var(--pos)]">
+              {completedGoals.length}
+            </span>
+          </div>
+          <div className="divide-y divide-[var(--line)]/60 rounded-[20px] bg-[var(--surf)] px-4">
+            {completedGoals.map((goal) => {
+              const account = goal.accountId ? accountsMap.get(goal.accountId) : undefined
+              return (
+                <div key={goal.id} className="flex items-start justify-between gap-3 py-3.5">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-[var(--fg)]">{goal.name}</p>
+                    <p className="mt-0.5 text-xs text-[var(--mut)]">
+                      {account
+                        ? `${account.name} · ${account.institution}`
+                        : 'Sin cuenta vinculada'}
+                    </p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-sm font-semibold tabular-nums text-[var(--fg)]">
+                      {formatMoney(goal.targetAmount)}
+                    </p>
+                    <p className="mt-0.5 text-[11px] font-medium text-[var(--pos)]">Completada</p>
+                    <div className="mt-1 flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openManagePanel(goal)}
+                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                      >
+                        Gestionar
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Editar ${goal.name}`}
+                        onClick={() => openEditPanel(goal)}
+                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                      >
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Eliminar ${goal.name}`}
+                        onClick={() => openDeletePanel(goal)}
+                        className="min-h-[44px] rounded-full px-2.5 text-xs font-medium text-[var(--neg)] hover:bg-[var(--ros)]"
+                      >
+                        Eliminar
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {goalPanel}
 
@@ -896,7 +1169,7 @@ export default function GoalsPage() {
         }}
       >
         {deleteMut.error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-xs text-[var(--neg)]">
             No se pudo eliminar la meta. Intenta de nuevo.
           </p>
         )}
@@ -920,14 +1193,14 @@ export default function GoalsPage() {
               setManageMode(event.target.value as typeof manageMode)
               setManageOperationId(crypto.randomUUID())
             }}
-            className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px]"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
           >
             <option value="assign">Asignar saldo existente</option>
             <option value="release">Liberar saldo</option>
             {goals.length > 1 && <option value="reallocate">Mover a otra meta</option>}
           </select>
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
             <Label htmlFor="goal-manage-amount">Monto</Label>
             <Input
@@ -954,7 +1227,7 @@ export default function GoalsPage() {
             id="goal-manage-account"
             value={fManageAccount}
             onChange={(event) => setFManageAccount(event.target.value)}
-            className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px]"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
           >
             <option value="">Selecciona</option>
             {savingsEligibleAccounts.map((account) => (
@@ -971,7 +1244,7 @@ export default function GoalsPage() {
               id="goal-manage-target"
               value={fManageTarget}
               onChange={(event) => setFManageTarget(event.target.value)}
-              className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px]"
+              className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
             >
               {goals
                 .filter((goal) => goal.id !== managingGoal?.id)
@@ -984,12 +1257,12 @@ export default function GoalsPage() {
           </div>
         )}
         {showManageErrors && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-xs text-[var(--neg)]">
             Completa cuenta, monto, fecha y meta destino cuando aplique.
           </p>
         )}
         {manageMut.error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-xs text-[var(--neg)]">
             No se pudo actualizar la asignación. Revisa el saldo disponible.
           </p>
         )}
@@ -1004,7 +1277,7 @@ export default function GoalsPage() {
         onClose={closeSavePanel}
         onSubmit={handleSave}
       >
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
             <Label htmlFor="goal-save-amount">Monto</Label>
             <Input
@@ -1027,14 +1300,14 @@ export default function GoalsPage() {
             />
           </div>
         </div>
-        <div className="grid grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2.5">
           <div className="space-y-1.5">
             <Label htmlFor="goal-save-source">Desde</Label>
             <select
               id="goal-save-source"
               value={fSaveSource}
               onChange={(event) => setFSaveSource(event.target.value)}
-              className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+              className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
             >
               <option value="">Selecciona</option>
               {savingsEligibleAccounts.map((account) => (
@@ -1050,7 +1323,7 @@ export default function GoalsPage() {
               id="goal-save-destination"
               value={fSaveDestination}
               onChange={(event) => setFSaveDestination(event.target.value)}
-              className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+              className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
             >
               <option value="">Selecciona</option>
               {savingsEligibleAccounts.map((account) => (
@@ -1062,16 +1335,16 @@ export default function GoalsPage() {
           </div>
         </div>
         {showSaveErrors && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-xs text-[var(--neg)]">
             Ingresa monto, fecha y dos cuentas distintas con saldo automático.
           </p>
         )}
         {saveMut.error && (
-          <p role="alert" className="text-xs text-destructive">
+          <p role="alert" className="text-xs text-[var(--neg)]">
             No se pudo transferir y asignar el ahorro. Intenta de nuevo.
           </p>
         )}
       </MockActionPanel>
-    </>
+    </div>
   )
 }

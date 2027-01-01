@@ -7,6 +7,7 @@ import {
 import { RouterProvider } from 'react-router'
 import { useEffect, useState } from 'react'
 import { router } from './router'
+import '@/stores/theme'
 import { useAuth } from '@/stores/auth'
 import { api } from '@/lib/api'
 import { queryKeys } from '@/lib/query-keys'

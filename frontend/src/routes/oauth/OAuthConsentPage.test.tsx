@@ -328,12 +328,12 @@ describe('OAuthConsentPage', () => {
 
     renderConsent('/oauth/consent?authorization_id=auth-123')
 
-    expect(screen.getByRole('button', { name: 'Iniciar sesión' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Entrar' })).toBeInTheDocument()
     expect(supa.auth.oauth.getAuthorizationDetails).not.toHaveBeenCalled()
 
-    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByRole('textbox', { name: 'Correo' }), 'ana@example.com')
     await user.type(screen.getByLabelText('Contraseña'), 'secret')
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(await screen.findByRole('heading', { name: /Claude/ })).toBeInTheDocument()
     expect(supa.auth.oauth.getAuthorizationDetails).toHaveBeenCalledWith('auth-123')

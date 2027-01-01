@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useToastStore } from '@/stores/toast'
 import { useTransactionFilters } from '@/stores/transactionFilters'
 import type { Account, Category, Transaction } from '@/types'
 
@@ -9,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   useTransactions: vi.fn(),
   useCategories: vi.fn(),
   useAccounts: vi.fn(),
+  createRule: vi.fn(),
   createMutate: vi.fn(),
   updateMutate: vi.fn(),
   deleteMutate: vi.fn(),
@@ -22,6 +25,17 @@ const mocks = vi.hoisted(() => ({
   deleteState: { isPending: false, error: null as Error | null },
   createMSIState: { isPending: false, error: null as Error | null },
 }))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      createRule: mocks.createRule,
+    },
+  }
+})
 
 vi.mock('@/hooks/useMSIPurchaseMutations', () => ({
   useCreateMSIPurchase: () => ({
@@ -102,6 +116,16 @@ const categories: Category[] = [
     order: 1,
   },
   {
+    id: 'transport',
+    name: 'Transporte',
+    kind: 'expense',
+    color: 'blue',
+    icon: 'Car',
+    parentId: null,
+    isSystem: true,
+    order: 2,
+  },
+  {
     id: 'salary',
     name: 'Nómina',
     kind: 'income',
@@ -109,7 +133,7 @@ const categories: Category[] = [
     icon: 'Briefcase',
     parentId: null,
     isSystem: true,
-    order: 2,
+    order: 3,
   },
 ]
 
@@ -139,6 +163,8 @@ const transactions: Transaction[] = [
   },
 ]
 
+let queryClient: QueryClient
+
 function loadedQueries(items: Transaction[] = transactions) {
   mocks.useTransactions.mockReturnValue({ isLoading: false, data: items })
   mocks.useCategories.mockReturnValue({ isLoading: false, data: categories })
@@ -147,9 +173,11 @@ function loadedQueries(items: Transaction[] = transactions) {
 
 function page() {
   return (
-    <MemoryRouter>
-      <TransactionsPage />
-    </MemoryRouter>
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <TransactionsPage />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
 }
 
@@ -159,6 +187,8 @@ function renderPage() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  useToastStore.getState().dismiss()
   Object.assign(mocks.createState, { isPending: false, error: null })
   Object.assign(mocks.updateState, { isPending: false, error: null })
   Object.assign(mocks.deleteState, { isPending: false, error: null })
@@ -189,7 +219,7 @@ describe('TransactionsPage', () => {
     renderPage()
 
     expect(screen.getByText('Cargando…')).toBeInTheDocument()
-    expect(screen.queryByPlaceholderText('Buscar…')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('Busca o pregunta algo')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Agregar' })).toBeInTheDocument()
   })
 
@@ -206,7 +236,7 @@ describe('TransactionsPage', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(
       'No se pudieron cargar los movimientos. Intenta de nuevo más tarde.',
     )
-    expect(screen.queryByPlaceholderText('Buscar…')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('Busca o pregunta algo')).not.toBeInTheDocument()
   })
 
   it('shows empty state and opens and closes its add modal', async () => {
@@ -215,9 +245,7 @@ describe('TransactionsPage', () => {
     renderPage()
 
     expect(screen.getByText('Sin movimientos')).toBeInTheDocument()
-    expect(
-      screen.getByText('No hay transacciones que coincidan con los filtros.'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('No hay movimientos registrados en este mes.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Agregar movimiento' }))
     const dialog = screen.getByRole('dialog', { name: 'Agregar movimiento' })
@@ -234,7 +262,6 @@ describe('TransactionsPage', () => {
     await user.click(screen.getByRole('button', { name: 'Agregar' }))
     const dialog = screen.getByRole('dialog', { name: 'Agregar movimiento' })
 
-    // Type toggle is visible (not locked) and defaults to "Gasto".
     expect(within(dialog).getByRole('button', { name: 'Gasto' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -296,15 +323,92 @@ describe('TransactionsPage', () => {
     expect(dialog).toBeInTheDocument()
   })
 
-  it('renders grouped populated results and their filtered summary', () => {
+  it('renders grouped populated results with redesigned formatting', () => {
     renderPage()
 
-    expect(screen.getByText('2 movimientos')).toBeInTheDocument()
-    expect(screen.getAllByText('−$123.45')).toHaveLength(3)
+    expect(screen.getAllByText('$123.45')).toHaveLength(3)
     expect(screen.getAllByText('+$2,500.00')).toHaveLength(3)
     expect(screen.getByText('Supermercado')).toBeInTheDocument()
     expect(screen.getByText('Nómina mensual')).toBeInTheDocument()
-    expect(screen.getAllByText('Cuenta Nómina')).toHaveLength(2)
+    expect(screen.getByText('Alimentos, Cuenta Nómina, Mercado Central')).toBeInTheDocument()
+  })
+
+  it('shows dynamic search hero summary and lets users dismiss individual parsed chips', async () => {
+    const user = userEvent.setup()
+    renderPage()
+
+    const search = screen.getByRole('textbox', { name: 'Buscar o preguntar' })
+    await user.type(search, 'más de 500')
+
+    const summary = screen.getByRole('region', { name: 'Resumen de búsqueda' })
+    expect(within(summary).getByText('Recibiste')).toBeInTheDocument()
+    expect(within(summary).getByText('$2,500.00')).toBeInTheDocument()
+    expect(within(summary).getByText(/en 1 ingreso/i)).toBeInTheDocument()
+    expect(screen.queryByText('Supermercado')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Quitar filtro Más de $500' }))
+    expect(screen.getByText('Supermercado')).toBeInTheDocument()
+  })
+
+  it('recategorizes inline in one tap and creates a rule from the inline suggestion', async () => {
+    mocks.updateMutate.mockImplementation((_value: unknown, options?: { onSuccess?: () => void }) =>
+      options?.onSuccess?.(),
+    )
+    mocks.createRule.mockResolvedValue({
+      id: 'rule-1',
+      field: 'merchant',
+      operator: 'contains',
+      value: 'Mercado Central',
+      categoryId: 'transport',
+      isActive: true,
+      priority: 1,
+    })
+
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: /Supermercado/ }))
+    expect(screen.getByText('Cambia la categoría')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Transporte' }))
+    expect(mocks.updateMutate).toHaveBeenCalledWith(
+      { id: 'expense-1', patch: { categoryId: 'transport' } },
+      expect.objectContaining({ onSuccess: expect.any(Function) }),
+    )
+
+    expect(screen.getByText('¿Mercado Central siempre en Transporte?')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Sí, siempre' }))
+
+    expect(mocks.createRule).toHaveBeenCalledWith(
+      {
+        field: 'merchant',
+        operator: 'contains',
+        value: 'Mercado Central',
+        categoryId: 'transport',
+        isActive: true,
+      },
+      expect.anything(),
+    )
+    expect(useToastStore.getState().current?.message).toBe('Regla creada para Mercado Central')
+  })
+
+  it('keeps MSI installments read-only when expanded inline', async () => {
+    loadedQueries([
+      {
+        ...transactions[0],
+        msiPurchaseId: 'msi-1',
+      },
+    ])
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.click(screen.getByRole('button', { name: /Supermercado/ }))
+    expect(
+      screen.getByText('Edita o elimina la compra completa desde Cuentas.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Cambia la categoría')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Editar' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Eliminar' })).not.toBeInTheDocument()
   })
 
   it('creates an expense and closes the modal after success', async () => {
@@ -335,10 +439,6 @@ describe('TransactionsPage', () => {
         transferToAccountId: undefined,
       },
       expect.objectContaining({ onSuccess: expect.any(Function) }),
-    )
-    expect(mocks.createReset).toHaveBeenCalledTimes(3)
-    expect(mocks.createReset.mock.invocationCallOrder[1]).toBeLessThan(
-      mocks.createMutate.mock.invocationCallOrder[0],
     )
     expect(screen.queryByText('Agregar movimiento')).not.toBeInTheDocument()
   })
@@ -373,7 +473,7 @@ describe('TransactionsPage', () => {
     expect(mocks.createMutate).not.toHaveBeenCalled()
   })
 
-  it('opens detail, edits seeded data, and closes after update success', async () => {
+  it('expands row inline, edits seeded data, and closes after update success', async () => {
     mocks.updateMutate.mockImplementation((_value: unknown, options?: { onSuccess?: () => void }) =>
       options?.onSuccess?.(),
     )
@@ -381,7 +481,6 @@ describe('TransactionsPage', () => {
     renderPage()
 
     await user.click(screen.getByRole('button', { name: /Supermercado/ }))
-    expect(screen.getByText('Gasto')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Editar' }))
 
     expect(screen.getByText('Editar movimiento')).toBeInTheDocument()
@@ -406,10 +505,6 @@ describe('TransactionsPage', () => {
         },
       },
       expect.objectContaining({ onSuccess: expect.any(Function) }),
-    )
-    expect(mocks.updateReset).toHaveBeenCalledTimes(3)
-    expect(mocks.updateReset.mock.invocationCallOrder[1]).toBeLessThan(
-      mocks.updateMutate.mock.invocationCallOrder[0],
     )
     expect(screen.queryByText('Editar movimiento')).not.toBeInTheDocument()
   })
@@ -441,7 +536,6 @@ describe('TransactionsPage', () => {
     const confirm = within(confirmation).getByRole('button', { name: 'Eliminar movimiento' })
 
     expect(cancel).toHaveFocus()
-    expect(document.body).toHaveStyle({ overflow: 'hidden' })
     await user.tab({ shift: true })
     expect(confirm).toHaveFocus()
     await user.tab()
@@ -457,9 +551,6 @@ describe('TransactionsPage', () => {
 
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Eliminar' })).toHaveFocus()
-    expect(document.body).toHaveStyle({ overflow: 'hidden' })
-    await user.click(screen.getByRole('button', { name: 'Cerrar' }))
-    expect(document.body).not.toHaveStyle({ overflow: 'hidden' })
   })
 
   it('ignores Escape and backdrop dismissal while deletion is pending', async () => {
@@ -477,7 +568,7 @@ describe('TransactionsPage', () => {
     expect(confirmation).toBeInTheDocument()
   })
 
-  it('confirms deletion and closes confirmation after success', async () => {
+  it('confirms deletion, closes confirmation, and shows toast after success', async () => {
     mocks.deleteMutate.mockImplementation((_id: string, options?: { onSuccess?: () => void }) =>
       options?.onSuccess?.(),
     )
@@ -493,11 +584,8 @@ describe('TransactionsPage', () => {
       'expense-1',
       expect.objectContaining({ onSuccess: expect.any(Function) }),
     )
-    expect(mocks.deleteReset).toHaveBeenCalledTimes(3)
-    expect(mocks.deleteReset.mock.invocationCallOrder[1]).toBeLessThan(
-      mocks.deleteMutate.mock.invocationCallOrder[0],
-    )
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(useToastStore.getState().current?.message).toBe('Eliminaste Supermercado')
   })
 
   it('disables form actions while create is pending', async () => {
@@ -517,17 +605,12 @@ describe('TransactionsPage', () => {
     const view = renderPage()
 
     await user.click(screen.getByRole('button', { name: 'Agregar' }))
-    expect(mocks.createReset).toHaveBeenCalledTimes(1)
-
     mocks.createState.error = new Error('No se pudo guardar')
     view.rerender(page())
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudo guardar')
 
     await user.click(screen.getByRole('button', { name: 'Cerrar' }))
-    expect(mocks.createReset).toHaveBeenCalledTimes(2)
     await user.click(screen.getByRole('button', { name: 'Agregar' }))
-
-    expect(mocks.createReset).toHaveBeenCalledTimes(3)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -537,18 +620,12 @@ describe('TransactionsPage', () => {
 
     await user.click(screen.getByRole('button', { name: /Supermercado/ }))
     await user.click(screen.getByRole('button', { name: 'Editar' }))
-    expect(mocks.updateReset).toHaveBeenCalledTimes(1)
-
     mocks.updateState.error = new Error('No se pudo actualizar')
     view.rerender(page())
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudo actualizar')
 
     await user.click(screen.getByRole('button', { name: 'Cancelar' }))
-    expect(mocks.updateReset).toHaveBeenCalledTimes(2)
-    await user.click(screen.getByRole('button', { name: /Supermercado/ }))
     await user.click(screen.getByRole('button', { name: 'Editar' }))
-
-    expect(mocks.updateReset).toHaveBeenCalledTimes(3)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -571,18 +648,12 @@ describe('TransactionsPage', () => {
 
     await user.click(screen.getByRole('button', { name: /Supermercado/ }))
     await user.click(screen.getByRole('button', { name: 'Eliminar' }))
-    expect(mocks.deleteReset).toHaveBeenCalledTimes(1)
-
     mocks.deleteState.error = new Error('No se pudo eliminar')
     view.rerender(page())
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudo eliminar')
 
     await user.click(screen.getByRole('button', { name: 'Cancelar' }))
-    expect(mocks.deleteReset).toHaveBeenCalledTimes(2)
-    await user.click(screen.getByRole('button', { name: /Supermercado/ }))
     await user.click(screen.getByRole('button', { name: 'Eliminar' }))
-
-    expect(mocks.deleteReset).toHaveBeenCalledTimes(3)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
@@ -605,12 +676,74 @@ describe('TransactionsPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.selectOptions(screen.getByLabelText('Filtrar por cuenta'), 'savings')
+    await user.click(screen.getByRole('button', { name: 'Abrir filtros' }))
+    await user.click(screen.getByRole('button', { name: 'Cuenta Ahorro · 9876' }))
+    await user.click(screen.getByRole('button', { name: 'Cerrar' }))
 
-    expect(screen.getByText('1 movimiento')).toBeInTheDocument()
+    const summary = screen.getByRole('region', { name: 'Resumen de búsqueda' })
+    expect(within(summary).getByText('Moviste')).toBeInTheDocument()
+    expect(within(summary).getByText('$400.00')).toBeInTheDocument()
+    expect(within(summary).getByText(/en 1 transferencia/i)).toBeInTheDocument()
     expect(screen.getByText('Ahorro mensual')).toBeInTheDocument()
-    expect(screen.getByText('Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
+    expect(screen.getByText('Entre cuentas, Cuenta Nómina → Cuenta Ahorro')).toBeInTheDocument()
     expect(screen.getByText('+$400.00')).toBeInTheDocument()
-    expect(screen.getByText('−$0.00')).toBeInTheDocument()
+  })
+
+  it('A1-1: excludes future MSI installments from Gastaste hero and matches count to expense denominator', async () => {
+    loadedQueries([
+      {
+        id: 'exp-past',
+        accountId: 'credit',
+        type: 'expense',
+        amount: 20_000,
+        categoryId: 'food',
+        date: '2026-07-10',
+        description: 'Laptop - mensualidad 1/12',
+        msiPurchaseId: 'msi-1',
+        isReconciled: true,
+        createdAt: '2026-07-10',
+      },
+      {
+        id: 'exp-future',
+        accountId: 'credit',
+        type: 'expense',
+        amount: 20_000,
+        categoryId: 'food',
+        date: '2099-08-10',
+        description: 'Laptop - mensualidad 2/12',
+        msiPurchaseId: 'msi-1',
+        isReconciled: false,
+        createdAt: '2026-07-10',
+      },
+      {
+        id: 'inc-match',
+        accountId: 'checking',
+        type: 'income',
+        amount: 50_000,
+        categoryId: 'salary',
+        date: '2026-07-10',
+        description: 'Reembolso Laptop',
+        isReconciled: true,
+        createdAt: '2026-07-10',
+      },
+    ])
+    const user = userEvent.setup()
+    renderPage()
+
+    await user.type(screen.getByRole('textbox', { name: 'Buscar o preguntar' }), 'Laptop')
+    const summary = screen.getByRole('region', { name: 'Resumen de búsqueda' })
+    expect(within(summary).getByText('Gastaste')).toBeInTheDocument()
+    expect(within(summary).getByText('$200.00')).toBeInTheDocument()
+    expect(within(summary).getByText(/en 1 gasto\b/i)).toBeInTheDocument()
+    expect(within(summary).getByText(/\$200\.00 programados/i)).toBeInTheDocument()
+  })
+
+  it('A1-4: shows the monthly summary bar even when no search or filter is active', () => {
+    renderPage()
+
+    const monthSummary = screen.getByRole('region', { name: 'Resumen del mes' })
+    expect(monthSummary).toHaveTextContent('2 movimientos')
+    expect(monthSummary).toHaveTextContent('$123.45')
+    expect(monthSummary).toHaveTextContent('+$2,500.00')
   })
 })

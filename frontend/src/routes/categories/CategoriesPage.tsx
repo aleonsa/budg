@@ -1,25 +1,34 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Header } from '@/components/layout/Header'
-import { Card, Badge, Progress, Button, Input, Label } from '@/components/ui'
+import { ChevronLeft, Plus } from 'lucide-react'
 import { EmptyState } from '@/components/common/EmptyState'
-import { CategoryIcon } from '@/components/common/CategoryIcon'
+import { CategoryAvatar } from '@/components/common/CategoryIcon'
 import { CategoryIconPicker } from '@/components/common/CategoryIconPicker'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
-import { formatMoney } from '@/lib/format'
-import { deriveBudgetProgressForDate, getBudgetCycle } from '@/lib/budget-period'
-import { today } from '@/lib/date'
+import { Button, Input, Label, Progress } from '@/components/ui'
 import { api } from '@/lib/api'
+import { deriveBudgetProgressForDate, getBudgetCycle } from '@/lib/budget-period'
+import { categoryPalette } from '@/lib/colors'
+import { today } from '@/lib/date'
+import { formatMoney, formatMoneyWhole } from '@/lib/format'
 import { queryKeys } from '@/lib/query-keys'
-import { useCategories, useTransactions, useBudgets } from '@/hooks/useQueries'
+import { useBudgets, useCategories, useRules, useTransactions } from '@/hooks/useQueries'
+import { useToastStore } from '@/stores/toast'
 import type {
   AccentColor,
   BudgetWithProgress,
   Category,
   CategoryKind,
   Cents,
+  Rule,
   Transaction,
 } from '@/types'
+import {
+  getFrequentMerchantSuggestions,
+  matchRuleForQuery,
+  normalizeRuleText,
+} from './rule-matcher'
 
 const COLOR_OPTIONS: AccentColor[] = [
   'blue',
@@ -33,9 +42,6 @@ const COLOR_OPTIONS: AccentColor[] = [
   'gray',
 ]
 
-// ── Local helpers ────────────────────────────────────────────
-
-/** Find the latest month key "YYYY-MM" from transactions. */
 function latestMonthKey(txs: Transaction[]): string {
   const activity = txs.filter((t) => t.type !== 'transfer')
   if (activity.length === 0) return today().slice(0, 7)
@@ -44,22 +50,19 @@ function latestMonthKey(txs: Transaction[]): string {
     .slice(0, 7)
 }
 
-/** Sum expenses in a month for a given category. */
-function spentInMonth(txs: Transaction[], monthKey: string, categoryId: string): Cents {
+function amountInMonth(
+  txs: Transaction[],
+  monthKey: string,
+  categoryId: string,
+  type: 'expense' | 'income',
+): Cents {
   return txs
-    .filter(
-      (t) => t.type === 'expense' && t.categoryId === categoryId && t.date.startsWith(monthKey),
-    )
+    .filter((t) => t.type === type && t.categoryId === categoryId && t.date.startsWith(monthKey))
     .reduce((s, t) => s + t.amount, 0)
 }
 
-/** Sum income in a month for a given category. */
-function incomeInMonth(txs: Transaction[], monthKey: string, categoryId: string): Cents {
-  return txs
-    .filter(
-      (t) => t.type === 'income' && t.categoryId === categoryId && t.date.startsWith(monthKey),
-    )
-    .reduce((s, t) => s + t.amount, 0)
+function formatCategorySpend(cents: Cents): string {
+  return Math.abs(cents) % 100 === 0 ? formatMoneyWhole(cents) : formatMoney(cents)
 }
 
 function formatMonthLabel(monthKey: string): string {
@@ -68,149 +71,144 @@ function formatMonthLabel(monthKey: string): string {
   return d.toLocaleDateString('es-MX', { month: 'long', year: 'numeric' })
 }
 
-// ── Sub-components ───────────────────────────────────────────
-
-function StatChip({
-  label,
-  value,
-  accent,
-}: {
-  label: string
-  value: string | number
-  accent?: 'green' | 'red' | 'blue' | 'purple'
-}) {
-  const colorClass = accent
-    ? {
-        green: 'text-[hsl(var(--color-green))]',
-        red: 'text-[hsl(var(--color-red))]',
-        blue: 'text-[hsl(var(--color-blue))]',
-        purple: 'text-[hsl(var(--color-purple))]',
-      }[accent]
-    : 'text-foreground'
-
-  return (
-    <div className="rounded-md border border-border px-2.5 py-1.5">
-      <p className="text-[10px] leading-tight text-muted-foreground">{label}</p>
-      <p className={`mt-0.5 text-sm font-semibold tabular-nums leading-tight ${colorClass}`}>
-        {value}
-      </p>
-    </div>
-  )
+function capitalize(value: string): string {
+  const trimmed = value.trim()
+  return trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : ''
 }
 
-function CategoryRow({
-  category,
-  spent,
-  budget,
-  onEdit,
-  onDelete,
-}: {
-  category: Category
-  spent: Cents
-  budget?: BudgetWithProgress
-  onEdit?: () => void
-  onDelete?: () => void
-}) {
-  const hasBudget = !!budget
-  const overBudget = (budget?.progress ?? 0) > 1
-
+function CategoriesTopBar({ onCreateCategory }: { onCreateCategory?: () => void }) {
   return (
-    <div className="flex items-center gap-3 py-2.5">
-      <CategoryIcon name={category.icon} color={category.color} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate text-sm font-medium">{category.name}</span>
-          {category.isSystem && (
-            <Badge variant="muted" className="shrink-0">
-              Sistema
-            </Badge>
-          )}
-        </div>
-        {hasBudget && (
-          <div className="mt-1 flex items-center gap-2">
-            <Progress
-              value={budget?.progress ?? 0}
-              variant={overBudget ? 'warning' : 'default'}
-              accent={overBudget ? undefined : category.color}
-              aria-label={`Uso del presupuesto de ${category.name}`}
-              className="h-1 flex-1"
-            />
-            <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
-              {formatMoney(budget!.spent)} / {formatMoney(budget!.amount)}
-            </span>
-          </div>
-        )}
-      </div>
-      <div className="shrink-0 text-right">
-        {spent > 0 ? (
-          <>
-            <p className="text-xs font-medium tabular-nums">{formatMoney(spent)}</p>
-            <p className="text-[10px] text-muted-foreground">este mes</p>
-          </>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">Sin movimiento</span>
-        )}
-      </div>
-      {onEdit && onDelete && (
-        <div className="flex shrink-0 gap-1">
-          <Button variant="ghost" size="sm" aria-label={`Editar ${category.name}`} onClick={onEdit}>
-            Editar
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-            aria-label={`Eliminar ${category.name}`}
-            onClick={onDelete}
-          >
-            Eliminar
-          </Button>
-        </div>
+    <header className="flex min-h-[44px] items-center gap-1 pt-2">
+      <Link
+        to="/more"
+        aria-label="Volver"
+        className="-ml-2.5 inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--fg)] transition-transform active:scale-95 motion-reduce:transition-none sm:hidden"
+      >
+        <ChevronLeft className="h-6 w-6" aria-hidden="true" />
+      </Link>
+      <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold tracking-[-0.02em] text-[var(--fg)]">
+        Categorías y reglas
+      </h1>
+      {onCreateCategory && (
+        <button
+          type="button"
+          onClick={onCreateCategory}
+          aria-label="Crear categoría"
+          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full bg-[var(--ctrl)] px-4 text-[13px] font-semibold text-[var(--fg)] transition-colors hover:bg-[var(--line)]/60 active:scale-[0.98] motion-reduce:transition-none"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Categoría</span>
+        </button>
       )}
-    </div>
+    </header>
   )
 }
-
-// ── Page ─────────────────────────────────────────────────────
 
 export default function CategoriesPage() {
-  const [isCategoryPanelOpen, setIsCategoryPanelOpen] = useState(false)
-  const [editingCategory, setEditingCategory] = useState<Category | null>(null)
-  const [deletingCategory, setDeletingCategory] = useState<Category | null>(null)
   const catQ = useCategories()
   const txQ = useTransactions()
   const budQ = useBudgets()
+  const rulesQ = useRules()
   const queryClient = useQueryClient()
+  const showToast = useToastStore((s) => s.show)
 
+  // Live tester & inline expansion state
+  const [testQuery, setTestQuery] = useState('')
+  const [expandedCatId, setExpandedCatId] = useState<string | null>(null)
+  const [quickWord, setQuickWord] = useState('')
+  const [quickRuleError, setQuickRuleError] = useState<string | null>(null)
+
+  // Category CRUD modal state
+  const [isCategoryPanelOpen, setIsCategoryPanelOpen] = useState(false)
+  const [editingCategory, setEditingCategory] = useState<Category | null>(null)
+  const [deletingCategory, setDeletingCategory] = useState<Category | null>(null)
   const [fName, setFName] = useState('')
   const [fKind, setFKind] = useState<CategoryKind>('expense')
   const [fColor, setFColor] = useState<AccentColor>('blue')
   const [fIcon, setFIcon] = useState('Tag')
   const [formError, setFormError] = useState('')
 
-  const createMut = useMutation({
-    mutationFn: api.createCategory,
-    onSuccess: invalidateCategoryQueries,
-  })
-
-  const updateMut = useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: Partial<Category> }) =>
-      api.updateCategory(id, patch),
-    onSuccess: invalidateCategoryQueries,
-  })
-
-  const deleteMut = useMutation({
-    mutationFn: api.deleteCategory,
-    onSuccess: invalidateCategoryQueries,
-  })
+  // Advanced rule modal & delete confirmation state
+  const [isRulePanelOpen, setIsRulePanelOpen] = useState(false)
+  const [deletingRule, setDeletingRule] = useState<Rule | null>(null)
+  const [fRuleField, setFRuleField] = useState<Rule['field']>('merchant')
+  const [fRuleOperator, setFRuleOperator] = useState<Rule['operator']>('contains')
+  const [fRuleValue, setFRuleValue] = useState('')
+  const [fRuleCategory, setFRuleCategory] = useState('')
 
   function invalidateCategoryQueries() {
     queryClient.invalidateQueries({ queryKey: queryKeys.categories })
     queryClient.invalidateQueries({ queryKey: queryKeys.dashboard })
   }
 
-  const openCreatePanel = () => {
-    createMut.reset()
+  function invalidateAfterCategoryDelete() {
+    invalidateCategoryQueries()
+    queryClient.invalidateQueries({ queryKey: queryKeys.rules })
+    queryClient.invalidateQueries({ queryKey: queryKeys.budgets })
+    queryClient.invalidateQueries({ queryKey: queryKeys.transactions })
+    queryClient.invalidateQueries({ queryKey: queryKeys.msiPurchases })
+    queryClient.invalidateQueries({ queryKey: queryKeys.recurringTransactions })
+  }
+
+  function invalidateRuleQueries() {
+    queryClient.invalidateQueries({ queryKey: queryKeys.rules })
+  }
+
+  const createCatMut = useMutation({
+    mutationFn: api.createCategory,
+    onSuccess: invalidateCategoryQueries,
+  })
+  const updateCatMut = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: Partial<Category> }) =>
+      api.updateCategory(id, patch),
+    onSuccess: invalidateCategoryQueries,
+  })
+  const deleteCatMut = useMutation({
+    mutationFn: (id: string) => api.deleteCategory(id),
+    onSuccess: invalidateAfterCategoryDelete,
+  })
+
+  const createRuleMut = useMutation({
+    mutationFn: api.createRule,
+    onSuccess: invalidateRuleQueries,
+  })
+  const quickRuleMut = useMutation({
+    mutationFn: api.createRule,
+    onSuccess: () => {
+      setQuickWord('')
+      setQuickRuleError(null)
+      invalidateRuleQueries()
+    },
+    onError: () => {
+      setQuickRuleError('No se pudo agregar la regla. Intenta de nuevo.')
+    },
+  })
+  const toggleRuleMut = useMutation({
+    mutationFn: (id: string) => api.toggleRule(id),
+    onSuccess: invalidateRuleQueries,
+  })
+  const deleteRuleMut = useMutation({
+    mutationFn: (id: string) => api.deleteRule(id),
+    onSuccess: invalidateRuleQueries,
+  })
+
+  const categories = useMemo(() => catQ.data ?? [], [catQ.data])
+  const transactions = useMemo(() => txQ.data ?? [], [txQ.data])
+  const budgets = useMemo(() => budQ.data ?? [], [budQ.data])
+  const rules = useMemo(() => rulesQ.data ?? [], [rulesQ.data])
+
+  const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories])
+  const matchResult = useMemo(
+    () => matchRuleForQuery(testQuery, rules, categories),
+    [testQuery, rules, categories],
+  )
+  const merchantSuggestions = useMemo(
+    () => getFrequentMerchantSuggestions(transactions, rules),
+    [transactions, rules],
+  )
+
+  const openCreateCategoryPanel = () => {
+    createCatMut.reset()
     setEditingCategory(null)
     setFName('')
     setFKind('expense')
@@ -220,8 +218,8 @@ export default function CategoriesPage() {
     setIsCategoryPanelOpen(true)
   }
 
-  const openEditPanel = (category: Category) => {
-    updateMut.reset()
+  const openEditCategoryPanel = (category: Category) => {
+    updateCatMut.reset()
     setEditingCategory(category)
     setFName(category.name)
     setFKind(category.kind)
@@ -232,31 +230,49 @@ export default function CategoriesPage() {
   }
 
   const closeCategoryPanel = () => {
-    createMut.reset()
-    updateMut.reset()
+    createCatMut.reset()
+    updateCatMut.reset()
     setEditingCategory(null)
     setFormError('')
     setIsCategoryPanelOpen(false)
   }
 
-  const openDeletePanel = (category: Category) => {
-    deleteMut.reset()
+  const openDeleteCategoryPanel = (category: Category) => {
+    deleteCatMut.reset()
     setDeletingCategory(category)
   }
 
-  const closeDeletePanel = () => {
-    deleteMut.reset()
+  const closeDeleteCategoryPanel = () => {
+    deleteCatMut.reset()
     setDeletingCategory(null)
   }
 
-  const handleSubmit = () => {
+  const openRulePanel = (preset?: {
+    field?: Rule['field']
+    value?: string
+    categoryId?: string
+  }) => {
+    createRuleMut.reset()
+    setFRuleField(preset?.field ?? 'merchant')
+    setFRuleOperator('contains')
+    setFRuleValue(preset?.value ?? '')
+    setFRuleCategory(preset?.categoryId ?? '')
+    setIsRulePanelOpen(true)
+  }
+
+  const closeRulePanel = () => {
+    createRuleMut.reset()
+    setIsRulePanelOpen(false)
+  }
+
+  const handleCategorySubmit = () => {
     if (!fName.trim()) {
       setFormError('Ingresa un nombre para la categoría.')
       return
     }
     if (editingCategory) {
-      updateMut.reset()
-      updateMut.mutate(
+      updateCatMut.reset()
+      updateCatMut.mutate(
         {
           id: editingCategory.id,
           patch: { name: fName.trim(), color: fColor, icon: fIcon || 'Tag' },
@@ -265,8 +281,8 @@ export default function CategoriesPage() {
       )
       return
     }
-    createMut.reset()
-    createMut.mutate(
+    createCatMut.reset()
+    createCatMut.mutate(
       {
         name: fName.trim(),
         kind: fKind,
@@ -278,9 +294,67 @@ export default function CategoriesPage() {
     )
   }
 
-  const isLoading = catQ.isLoading || txQ.isLoading || budQ.isLoading
+  const handleRuleSubmit = () => {
+    if (!fRuleValue.trim() || !fRuleCategory) return
+    createRuleMut.reset()
+    createRuleMut.mutate(
+      {
+        field: fRuleField,
+        operator: fRuleOperator,
+        value: fRuleValue.trim(),
+        categoryId: fRuleCategory,
+        isActive: true,
+      },
+      { onSuccess: closeRulePanel },
+    )
+  }
 
-  const activeMutation = editingCategory ? updateMut : createMut
+  const handleQuickAddWord = (categoryId: string) => {
+    const word = quickWord.trim()
+    if (!word || quickRuleMut.isPending) return
+    const normalizedWord = normalizeRuleText(word)
+    const duplicate = rules.some(
+      (r) => r.categoryId === categoryId && normalizeRuleText(r.value) === normalizedWord,
+    )
+    if (duplicate) {
+      setQuickRuleError('Esa palabra ya existe en esta categoría.')
+      return
+    }
+    setQuickRuleError(null)
+    quickRuleMut.mutate({
+      field: 'description',
+      operator: 'contains',
+      value: word,
+      categoryId,
+      isActive: true,
+    })
+  }
+
+  const openDeleteRulePanel = (rule: Rule) => {
+    deleteRuleMut.reset()
+    setDeletingRule(rule)
+  }
+
+  const closeDeleteRulePanel = () => {
+    if (deleteRuleMut.isPending) return
+    deleteRuleMut.reset()
+    setDeletingRule(null)
+  }
+
+  const confirmDeleteRule = () => {
+    if (!deletingRule || deleteRuleMut.isPending) return
+    const target = deletingRule
+    deleteRuleMut.reset()
+    deleteRuleMut.mutate(target.id, {
+      onSuccess: () => {
+        setDeletingRule(null)
+        showToast(`Quitaste ${capitalize(target.value)}`)
+      },
+    })
+  }
+
+  const activeCategoryMutation = editingCategory ? updateCatMut : createCatMut
+
   const categoryPanel = (
     <MockActionPanel
       open={isCategoryPanelOpen}
@@ -291,9 +365,9 @@ export default function CategoriesPage() {
           : 'Configura una categoría para gastos o ingresos.'
       }
       submitLabel={editingCategory ? 'Guardar cambios' : 'Crear'}
-      submitting={activeMutation.isPending}
+      submitting={activeCategoryMutation.isPending}
       onClose={closeCategoryPanel}
-      onSubmit={handleSubmit}
+      onSubmit={handleCategorySubmit}
     >
       <div className="space-y-1.5">
         <Label htmlFor="category-name">Nombre</Label>
@@ -309,26 +383,26 @@ export default function CategoriesPage() {
           }}
         />
         {formError && (
-          <p id="category-name-error" role="alert" className="text-xs text-destructive">
+          <p id="category-name-error" role="alert" className="text-xs text-[var(--neg)]">
             {formError}
           </p>
         )}
-        {activeMutation.isError && (
-          <p role="alert" className="text-xs text-destructive">
-            {activeMutation.error instanceof Error
-              ? activeMutation.error.message
+        {activeCategoryMutation.isError && (
+          <p role="alert" className="text-xs text-[var(--neg)]">
+            {activeCategoryMutation.error instanceof Error
+              ? activeCategoryMutation.error.message
               : editingCategory
                 ? 'No se pudo actualizar la categoría.'
                 : 'No se pudo crear la categoría.'}
           </p>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-2">
+      <div className="grid grid-cols-2 gap-2.5">
         <div className="space-y-1.5">
           <Label htmlFor="category-kind">Tipo</Label>
           <select
             id="category-kind"
-            className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
             value={fKind}
             onChange={(e) => setFKind(e.target.value as CategoryKind)}
             disabled={Boolean(editingCategory)}
@@ -341,7 +415,7 @@ export default function CategoriesPage() {
           <Label htmlFor="category-color">Color</Label>
           <select
             id="category-color"
-            className="h-8 w-full rounded-[7px] border border-input bg-background px-2.5 text-[13px] focus-visible:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
             value={fColor}
             onChange={(e) => setFColor(e.target.value as AccentColor)}
           >
@@ -360,91 +434,165 @@ export default function CategoriesPage() {
     </MockActionPanel>
   )
 
-  const deletePanel = (
+  const deleteCategoryPanel = (
     <MockActionPanel
       open={deletingCategory !== null}
       title="Eliminar categoría"
-      description={`¿Eliminar “${deletingCategory?.name ?? ''}”? Esta acción no se puede deshacer.`}
+      description={`¿Eliminar “${deletingCategory?.name ?? ''}”? También se eliminarán sus reglas y presupuestos asociados. Esta acción no se puede deshacer.`}
       submitLabel="Eliminar categoría"
       submitVariant="destructive"
-      submitting={deleteMut.isPending}
-      onClose={closeDeletePanel}
+      submitting={deleteCatMut.isPending}
+      onClose={closeDeleteCategoryPanel}
       onSubmit={() => {
         if (!deletingCategory) return
-        deleteMut.reset()
-        deleteMut.mutate(deletingCategory.id, { onSuccess: closeDeletePanel })
+        deleteCatMut.reset()
+        deleteCatMut.mutate(deletingCategory.id, { onSuccess: closeDeleteCategoryPanel })
       }}
     >
-      {deleteMut.error && (
-        <p role="alert" className="text-xs text-destructive">
-          {deleteMut.error instanceof Error
-            ? deleteMut.error.message
+      {deleteCatMut.error && (
+        <p role="alert" className="text-xs text-[var(--neg)]">
+          {deleteCatMut.error instanceof Error
+            ? deleteCatMut.error.message
             : 'No se pudo eliminar la categoría.'}
         </p>
       )}
     </MockActionPanel>
   )
 
+  const deleteRulePanel = (
+    <MockActionPanel
+      open={deletingRule !== null}
+      title="Eliminar regla"
+      description={`¿Eliminar la regla “${deletingRule?.value ?? ''}”? Los movimientos ya registrados no cambiarán.`}
+      submitLabel="Eliminar regla"
+      submitVariant="destructive"
+      submitting={deleteRuleMut.isPending}
+      onClose={closeDeleteRulePanel}
+      onSubmit={confirmDeleteRule}
+    >
+      {deleteRuleMut.error && (
+        <p role="alert" className="text-xs text-[var(--neg)]">
+          No se pudo eliminar la regla. Intenta de nuevo.
+        </p>
+      )}
+    </MockActionPanel>
+  )
+
+  const rulePanel = (
+    <MockActionPanel
+      open={isRulePanelOpen}
+      title="Crear regla"
+      description="Automatiza la categorización por comercio o descripción."
+      submitLabel="Crear"
+      submitting={createRuleMut.isPending}
+      onClose={closeRulePanel}
+      onSubmit={handleRuleSubmit}
+    >
+      <div className="grid grid-cols-2 gap-2.5">
+        <div className="space-y-1.5">
+          <Label htmlFor="rule-field">Campo</Label>
+          <select
+            id="rule-field"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            value={fRuleField}
+            onChange={(e) => setFRuleField(e.target.value as Rule['field'])}
+          >
+            <option value="merchant">Comercio</option>
+            <option value="description">Descripción</option>
+          </select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="rule-operator">Operador</Label>
+          <select
+            id="rule-operator"
+            className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+            value={fRuleOperator}
+            onChange={(e) => setFRuleOperator(e.target.value as Rule['operator'])}
+          >
+            <option value="contains">Contiene</option>
+            <option value="startsWith">Empieza con</option>
+          </select>
+        </div>
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="rule-value">Valor</Label>
+        <Input
+          id="rule-value"
+          placeholder="Ej. Uber"
+          value={fRuleValue}
+          onChange={(e) => setFRuleValue(e.target.value)}
+          aria-invalid={Boolean(createRuleMut.error) || undefined}
+          aria-describedby={createRuleMut.error ? 'rule-create-error' : undefined}
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="rule-category">Categoría destino</Label>
+        <select
+          id="rule-category"
+          className="h-11 w-full rounded-[14px] border border-[var(--line)] bg-[var(--surf)] px-3 text-[14px] text-[var(--fg)]"
+          value={fRuleCategory}
+          onChange={(e) => setFRuleCategory(e.target.value)}
+        >
+          <option value="">Selecciona…</option>
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {createRuleMut.error && (
+        <p id="rule-create-error" role="alert" className="text-xs text-[var(--neg)]">
+          No se pudo crear la regla. Intenta de nuevo.
+        </p>
+      )}
+    </MockActionPanel>
+  )
+
+  const isLoading = catQ.isLoading || txQ.isLoading || budQ.isLoading || rulesQ.isLoading
+
   if (isLoading) {
     return (
-      <>
-        <Header
-          title="Categorías"
-          subtitle="Clasificación de transacciones"
-          action={
-            <Button size="sm" onClick={openCreatePanel}>
-              Crear
-            </Button>
-          }
-        />
+      <div className="space-y-4 pb-6">
+        <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
         <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-muted-foreground">Cargando…</span>
+          <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
         {categoryPanel}
-      </>
+      </div>
     )
   }
 
-  if (catQ.isError || txQ.isError || budQ.isError) {
+  if (catQ.isError || txQ.isError || budQ.isError || rulesQ.isError) {
     return (
-      <>
-        <Header title="Categorías" subtitle="Clasificación de transacciones" />
-        <div role="alert" className="py-10 text-center text-sm text-destructive">
-          No se pudieron cargar las categorías.
+      <div className="space-y-4 pb-6">
+        <CategoriesTopBar />
+        <div
+          role="alert"
+          className="rounded-[20px] bg-[var(--surf)] px-4 py-8 text-center text-sm text-[var(--neg)]"
+        >
+          No se pudieron cargar las categorías y reglas.
         </div>
-      </>
+      </div>
     )
   }
-
-  const categories = catQ.data ?? []
-  const transactions = txQ.data ?? []
-  const budgets = budQ.data ?? []
 
   if (categories.length === 0) {
     return (
-      <>
-        <Header
-          title="Categorías"
-          subtitle="Clasificación de transacciones"
+      <div className="space-y-4 pb-6">
+        <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
+        <EmptyState
+          title="Sin categorías"
+          description="No hay categorías configuradas todavía."
           action={
-            <Button size="sm" onClick={openCreatePanel}>
-              Crear
+            <Button size="lg" className="rounded-full" onClick={openCreateCategoryPanel}>
+              Crear categoría
             </Button>
           }
         />
-        <div className="py-4">
-          <EmptyState
-            title="Sin categorías"
-            description="No hay categorías configuradas todavía."
-            action={
-              <Button size="sm" onClick={openCreatePanel}>
-                Crear categoría
-              </Button>
-            }
-          />
-        </div>
         {categoryPanel}
-      </>
+        {rulePanel}
+      </div>
     )
   }
 
@@ -455,13 +603,25 @@ export default function CategoriesPage() {
     .filter((c) => c.kind === 'expense')
     .sort((a, b) => a.order - b.order)
   const incomeCats = categories.filter((c) => c.kind === 'income').sort((a, b) => a.order - b.order)
-  const categoryIds = new Set(categories.map((category) => category.id))
+
+  const rulesByCategory = new Map<string, Rule[]>()
+  const orphanedRules: Rule[] = []
+  for (const rule of rules) {
+    if (!categoryMap.has(rule.categoryId)) {
+      orphanedRules.push(rule)
+      continue
+    }
+    const list = rulesByCategory.get(rule.categoryId) ?? []
+    list.push(rule)
+    rulesByCategory.set(rule.categoryId, list)
+  }
+
   const asOf = today()
   const budgetByCat = new Map<string, BudgetWithProgress>()
   for (const budget of deriveBudgetProgressForDate(budgets, transactions, asOf)) {
     if (
       !budget.categoryId ||
-      !categoryIds.has(budget.categoryId) ||
+      !categoryMap.has(budget.categoryId) ||
       getBudgetCycle(budget, asOf) === null
     ) {
       continue
@@ -475,80 +635,324 @@ export default function CategoriesPage() {
       budgetByCat.set(budget.categoryId, budget)
     }
   }
-  const categorizedBudgetCount = budgetByCat.size
+
+  const renderCategoryCard = (cat: Category) => {
+    const tone = categoryPalette(cat.color)
+    const catRules = rulesByCategory.get(cat.id) ?? []
+    const spent = amountInMonth(transactions, monthKey, cat.id, cat.kind)
+    const budget = cat.kind === 'expense' ? budgetByCat.get(cat.id) : undefined
+    const overBudget = (budget?.progress ?? 0) > 1
+    const isExpanded = expandedCatId === cat.id
+    const rulesSubtitle =
+      catRules.length === 0
+        ? 'Sin reglas'
+        : `${catRules.length} ${catRules.length === 1 ? 'regla' : 'reglas'}`
+
+    return (
+      <div key={cat.id} className="overflow-hidden rounded-[20px] bg-[var(--surf)]">
+        <button
+          type="button"
+          aria-expanded={isExpanded}
+          onClick={() => {
+            setExpandedCatId((curr) => (curr === cat.id ? null : cat.id))
+            setQuickWord('')
+            setQuickRuleError(null)
+          }}
+          className="flex min-h-[64px] w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--ctrl)]/35"
+        >
+          <CategoryAvatar name={cat.icon} color={cat.color} size="md" />
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-1.5">
+              <span className="truncate font-semibold text-[var(--fg)]">{cat.name}</span>
+              {cat.isSystem && (
+                <span className="shrink-0 rounded-full bg-[var(--ctrl)] px-2 py-0.5 text-[10px] font-medium text-[var(--mut)]">
+                  Sistema
+                </span>
+              )}
+            </span>
+            <span className="block text-xs text-[var(--mut)]">{rulesSubtitle}</span>
+            {budget && (
+              <span className="mt-1.5 flex items-center gap-2">
+                <Progress
+                  value={budget.progress}
+                  variant={overBudget ? 'warning' : 'default'}
+                  accent={overBudget ? undefined : cat.color}
+                  aria-label={`Uso del presupuesto de ${cat.name}`}
+                  className="h-1 flex-1"
+                />
+                <span className="shrink-0 text-[11px] tabular-nums text-[var(--mut)]">
+                  {formatMoney(budget.spent)} / {formatMoney(budget.amount)}
+                </span>
+              </span>
+            )}
+          </span>
+          <span className="shrink-0 text-right">
+            {spent > 0 ? (
+              <span className="font-semibold tabular-nums text-[var(--fg)]">
+                {formatCategorySpend(spent)}
+              </span>
+            ) : (
+              <span className="text-xs text-[var(--mut)]">Sin movimiento</span>
+            )}
+          </span>
+        </button>
+
+        {isExpanded && (
+          <div className="budg-anim-rise space-y-3 px-4 pb-4 pt-1">
+            <div>
+              <p className="mb-2 text-[13px] text-[var(--mut)]">Va aquí si dice</p>
+              {catRules.length === 0 ? (
+                <p className="text-xs text-[var(--mut)]">
+                  Todavía no hay palabras para esta categoría.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {catRules.map((rule) => (
+                    <span
+                      key={rule.id}
+                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-full pl-4 pr-0.5 text-[13px] font-semibold"
+                      style={{
+                        backgroundColor: tone.soft,
+                        color: tone.ink,
+                        opacity: rule.isActive ? 1 : 0.6,
+                      }}
+                    >
+                      <button
+                        type="button"
+                        aria-label={
+                          rule.isActive
+                            ? `Desactivar regla ${rule.value}`
+                            : `Activar regla ${rule.value}`
+                        }
+                        onClick={() => {
+                          toggleRuleMut.reset()
+                          toggleRuleMut.mutate(rule.id)
+                        }}
+                        className="inline-flex min-h-[44px] items-center gap-1 pr-1"
+                        title={rule.isActive ? 'Pausar regla' : 'Activar regla'}
+                      >
+                        <span>{capitalize(rule.value)}</span>
+                        {!rule.isActive && <span className="text-[11px] font-normal">(pausa)</span>}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Quitar ${rule.value}`}
+                        disabled={deleteRuleMut.isPending}
+                        onClick={() => openDeleteRulePanel(rule)}
+                        className="grid h-11 w-11 place-items-center rounded-full hover:bg-[var(--well)] disabled:opacity-50"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Quick inline word input */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                handleQuickAddWord(cat.id)
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                aria-label="Palabra nueva"
+                placeholder="Agregar palabra"
+                value={quickWord}
+                onChange={(e) => {
+                  setQuickWord(e.target.value)
+                  if (quickRuleError) setQuickRuleError(null)
+                }}
+                className="h-12 min-w-0 flex-1 rounded-full border-0 bg-[var(--ctrl)] px-[18px] text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+              />
+              <button
+                type="submit"
+                aria-label="Agregar"
+                disabled={quickRuleMut.isPending || !quickWord.trim()}
+                className="grid h-12 w-12 shrink-0 place-items-center rounded-full bg-[var(--fg)] text-[var(--inv)] transition-transform active:scale-95 disabled:opacity-45 motion-reduce:transition-none"
+              >
+                <Plus className="h-5 w-5" strokeWidth={2.4} aria-hidden="true" />
+              </button>
+            </form>
+
+            {quickRuleError && (
+              <p role="alert" className="text-xs text-[var(--neg)]">
+                {quickRuleError}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line)]/40 pt-2">
+              <button
+                type="button"
+                onClick={() => openRulePanel({ categoryId: cat.id })}
+                className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+              >
+                Regla avanzada
+              </button>
+              {!cat.isSystem && (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={`Editar ${cat.name}`}
+                    onClick={() => openEditCategoryPanel(cat)}
+                    className="min-h-[44px] rounded-full px-3.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--ctrl)]"
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Eliminar ${cat.name}`}
+                    onClick={() => openDeleteCategoryPanel(cat)}
+                    className="min-h-[44px] rounded-full px-3.5 text-xs font-semibold text-[var(--neg)] hover:bg-[var(--ros)]"
+                  >
+                    Eliminar
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   return (
-    <>
-      <Header
-        title="Categorías"
-        subtitle="Clasificación de transacciones"
-        action={
-          <Button size="sm" onClick={openCreatePanel}>
-            Crear
-          </Button>
-        }
-      />
-      <div className="space-y-3.5 py-3">
-        {/* Summary */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <StatChip label="Total" value={categories.length} />
-          <StatChip label="Gasto" value={expenseCats.length} accent="red" />
-          <StatChip label="Ingreso" value={incomeCats.length} accent="green" />
-          <StatChip label="Con presupuesto" value={categorizedBudgetCount} accent="blue" />
-        </div>
+    <div className="space-y-4 pb-6">
+      <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
 
-        {/* Expense categories */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Gasto · {expenseCats.length}
-            </h2>
-            <span className="text-[11px] text-muted-foreground">{monthLabel}</span>
+      {/* Live Rule Tester ("Prueba una compra") */}
+      <section className="rounded-[20px] bg-[var(--piz)] p-4 text-[var(--pizi)]">
+        <p className="font-semibold">Prueba una compra</p>
+        <input
+          type="text"
+          value={testQuery}
+          onChange={(e) => setTestQuery(e.target.value)}
+          aria-label="Comercio de prueba"
+          placeholder="Ej. Uber Eats"
+          className="my-2.5 h-12 w-full rounded-[14px] border-0 bg-[var(--surf)] px-3.5 text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+        />
+        <p className="text-sm">
+          {!testQuery.trim()
+            ? 'Escribe un comercio y te digo dónde cae.'
+            : matchResult.status === 'match'
+              ? `Va en ${matchResult.category.name}${matchResult.kind === 'income' ? ' (ingreso)' : ''} porque dice “${matchResult.rule.value}”.`
+              : matchResult.status === 'ambiguous'
+                ? 'Hay más de una regla empatada. Se queda sin categoría hasta ajustar prioridad o texto.'
+                : 'Ninguna regla aplica. Se queda sin categoría.'}
+        </p>
+      </section>
+
+      {toggleRuleMut.error && (
+        <p role="alert" className="text-xs text-[var(--neg)]">
+          No se pudo actualizar la regla. Intenta de nuevo.
+        </p>
+      )}
+      {deleteRuleMut.error && (
+        <p role="alert" className="text-xs text-[var(--neg)]">
+          No se pudo eliminar la regla. Intenta de nuevo.
+        </p>
+      )}
+
+      {/* Expense Categories + Inline Rules */}
+      <section className="space-y-2">
+        <div className="flex items-center justify-between px-1">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
+            Gasto · {expenseCats.length}
+          </h2>
+          <span className="text-xs capitalize text-[var(--mut)]">{monthLabel}</span>
+        </div>
+        <div className="space-y-2">{expenseCats.map(renderCategoryCard)}</div>
+      </section>
+
+      {/* Income Categories + Inline Rules */}
+      {incomeCats.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
+            Ingreso · {incomeCats.length}
+          </h2>
+          <div className="space-y-2">{incomeCats.map(renderCategoryCard)}</div>
+        </section>
+      )}
+
+      {/* Frequent Merchants Suggestions */}
+      {merchantSuggestions.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
+            Sugerencias · comercios frecuentes
+          </h2>
+          <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-4 py-1">
+            {merchantSuggestions.map((item) => (
+              <div
+                key={item.merchant}
+                className="flex min-h-[54px] items-center justify-between gap-3"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="truncate text-sm font-semibold text-[var(--fg)]">
+                    {item.merchant}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-[var(--ctrl)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--mut)]">
+                    {item.count}x
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openRulePanel({ field: 'merchant', value: item.merchant })}
+                  className="min-h-[44px] shrink-0 rounded-full bg-[var(--ctrl)] px-3.5 text-xs font-semibold text-[var(--fg)] hover:bg-[var(--line)]/60"
+                >
+                  Crear regla
+                </button>
+              </div>
+            ))}
           </div>
-          <Card className="divide-y divide-border px-3">
-            {expenseCats.map((cat) => {
-              const spent = spentInMonth(transactions, monthKey, cat.id)
-              const budget = budgetByCat.get(cat.id)
-              return (
-                <CategoryRow
-                  key={cat.id}
-                  category={cat}
-                  spent={spent}
-                  budget={budget}
-                  onEdit={cat.isSystem ? undefined : () => openEditPanel(cat)}
-                  onDelete={cat.isSystem ? undefined : () => openDeletePanel(cat)}
-                />
-              )
-            })}
-          </Card>
-        </div>
+        </section>
+      )}
 
-        {/* Income categories */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              Ingreso · {incomeCats.length}
-            </h2>
+      {/* Orphaned Rules (when destination category was deleted) */}
+      {orphanedRules.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="px-1 text-xs font-semibold uppercase tracking-wider text-[var(--mut)]">
+            Reglas sin categoría
+          </h2>
+          <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-4 py-1">
+            {orphanedRules.map((rule) => (
+              <div key={rule.id} className="flex min-h-[54px] items-center justify-between gap-3">
+                <span className="truncate text-sm font-medium text-[var(--fg)]">
+                  «{rule.value}»
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label={rule.isActive ? 'Desactivar regla' : 'Activar regla'}
+                    onClick={() => {
+                      toggleRuleMut.reset()
+                      toggleRuleMut.mutate(rule.id)
+                    }}
+                    className="min-h-[44px] rounded-full bg-[var(--ctrl)] px-3 text-xs font-semibold text-[var(--fg)]"
+                  >
+                    {rule.isActive ? 'Activa' : 'Inactiva'}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Quitar ${rule.value}`}
+                    onClick={() => openDeleteRulePanel(rule)}
+                    className="min-h-[44px] rounded-full px-3 text-xs font-semibold text-[var(--neg)] hover:bg-[var(--ros)]"
+                  >
+                    Eliminar
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
-          <Card className="divide-y divide-border px-3">
-            {incomeCats.map((cat) => {
-              const income = incomeInMonth(transactions, monthKey, cat.id)
-              return (
-                <CategoryRow
-                  key={cat.id}
-                  category={cat}
-                  spent={income}
-                  onEdit={cat.isSystem ? undefined : () => openEditPanel(cat)}
-                  onDelete={cat.isSystem ? undefined : () => openDeletePanel(cat)}
-                />
-              )
-            })}
-          </Card>
-        </div>
+        </section>
+      )}
 
-        {categoryPanel}
-        {deletePanel}
-      </div>
-    </>
+      {categoryPanel}
+      {deleteCategoryPanel}
+      {rulePanel}
+      {deleteRulePanel}
+    </div>
   )
 }

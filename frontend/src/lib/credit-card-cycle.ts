@@ -1,4 +1,4 @@
-import type { Cents, ISODate, Transaction } from '@/types'
+import type { Cents, CreditCardStatement, ISODate, Transaction } from '@/types'
 
 export interface CreditCardCycle {
   startDate: ISODate
@@ -69,9 +69,12 @@ export function getCreditCardCycles(
 /**
  * Net amount a card accumulates over a cycle window: expenses and outgoing
  * transfers add, while refunds and unallocated incoming payments subtract.
- * Payments linked to a statement are excluded because its paid amount already
- * reduces the carried remainder. `upTo` prevents future-dated transactions
- * from inflating the running total.
+ * Payments linked to a statement are normally excluded because its paid amount
+ * reduces the carried remainder; if a statement was overpaid (e.g. paying
+ * "Todo" in one linked transfer), the excess `max(0, paidAmount - statementBalance)`
+ * limited to linked payments dated inside this cycle is subtracted here so the
+ * open-cycle estimate reflects the prepayment without splitting the transfer.
+ * `upTo` prevents future-dated transactions from inflating the running total.
  */
 export function sumCycleTransactions(
   transactions: Transaction[],
@@ -79,27 +82,62 @@ export function sumCycleTransactions(
   start: ISODate,
   end: ISODate,
   upTo?: ISODate,
+  statements?: readonly CreditCardStatement[],
 ): Cents {
-  return transactions
-    .filter(
+  const inWindow = transactions.filter(
+    (tx) =>
+      (tx.accountId === accountId ||
+        (tx.type === 'transfer' && tx.transferToAccountId === accountId)) &&
+      tx.date >= start &&
+      tx.date <= end &&
+      (upTo === undefined || tx.date <= upTo),
+  )
+
+  const baseTotal = inWindow.reduce((total, tx) => {
+    if (tx.type === 'expense') return total + tx.amount
+    if (tx.type === 'income') return total - tx.amount
+    if (tx.type === 'transfer') {
+      if (tx.transferToAccountId === accountId) {
+        return tx.creditCardStatementId ? total : total - tx.amount
+      }
+      return total + tx.amount
+    }
+    return total
+  }, 0)
+
+  if (!statements || statements.length === 0) return baseTotal
+
+  let overpaymentCredit = 0
+  for (const st of statements) {
+    if (st.accountId !== accountId) continue
+    if (st.paidAmount <= st.statementBalance) continue
+
+    const linkedAll = transactions.filter(
       (tx) =>
-        (tx.accountId === accountId ||
-          (tx.type === 'transfer' && tx.transferToAccountId === accountId)) &&
-        tx.date >= start &&
-        tx.date <= end &&
+        tx.type === 'transfer' &&
+        tx.transferToAccountId === accountId &&
+        tx.creditCardStatementId === st.id &&
         (upTo === undefined || tx.date <= upTo),
     )
-    .reduce((total, tx) => {
-      if (tx.type === 'expense') return total + tx.amount
-      if (tx.type === 'income') return total - tx.amount
-      if (tx.type === 'transfer') {
-        if (tx.transferToAccountId === accountId) {
-          return tx.creditCardStatementId ? total : total - tx.amount
-        }
-        return total + tx.amount
-      }
-      return total
-    }, 0)
+    const totalLinkedTx = linkedAll.reduce((sum, tx) => sum + tx.amount, 0)
+    // Any portion of st.paidAmount not accounted for by linked transactions occurred earlier.
+    const priorImplicitPaid = Math.max(0, st.paidAmount - totalLinkedTx)
+    const linkedBeforeStart = linkedAll
+      .filter((tx) => tx.date < start)
+      .reduce((sum, tx) => sum + tx.amount, 0)
+    const linkedInCycle = linkedAll
+      .filter((tx) => tx.date >= start && tx.date <= end)
+      .reduce((sum, tx) => sum + tx.amount, 0)
+    if (linkedInCycle <= 0) continue
+
+    const paidBeforeStart = priorImplicitPaid + linkedBeforeStart
+    const paidThroughCycle = paidBeforeStart + linkedInCycle
+    const excessBeforeStart = Math.max(0, paidBeforeStart - st.statementBalance)
+    const excessThroughCycle = Math.max(0, paidThroughCycle - st.statementBalance)
+    overpaymentCredit += Math.max(0, excessThroughCycle - excessBeforeStart)
+  }
+
+  return baseTotal - overpaymentCredit
 }
 
 /** How far into the cycle we are (0–1) and how many days remain until the cut. */

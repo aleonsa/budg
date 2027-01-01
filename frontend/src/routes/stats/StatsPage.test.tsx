@@ -652,7 +652,7 @@ describe('StatsPage', () => {
     expect(metric('Gastos')).toHaveTextContent('$600.00')
   })
 
-  it('ranks top merchants by expense volume inside the range', () => {
+  it('ranks top shops in Dónde más compras with visit count and falls back to description', () => {
     setQueries({
       transactionData: [
         tx('oxxo-1', {
@@ -681,16 +681,144 @@ describe('StatsPage', () => {
     })
     renderPage()
 
-    const section = screen.getByRole('heading', { name: 'Top comercios' }).parentElement!
-    expect(within(section).getByText('OXXO')).toBeInTheDocument()
+    const section = screen.getByRole('heading', { name: 'Dónde más compras' }).parentElement!
+    expect(within(section).getByText(/OXXO/)).toBeInTheDocument()
+    expect(within(section).getByText('2 veces')).toBeInTheDocument()
     expect(within(section).getByText('$80.00')).toBeInTheDocument()
-    expect(within(section).getByText('80%')).toBeInTheDocument()
-    expect(within(section).getByText('Uber')).toBeInTheDocument()
+    expect(within(section).getByText(/Uber/)).toBeInTheDocument()
+    expect(within(section).getByText('1 vez')).toBeInTheDocument()
   })
 
-  it('hides the merchants section when no expenses carry a merchant', () => {
+  it('hides Dónde más compras when there are no expenses in the range', () => {
+    setQueries({
+      transactionData: [
+        tx('salary-only', {
+          type: 'income',
+          amount: 50000,
+          date: '2026-07-15',
+          categoryId: 'salary',
+        }),
+      ],
+      budgetData: [],
+    })
     renderPage()
-    expect(screen.queryByText('Top comercios')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Dónde más compras' })).not.toBeInTheDocument()
+  })
+
+  it('selects any of the last 12 months from the paired bar chart and scrubs Saldo que viene', () => {
+    const recurringData: RecurringTransaction[] = [
+      {
+        id: 'rec-1',
+        accountId: 'checking',
+        categoryId: null,
+        description: 'Internet Fibra',
+        amount: 50000,
+        frequency: 'monthly',
+        startDate: '2026-07-01',
+        nextDate: '2026-07-25',
+        isActive: true,
+      },
+    ]
+    setQueries({ recurringData })
+    renderPage()
+
+    expect(screen.getByText('Te sobró en julio, hasta hoy')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Lo que cambió' })).toBeInTheDocument()
+
+    // Tap June bar in the 12-month bar chart
+    const juneBtn = screen.getByRole('button', { name: 'junio' })
+    fireEvent.click(juneBtn)
+    expect(juneBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('Te faltó en junio')).toBeInTheDocument()
+
+    // Scrub Saldo que viene to day 5 (2026-07-25 -> Internet Fibra)
+    const scrubber = screen.getByRole('slider', { name: 'Día proyectado' })
+    fireEvent.change(scrubber, { target: { value: '5' } })
+    expect(screen.getByText('25 jul')).toBeInTheDocument()
+    expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('compares month hero against the exact previous calendar month without bleeding into two months back (B4-1)', () => {
+    vi.setSystemTime(new Date(2026, 2, 31, 12)) // 2026-03-31
+    setQueries({
+      transactionData: [
+        tx('jan-payroll', {
+          type: 'income',
+          amount: 800_000,
+          date: '2026-01-30',
+          categoryId: 'salary',
+        }),
+        tx('feb-income', {
+          type: 'income',
+          amount: 500_000,
+          date: '2026-02-15',
+          categoryId: 'salary',
+        }),
+        tx('mar-income', {
+          type: 'income',
+          amount: 500_000,
+          date: '2026-03-15',
+          categoryId: 'salary',
+        }),
+      ],
+      budgetData: [],
+    })
+    renderPage()
+
+    expect(screen.getByText('Te sobró en marzo, hasta hoy')).toBeInTheDocument()
+    expect(screen.getByText('$0 más que en febrero')).toBeInTheDocument()
+    expect(screen.queryByText(/\$8,000 menos que en febrero/)).not.toBeInTheDocument()
+  })
+
+  it('shows year in hero for prior years, neutral copy for future months, and scopes yield narrative to selected month (B4-7, B4-8)', () => {
+    const savings: Account = {
+      id: 'savings',
+      name: 'Nu Cajita',
+      type: 'debit',
+      institution: 'Nu',
+      last4: '0001',
+      currency: 'MXN',
+      balance: 10_000_000,
+      annualYieldBps: 1200,
+      balanceTrackingEnabled: true,
+      isActive: true,
+    }
+    const yieldData: YieldReconciliation[] = [
+      {
+        id: 'r1',
+        accountId: 'savings',
+        transactionId: 'tx-y',
+        date: '2026-07-15',
+        periodStart: '2026-06-15',
+        balanceBefore: 10_000_000,
+        balanceAfter: 10_039_200,
+        yield: 39_200,
+        adjustment: 0,
+        estimatedYield: 39_000,
+        annualYieldBps: 1200,
+        annualYieldTiers: null,
+        allocations: [],
+      },
+    ]
+    setQueries({ accountData: [...accounts, savings], yieldData })
+    renderPage()
+
+    expect(screen.getByText(/de rendimiento/)).toBeInTheDocument()
+
+    // Navigate to June 2026 -> July yield must NOT appear in June narrative
+    fireEvent.click(screen.getByRole('button', { name: 'Mes anterior' }))
+    expect(screen.queryByText(/\$392.*de rendimiento/)).not.toBeInTheDocument()
+
+    // Navigate to August 2026 (future month) -> should not say "Te sobró"
+    fireEvent.click(screen.getByRole('button', { name: 'Mes siguiente' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Mes siguiente' }))
+    expect(screen.getByText(/Mes futuro sin movimientos/i)).toBeInTheDocument()
+
+    // Navigate back into December 2025 -> hero must include year 2025
+    for (let i = 0; i < 8; i += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Mes anterior' }))
+    }
+    expect(screen.getByText('Te sobró en diciembre de 2025')).toBeInTheDocument()
   })
 
   it('renders the cash flow forecast section with horizon controls and schedule', () => {

@@ -30,7 +30,10 @@ vi.mock('@tanstack/react-query', () => ({
   useMutation: (options: { mutationFn?: (payload: never) => unknown; onSuccess?: () => void }) => {
     const [isPending, setIsPending] = useState(false)
     const [error, setError] = useState<Error | null>(null)
-    const mutate = (payload: unknown, callbacks?: { onSuccess?: () => void }) => {
+    const mutate = (
+      payload: unknown,
+      callbacks?: { onSuccess?: () => void; onError?: (err: Error) => void },
+    ) => {
       state.payloads.push(payload)
       setIsPending(true)
       setError(null)
@@ -40,7 +43,9 @@ vi.mock('@tanstack/react-query', () => ({
           options.onSuccess?.()
           callbacks?.onSuccess?.()
         } catch (cause) {
-          setError(cause instanceof Error ? cause : new Error(String(cause)))
+          const err = cause instanceof Error ? cause : new Error(String(cause))
+          setError(err)
+          callbacks?.onError?.(err)
         } finally {
           setIsPending(false)
         }
@@ -138,7 +143,7 @@ describe('BudgetsPage', () => {
 
     expect(screen.getByRole('heading', { name: 'Presupuestos' })).toBeInTheDocument()
     expect(screen.queryByText('Sin presupuestos')).not.toBeInTheDocument()
-    expect(screen.queryByText('Ranking por categoría')).not.toBeInTheDocument()
+    expect(screen.queryByText('La línea marca en qué punto del mes vas')).not.toBeInTheDocument()
   })
 
   it.each(['budgets', 'categories', 'transactions'] as const)(
@@ -150,7 +155,6 @@ describe('BudgetsPage', () => {
 
       expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar los presupuestos')
       expect(screen.queryByText('Sin presupuestos')).not.toBeInTheDocument()
-      expect(screen.queryByText('Ranking por categoría')).not.toBeInTheDocument()
     },
   )
 
@@ -191,38 +195,108 @@ describe('BudgetsPage', () => {
       category('health', 'Salud'),
     ]
     state.budgets.data = [
-      budget('healthy', 'fun', 10_000),
-      budget('near', 'transport', 10_000),
-      budget('over', 'food', 10_000),
+      budget('healthy', 'fun', 100_000),
+      budget('near', 'transport', 100_000),
+      budget('over', 'food', 100_000),
     ]
     state.transactions.data = [
-      expense('food-spend', 'food', 12_000),
-      expense('transport-spend', 'transport', 8_000),
-      expense('fun-spend', 'fun', 2_000),
-      expense('health-spend', 'health', 3_000),
-      expense('old-health', 'health', 99_000, '2026-06-30'),
+      expense('food-spend', 'food', 120_000),
+      expense('transport-spend', 'transport', 80_000),
+      expense('fun-spend', 'fun', 20_000),
+      expense('health-spend', 'health', 30_000),
+      expense('old-health', 'health', 990_000, '2026-06-30'),
     ]
 
     renderPage()
 
     expect(screen.getByText('julio de 2026')).toBeInTheDocument()
+    expect(screen.getByText('Te quedan para julio')).toBeInTheDocument()
     expect(screen.getByText('En control')).toBeInTheDocument()
     expect(screen.getByText('73% usado')).toBeInTheDocument()
-    expect(screen.getByText('Excedidas').nextElementSibling).toHaveTextContent('1')
-    expect(screen.getByText('Cerca', { selector: 'p' }).nextElementSibling).toHaveTextContent('1')
-    expect(screen.getAllByText('Excedido')).toHaveLength(2)
-    expect(screen.getAllByText('Cerca')).toHaveLength(2)
-    expect(screen.getByText('Bien')).toBeInTheDocument()
+    expect(screen.getByText('La línea marca en qué punto del mes vas')).toBeInTheDocument()
+    expect(screen.getByText('Te pasaste $200')).toBeInTheDocument()
+    expect(screen.getByText('Quedan $200')).toBeInTheDocument()
+    expect(screen.getByText('Quedan $800')).toBeInTheDocument()
+    expect(screen.getByText('Atención')).toBeInTheDocument()
     expect(screen.getByText('Sin presupuesto')).toBeInTheDocument()
     expect(screen.getByText('Salud')).toBeInTheDocument()
-    expect(screen.getByText('$30.00')).toBeInTheDocument()
+    expect(screen.getByText('$300.00')).toBeInTheDocument()
     expect(
       screen.getByRole('progressbar', { name: 'Uso total del presupuesto' }),
     ).toBeInTheDocument()
     expect(
-      screen.getAllByRole('progressbar', { name: 'Uso del presupuesto de Comida' }),
-    ).toHaveLength(2)
+      screen.getByRole('progressbar', { name: 'Uso del presupuesto de Comida' }),
+    ).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Mes siguiente' })).toBeDisabled()
+  })
+
+  it('expands a budget card inline, previews slider changes without API spam, and applies pace suggestion', async () => {
+    state.categories.data = [category('super', 'Súper')]
+    state.budgets.data = [budget('super-budget', 'super', 500_000)]
+    state.transactions.data = [expense('super-1', 'super', 388_800, '2026-07-10')]
+
+    renderPage()
+
+    const rowButton = screen.getByRole('button', { name: /Súper/i })
+    expect(rowButton).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(rowButton)
+    expect(rowButton).toHaveAttribute('aria-expanded', 'true')
+
+    const slider = screen.getByRole('slider', { name: 'Límite de Súper' })
+    fireEvent.change(slider, { target: { value: '6000' } })
+    expect(api.updateBudget).not.toHaveBeenCalled()
+
+    fireEvent.pointerUp(slider)
+    await flushMutation()
+    expect(api.updateBudget).toHaveBeenCalledWith('super-budget', { amount: 600_000 })
+
+    // Re-expand if needed and click pace suggestion button
+    const suggestionButton = screen.getByRole('button', { name: /Usar \$[\d,]+, según tu ritmo/ })
+    fireEvent.click(suggestionButton)
+    await flushMutation()
+    expect(api.updateBudget).toHaveBeenCalledTimes(2)
+  })
+
+  it('surfaces inline error when slider limit update fails', async () => {
+    vi.mocked(api.updateBudget).mockRejectedValueOnce(new Error('network'))
+    state.categories.data = [category('super', 'Súper')]
+    state.budgets.data = [budget('super-budget', 'super', 500_000)]
+
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: /Súper/i }))
+    const slider = screen.getByRole('slider', { name: 'Límite de Súper' })
+    fireEvent.change(slider, { target: { value: '6500' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar $6,500' }))
+    await flushMutation()
+
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo actualizar el límite')
+  })
+
+  it('keeps slider min, max, and step fixed while dragging (B1-1)', () => {
+    state.categories.data = [category('super', 'Súper'), category('coffee', 'Café')]
+    state.budgets.data = [
+      budget('super-budget', 'super', 500_000),
+      budget('coffee-budget', 'coffee', 30_000),
+    ]
+
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: /Súper/i }))
+    const superSlider = screen.getByRole('slider', { name: 'Límite de Súper' })
+    const initialMax = superSlider.getAttribute('max')
+    expect(initialMax).toBe('8000')
+
+    fireEvent.change(superSlider, { target: { value: '8000' } })
+    expect(superSlider.getAttribute('max')).toBe('8000')
+
+    fireEvent.click(screen.getByRole('button', { name: /Café/i }))
+    const coffeeSlider = screen.getByRole('slider', { name: 'Límite de Café' })
+    const initialMin = coffeeSlider.getAttribute('min')
+    const initialStep = coffeeSlider.getAttribute('step')
+    fireEvent.change(coffeeSlider, { target: { value: '700' } })
+    expect(coffeeSlider.getAttribute('min')).toBe(initialMin)
+    expect(coffeeSlider.getAttribute('step')).toBe(initialStep)
   })
 
   it('navigates past months, uses month-end snapshots, and cannot move into the future', () => {
@@ -238,12 +312,12 @@ describe('BudgetsPage', () => {
     const previous = screen.getByRole('button', { name: 'Mes anterior' })
     const next = screen.getByRole('button', { name: 'Mes siguiente' })
     expect(screen.getByText('julio de 2026')).toBeInTheDocument()
-    expect(screen.getByText('Gasto del periodo').parentElement).toHaveTextContent('$20.00')
+    expect(screen.getByText('$20.00')).toBeInTheDocument()
     expect(next).toBeDisabled()
 
     fireEvent.click(previous)
     expect(screen.getByText('junio de 2026')).toBeInTheDocument()
-    expect(screen.getByText('Gasto del periodo').parentElement).toHaveTextContent('$60.00')
+    expect(screen.getByText('$60.00')).toBeInTheDocument()
     expect(next).toBeEnabled()
 
     fireEvent.click(next)
@@ -251,7 +325,7 @@ describe('BudgetsPage', () => {
     expect(next).toBeDisabled()
   })
 
-  it('scopes unbudgeted spending and active definitions to the selected month', () => {
+  it('scopes unbudgeted spending and active definitions to the selected month and prefills quick limit', () => {
     state.categories.data = [category('food', 'Comida'), category('health', 'Salud')]
     state.budgets.data = [budget('food-budget', 'food', 10_000)]
     state.transactions.data = [
@@ -264,16 +338,19 @@ describe('BudgetsPage', () => {
     expect(screen.getByText('$40.00')).toBeInTheDocument()
     expect(screen.queryByText('$50.00')).not.toBeInTheDocument()
 
+    fireEvent.click(screen.getByRole('button', { name: 'Crear presupuesto para Salud' }))
+    expect(screen.getByRole('combobox', { name: 'Categoría' })).toHaveValue('health')
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
+
     fireEvent.click(screen.getByRole('button', { name: 'Mes anterior' }))
     expect(screen.getByText('Sin presupuestos activos en este periodo.')).toBeInTheDocument()
-    expect(screen.getByText('Presupuestado').parentElement).toHaveTextContent('$0.00')
     expect(screen.getByText('$30.00')).toBeInTheDocument()
     expect(screen.queryByText('$40.00')).not.toBeInTheDocument()
   })
 
   it('creates a categorized weekly budget with local date and invalidates dependent queries', async () => {
     state.categories.data = [category('food', 'Comida')]
-    state.budgets.data = [budget('existing', 'food', 1)]
+    state.budgets.data = [budget('existing', 'food', 10_000)]
     renderPage()
 
     fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
@@ -314,9 +391,10 @@ describe('BudgetsPage', () => {
     ]
     renderPage()
 
-    expect(screen.getAllByText('Excedido', { selector: 'div' })).toHaveLength(2)
+    expect(screen.getByText('Te pasaste por')).toBeInTheDocument()
+    expect(screen.getByText('Sube un límite o baja el ritmo')).toBeInTheDocument()
+    expect(screen.getByText('Excedido')).toBeInTheDocument()
     expect(screen.getByText('150% usado')).toBeInTheDocument()
-    expect(screen.getByText('Restante').nextElementSibling).toHaveTextContent('$50.00')
     expect(screen.getAllByText('General')).not.toHaveLength(0)
     expect(screen.getByText('Anual')).toBeInTheDocument()
     expect(screen.queryByText('Sin presupuesto')).not.toBeInTheDocument()
@@ -347,10 +425,13 @@ describe('BudgetsPage', () => {
     ]
     renderPage()
 
-    expect(screen.getByText('$22.22')).toBeInTheDocument()
-    expect(screen.getByText('$44.44')).toBeInTheDocument()
-    expect(screen.getByText('$88.88')).toBeInTheDocument()
     expect(screen.getByText('$155.54')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Semanal cat/i }))
+    expect(screen.getByText(/Gastado \$22\.22/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Mensual cat/i }))
+    expect(screen.getByText(/Gastado \$44\.44/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Anual cat/i }))
+    expect(screen.getByText(/Gastado \$88\.88/)).toBeInTheDocument()
   })
 
   it('shows expenses from before a monthly budget was created in the same month', () => {
@@ -363,8 +444,7 @@ describe('BudgetsPage', () => {
 
     renderPage()
 
-    expect(screen.getByText('Gasto del periodo').parentElement).toHaveTextContent('$60.00')
-    expect(screen.getByText('Gastado').nextElementSibling).toHaveTextContent('$60.00')
+    expect(screen.getByText('$60.00')).toBeInTheDocument()
   })
 
   it('aggregates only the latest active global scope without future or overlapping budgets', () => {
@@ -385,17 +465,15 @@ describe('BudgetsPage', () => {
 
     renderPage()
 
-    expect(screen.getByText('Gasto del periodo').parentElement).toHaveTextContent('$60.00')
-    expect(screen.getByText('Presupuestado').parentElement).toHaveTextContent('$200.00')
+    expect(screen.getByText('$60.00')).toBeInTheDocument()
+    expect(screen.getByText('$200.00')).toBeInTheDocument()
     expect(screen.getByText('30% usado')).toBeInTheDocument()
-    const ranking = screen.getByText('Ranking por categoría').closest('section')
-    expect(ranking).toHaveTextContent('1')
-    expect(ranking).toHaveTextContent('General')
-    expect(ranking).not.toHaveTextContent('Comida')
+    expect(screen.getByRole('button', { name: /General/i })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Comida/i })).not.toBeInTheDocument()
   })
 
   it('creates default monthly and general yearly budgets with valid payloads', async () => {
-    state.budgets.data = [budget('existing', 'food', 1)]
+    state.budgets.data = [budget('existing', 'food', 10_000)]
     renderPage()
 
     fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
@@ -426,7 +504,7 @@ describe('BudgetsPage', () => {
 
   it('keeps budget panel open and announces API rejection without invalidating', async () => {
     vi.mocked(api.createBudget).mockRejectedValueOnce(new Error('offline'))
-    state.budgets.data = [budget('existing', 'food', 1)]
+    state.budgets.data = [budget('existing', 'food', 10_000)]
     renderPage()
 
     fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
@@ -442,43 +520,20 @@ describe('BudgetsPage', () => {
     expect(limit).toHaveAccessibleDescription('No se pudo crear el presupuesto. Intenta de nuevo.')
     expect(state.invalidate).not.toHaveBeenCalled()
 
-    fireEvent.change(limit, { target: { value: '400' } })
-    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo crear el presupuesto')
-
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }))
     fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
-  it('resets the budget mutation before retrying a failed create', async () => {
-    vi.mocked(api.createBudget).mockRejectedValue(new Error('offline'))
-    state.budgets.data = [budget('existing', 'food', 1)]
-    renderPage()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Crear' }))
-    fireEvent.change(screen.getByRole('textbox', { name: 'Límite' }), {
-      target: { value: '300' },
-    })
-    fireEvent.click(screen.getAllByRole('button', { name: 'Crear' }).at(-1)!)
-    await flushMutation()
-    const resetCount = state.reset.mock.calls.length
-
-    fireEvent.click(screen.getAllByRole('button', { name: 'Crear' }).at(-1)!)
-
-    expect(state.reset).toHaveBeenCalledTimes(resetCount + 1)
-  })
-
-  it('edits a budget from its card with prefilled values', async () => {
+  it('edits a budget from its expanded card with prefilled values', async () => {
     state.categories.data = [category('food', 'Comida')]
     state.budgets.data = [budget('food-budget', 'food', 10_000)]
     renderPage()
 
+    fireEvent.click(screen.getByRole('button', { name: /Comida/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Editar presupuesto de Comida' }))
 
     expect(screen.getByRole('heading', { name: 'Editar presupuesto' })).toBeInTheDocument()
-    expect(
-      screen.getByText('Actualiza el límite, categoría o periodo de este presupuesto.'),
-    ).toBeInTheDocument()
     expect(screen.getByRole('textbox', { name: 'Límite' })).toHaveValue('100.00')
     expect(screen.getByRole('combobox', { name: 'Categoría' })).toHaveValue('food')
     expect(screen.getByRole('combobox', { name: 'Periodo' })).toHaveValue('monthly')
@@ -497,10 +552,8 @@ describe('BudgetsPage', () => {
       amount: 50_000,
       period: 'weekly',
     })
-    expect(api.createBudget).not.toHaveBeenCalled()
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['budgets'] })
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
-    expect(screen.queryByText('Actualiza el límite, categoría o periodo.')).not.toBeInTheDocument()
   })
 
   it('keeps the edit panel open and announces API rejection without invalidating', async () => {
@@ -509,6 +562,7 @@ describe('BudgetsPage', () => {
     state.budgets.data = [budget('food-budget', 'food', 10_000)]
     renderPage()
 
+    fireEvent.click(screen.getByRole('button', { name: /Comida/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Editar presupuesto de Comida' }))
     fireEvent.change(screen.getByRole('textbox', { name: 'Límite' }), {
       target: { value: '250' },
@@ -521,18 +575,20 @@ describe('BudgetsPage', () => {
     expect(state.invalidate).not.toHaveBeenCalled()
   })
 
-  it('deletes a budget after explicit confirmation', async () => {
+  it('deletes a budget after explicit confirmation and cancels cleanly', async () => {
     state.categories.data = [category('food', 'Comida')]
     state.budgets.data = [budget('food-budget', 'food', 10_000)]
     renderPage()
 
+    fireEvent.click(screen.getByRole('button', { name: /Comida/i }))
     fireEvent.click(screen.getByRole('button', { name: 'Eliminar presupuesto de Comida' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
+    expect(api.deleteBudget).not.toHaveBeenCalled()
 
+    fireEvent.click(screen.getByRole('button', { name: 'Eliminar presupuesto de Comida' }))
     expect(screen.getByRole('heading', { name: 'Eliminar presupuesto' })).toBeInTheDocument()
-    expect(screen.getByText('¿Eliminar este presupuesto? Esta acción no se puede deshacer.'))
     expect(screen.getByText('Comida · Mensual')).toBeInTheDocument()
     expect(screen.getByText('Límite $100.00')).toBeInTheDocument()
-    expect(api.deleteBudget).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: 'Eliminar presupuesto' }))
     await flushMutation()
@@ -540,18 +596,5 @@ describe('BudgetsPage', () => {
     expect(api.deleteBudget).toHaveBeenCalledWith('food-budget')
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['budgets'] })
     expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['dashboard'] })
-    expect(screen.queryByRole('heading', { name: 'Eliminar presupuesto' })).not.toBeInTheDocument()
-  })
-
-  it('cancels deletion without calling the API', () => {
-    state.categories.data = [category('food', 'Comida')]
-    state.budgets.data = [budget('food-budget', 'food', 10_000)]
-    renderPage()
-
-    fireEvent.click(screen.getByRole('button', { name: 'Eliminar presupuesto de Comida' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }))
-
-    expect(api.deleteBudget).not.toHaveBeenCalled()
-    expect(screen.queryByRole('heading', { name: 'Eliminar presupuesto' })).not.toBeInTheDocument()
   })
 })

@@ -1,24 +1,27 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Header } from '@/components/layout/Header'
-import { Button, Card } from '@/components/ui'
-import { EmptyState } from '@/components/common/EmptyState'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { ChatTriggerButton } from '@/components/agent/ChatTriggerButton'
+import { CategoryAvatar } from '@/components/common/CategoryIcon'
 import { MockActionPanel } from '@/components/common/MockActionPanel'
+import { Button } from '@/components/ui'
 import { FilterBar } from '@/features/transactions/FilterBar'
-import { TransactionRow, DayGroupHeader } from '@/features/transactions/TransactionRow'
-import { TransactionDetail } from '@/features/transactions/TransactionDetail'
+import { DayGroupHeader, TransactionRow } from '@/features/transactions/TransactionRow'
 import { TransactionForm, type TransactionFormValue } from '@/features/transactions/TransactionForm'
 import { useFilteredTransactions } from '@/features/transactions/useFilteredTransactions'
-import { groupByDate } from '@/lib/date'
-import { formatMoney } from '@/lib/format'
-import { useTransactions, useCategories, useAccounts } from '@/hooks/useQueries'
+import { api } from '@/lib/api'
+import { formatDate, groupByDate, today } from '@/lib/date'
+import { formatMoney, formatMoneyWhole } from '@/lib/format'
+import { queryKeys } from '@/lib/query-keys'
+import { useAccounts, useCategories, useTransactions } from '@/hooks/useQueries'
 import {
   useCreateTransaction,
-  useUpdateTransaction,
   useDeleteTransaction,
+  useUpdateTransaction,
 } from '@/hooks/useTransactionMutations'
 import { useCreateMSIPurchase } from '@/hooks/useMSIPurchaseMutations'
-import type { Transaction } from '@/types'
+import { useToastStore } from '@/stores/toast'
+import type { Account, Category, Transaction } from '@/types'
 
 function TransactionModal({
   open,
@@ -33,8 +36,8 @@ function TransactionModal({
   open: boolean
   title: string
   description: string
-  accounts: import('@/types').Account[]
-  categories: import('@/types').Category[]
+  accounts: Account[]
+  categories: Category[]
   initial?: Transaction | null
   lockedType?: Transaction['type']
   onClose: () => void
@@ -134,7 +137,7 @@ function TransactionModal({
         submitLabel={isEditing ? 'Guardar cambios' : 'Agregar'}
       />
       {mutationError && (
-        <p role="alert" className="text-xs text-destructive">
+        <p role="alert" className="text-xs text-[var(--neg)]">
           {mutationError instanceof Error
             ? mutationError.message
             : 'No se pudo guardar el movimiento.'}
@@ -216,46 +219,75 @@ function DeleteConfirmation({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-3 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]"
       onClick={handleClose}
     >
-      <Card
+      <div
         role="alertdialog"
         aria-modal="true"
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         onKeyDown={handleKeyDown}
         onClick={(event: React.MouseEvent) => event.stopPropagation()}
-        className="w-full max-w-sm bg-[hsl(var(--card))] p-4 shadow-[0_16px_48px_rgba(0,0,0,0.14)]"
+        className="w-full max-w-sm rounded-[24px] bg-[var(--surf)] p-5 shadow-[0_16px_48px_rgba(0,0,0,0.2)]"
       >
-        <p id={titleId} className="text-sm font-semibold">
+        <p id={titleId} className="text-[16px] font-semibold text-[var(--fg)]">
           Eliminar movimiento
         </p>
-        <p id={descriptionId} className="mt-1 text-xs text-muted-foreground">
+        <p id={descriptionId} className="mt-1.5 text-[13px] text-[var(--mut)]">
           ¿Eliminar “{transaction.description}”? Esta acción no se puede deshacer.
         </p>
         {error != null && (
-          <p role="alert" className="mt-2 text-xs text-destructive">
+          <p role="alert" className="mt-2.5 text-xs text-[var(--neg)]">
             {error instanceof Error ? error.message : 'No se pudo eliminar el movimiento.'}
           </p>
         )}
-        <div className="mt-4 flex justify-end gap-2">
+        <div className="mt-5 flex justify-end gap-2">
           <Button
             ref={cancelButtonRef}
             variant="outline"
             size="sm"
+            className="min-h-[44px] rounded-full px-4"
             onClick={handleClose}
             disabled={pending}
           >
             Cancelar
           </Button>
-          <Button variant="destructive" size="sm" onClick={onConfirm} disabled={pending}>
+          <Button
+            variant="destructive"
+            size="sm"
+            className="min-h-[44px] rounded-full px-4"
+            onClick={onConfirm}
+            disabled={pending}
+          >
             {pending ? 'Eliminando…' : 'Eliminar movimiento'}
           </Button>
         </div>
-      </Card>
+      </div>
     </div>,
     document.body,
+  )
+}
+
+function PageHeaderBar({ onAdd }: { onAdd?: () => void }) {
+  return (
+    <header className="flex min-h-[44px] items-center justify-between gap-3 pt-4">
+      <h1 className="text-[28px] font-semibold leading-tight tracking-[-0.03em] text-[var(--fg)]">
+        Movimientos
+      </h1>
+      <div className="flex items-center gap-2">
+        {onAdd && (
+          <Button
+            size="sm"
+            onClick={onAdd}
+            className="hidden min-h-[44px] rounded-full bg-[var(--fg)] px-4 text-[13px] font-semibold text-[var(--inv)] hover:opacity-90 sm:inline-flex"
+          >
+            Agregar
+          </Button>
+        )}
+        <ChatTriggerButton className="sm:hidden" />
+      </div>
+    </header>
   )
 }
 
@@ -263,31 +295,41 @@ export default function TransactionsPage() {
   const txQ = useTransactions()
   const catQ = useCategories()
   const accQ = useAccounts()
-  const [selectedTx, setSelectedTx] = useState<Transaction | null>(null)
   const [action, setAction] = useState<'add' | 'expense' | 'income' | 'transfer' | 'edit' | null>(
     null,
   )
   const [editingTx, setEditingTx] = useState<Transaction | null>(null)
   const [deletingTx, setDeletingTx] = useState<Transaction | null>(null)
+  const [expandedTxId, setExpandedTxId] = useState<string | null>(null)
+  const [rulePrompt, setRulePrompt] = useState<{ txId: string; categoryId: string } | null>(null)
+  const [recategorizeError, setRecategorizeError] = useState<string | null>(null)
+  const [disabledChipKeys, setDisabledChipKeys] = useState<ReadonlySet<string>>(() => new Set())
 
   const isLoading = txQ.isLoading || catQ.isLoading || accQ.isLoading
   const hasQueryError = txQ.isError || catQ.isError || accQ.isError
   const deleteMut = useDeleteTransaction()
+  const updateMut = useUpdateTransaction()
+  const showToast = useToastStore((s) => s.show)
+  const queryClient = useQueryClient()
 
-  /**
-   * Opens the add-transaction panel. When `type` is omitted the panel opens
-   * with its type toggle visible (defaults to "Gasto" but switchable to
-   * "Ingreso"/"Transfer"). Passing an explicit type locks the toggle, for
-   * callers that want a dedicated shortcut (mirrors the dashboard quick
-   * actions).
-   */
+  const createRuleMut = useMutation({
+    mutationFn: api.createRule,
+    onSuccess: (_rule, vars) => {
+      queryClient.invalidateQueries({ queryKey: queryKeys.rules })
+      setRulePrompt(null)
+      showToast(`Regla creada para ${vars.value}`)
+    },
+    onError: (err) => {
+      setRecategorizeError(err instanceof Error ? err.message : 'No se pudo crear la regla.')
+    },
+  })
+
   const openAdd = (type?: 'expense' | 'income' | 'transfer') => {
     setEditingTx(null)
     setAction(type ?? 'add')
   }
 
   const openEdit = (tx: Transaction) => {
-    setSelectedTx(null)
     setEditingTx(tx)
     setAction('edit')
   }
@@ -304,45 +346,82 @@ export default function TransactionsPage() {
 
   const confirmDelete = () => {
     if (!deletingTx) return
+    const deletedDescription = deletingTx.description
     deleteMut.reset()
     deleteMut.mutate(deletingTx.id, {
       onSuccess: () => {
         closeDelete()
-        setSelectedTx(null)
+        setExpandedTxId((curr) => (curr === deletingTx.id ? null : curr))
+        showToast(`Eliminaste ${deletedDescription}`)
       },
     })
   }
 
+  const handleQuickRecategorize = (tx: Transaction, nextCategoryId: string) => {
+    if (tx.categoryId === nextCategoryId || updateMut.isPending) return
+    setRecategorizeError(null)
+    updateMut.mutate(
+      { id: tx.id, patch: { categoryId: nextCategoryId } },
+      {
+        onSuccess: () => {
+          setRulePrompt({ txId: tx.id, categoryId: nextCategoryId })
+        },
+        onError: (err) => {
+          setRecategorizeError(
+            err instanceof Error ? err.message : 'No se pudo cambiar la categoría.',
+          )
+        },
+      },
+    )
+  }
+
+  const handleCreateRule = (tx: Transaction, categoryId: string) => {
+    const useMerchant = Boolean(tx.merchant?.trim())
+    const value = (useMerchant ? tx.merchant! : tx.description).trim()
+    if (!value) return
+    setRecategorizeError(null)
+    createRuleMut.mutate({
+      field: useMerchant ? 'merchant' : 'description',
+      operator: 'contains',
+      value,
+      categoryId,
+      isActive: true,
+    })
+  }
+
+  const dismissChip = (key: string) => {
+    setDisabledChipKeys((prev) => {
+      const next = new Set(prev)
+      next.add(key)
+      return next
+    })
+  }
+
+  const resetDismissedChips = () => {
+    setDisabledChipKeys((prev) => (prev.size === 0 ? prev : new Set()))
+  }
+
   if (hasQueryError) {
     return (
-      <>
-        <Header title="Movimientos" subtitle="Historial de transacciones" showAssistant />
+      <div className="mx-auto max-w-2xl space-y-4 pb-6">
+        <PageHeaderBar />
         <div className="flex h-64 items-center justify-center px-4">
-          <p role="alert" className="text-center text-sm text-destructive">
+          <p role="alert" className="text-center text-sm text-[var(--neg)]">
             No se pudieron cargar los movimientos. Intenta de nuevo más tarde.
           </p>
         </div>
-      </>
+      </div>
     )
   }
 
   if (isLoading) {
     return (
-      <>
-        <Header
-          title="Movimientos"
-          subtitle="Historial de transacciones"
-          showAssistant
-          action={
-            <Button size="sm" onClick={() => openAdd()}>
-              Agregar
-            </Button>
-          }
-        />
+      <div className="mx-auto max-w-2xl space-y-4 pb-6">
+        <PageHeaderBar onAdd={() => openAdd()} />
         <div className="flex h-64 items-center justify-center">
-          <span className="text-xs text-muted-foreground">Cargando…</span>
+          <span className="text-xs text-[var(--mut)]">Cargando…</span>
         </div>
-      </>
+      </div>
     )
   }
 
@@ -352,6 +431,7 @@ export default function TransactionsPage() {
 
   const categoryMap = new Map(categories.map((c) => [c.id, c]))
   const accountMap = new Map(accounts.map((a) => [a.id, a]))
+  const expenseCategories = categories.filter((c) => c.kind === 'expense')
 
   const panelTitle =
     action === 'edit'
@@ -374,44 +454,34 @@ export default function TransactionsPage() {
           : undefined
 
   return (
-    <>
-      <Header
-        title="Movimientos"
-        subtitle="Historial de transacciones"
-        showAssistant
-        action={
-          <Button size="sm" onClick={() => openAdd()}>
-            Agregar
-          </Button>
-        }
-      />
+    <div className="mx-auto max-w-2xl space-y-3 pb-8">
+      <PageHeaderBar onAdd={() => openAdd()} />
 
-      <div className="space-y-3 py-3">
-        <FilterBar categories={categories} accounts={accounts} />
-
-        <TransactionsList
-          transactions={transactions}
-          accounts={accounts}
-          categories={categories}
-          categoryMap={categoryMap}
-          accountMap={accountMap}
-          onSelect={setSelectedTx}
-          onAdd={() => openAdd()}
-        />
-      </div>
-
-      <TransactionDetail
-        transaction={selectedTx}
-        category={selectedTx?.categoryId ? categoryMap.get(selectedTx.categoryId) : undefined}
-        account={selectedTx ? accountMap.get(selectedTx.accountId) : undefined}
-        transferAccount={
-          selectedTx?.transferToAccountId
-            ? accountMap.get(selectedTx.transferToAccountId)
-            : undefined
-        }
-        onClose={() => setSelectedTx(null)}
+      <TransactionsContent
+        transactions={transactions}
+        accounts={accounts}
+        categories={categories}
+        expenseCategories={expenseCategories}
+        categoryMap={categoryMap}
+        accountMap={accountMap}
+        disabledChipKeys={disabledChipKeys}
+        onDismissChip={dismissChip}
+        onResetDismissedChips={resetDismissedChips}
+        expandedTxId={expandedTxId}
+        onToggleExpand={(txId) => {
+          setRecategorizeError(null)
+          setRulePrompt(null)
+          setExpandedTxId((curr) => (curr === txId ? null : txId))
+        }}
+        rulePrompt={rulePrompt}
+        recategorizeError={recategorizeError}
+        recategorizing={updateMut.isPending}
+        creatingRule={createRuleMut.isPending}
+        onPickCategory={handleQuickRecategorize}
+        onCreateRule={handleCreateRule}
         onEdit={openEdit}
         onDelete={handleDelete}
+        onAdd={() => openAdd()}
       />
 
       <TransactionModal
@@ -437,103 +507,336 @@ export default function TransactionsPage() {
         onCancel={closeDelete}
         onConfirm={confirmDelete}
       />
-    </>
+    </div>
   )
 }
 
-// ── List with grouping ──────────────────────────────────────
+// ── Search + Hero + Grouped List with Inline Expansion ──────
 
-function TransactionsList({
+function TransactionsContent({
   transactions,
   accounts,
   categories,
+  expenseCategories,
   categoryMap,
   accountMap,
-  onSelect,
+  disabledChipKeys,
+  onDismissChip,
+  onResetDismissedChips,
+  expandedTxId,
+  onToggleExpand,
+  rulePrompt,
+  recategorizeError,
+  recategorizing,
+  creatingRule,
+  onPickCategory,
+  onCreateRule,
+  onEdit,
+  onDelete,
   onAdd,
 }: {
   transactions: Transaction[]
-  accounts: import('@/types').Account[]
-  categories: import('@/types').Category[]
-  categoryMap: Map<string, import('@/types').Category>
-  accountMap: Map<string, import('@/types').Account>
-  onSelect: (tx: Transaction) => void
+  accounts: Account[]
+  categories: Category[]
+  expenseCategories: Category[]
+  categoryMap: Map<string, Category>
+  accountMap: Map<string, Account>
+  disabledChipKeys: ReadonlySet<string>
+  onDismissChip: (key: string) => void
+  onResetDismissedChips: () => void
+  expandedTxId: string | null
+  onToggleExpand: (txId: string) => void
+  rulePrompt: { txId: string; categoryId: string } | null
+  recategorizeError: string | null
+  recategorizing: boolean
+  creatingRule: boolean
+  onPickCategory: (tx: Transaction, categoryId: string) => void
+  onCreateRule: (tx: Transaction, categoryId: string) => void
+  onEdit: (tx: Transaction) => void
+  onDelete: (tx: Transaction) => void
   onAdd: () => void
 }) {
-  const { filtered, filters } = useFilteredTransactions(transactions, accounts, categories)
+  const { filtered, filters, parsedQuery, activeChips } = useFilteredTransactions(
+    transactions,
+    accounts,
+    categories,
+    { disabledChipKeys },
+  )
 
-  if (filtered.length === 0) {
-    return (
-      <EmptyState
-        title="Sin movimientos"
-        description="No hay transacciones que coincidan con los filtros."
-        action={
-          <Button size="sm" onClick={onAdd}>
-            Agregar movimiento
-          </Button>
-        }
-      />
-    )
-  }
+  const hasSearch = Boolean(filters.search.trim())
+  const hasAnyFilter =
+    hasSearch || filters.type !== 'all' || Boolean(filters.accountId) || Boolean(filters.categoryId)
+
+  const refToday = today()
+  const expenses = filtered.filter((t) => t.type === 'expense')
+  const realizedExpenses = expenses.filter((t) => t.date <= refToday)
+  const scheduledExpenses = expenses.filter((t) => t.date > refToday)
+  const incomes = filtered.filter((t) => t.type === 'income')
+  const transfers = filtered.filter((t) => t.type === 'transfer')
+  const totalRealizedSpent = realizedExpenses.reduce((sum, t) => sum + t.amount, 0)
+  const totalScheduledSpent = scheduledExpenses.reduce((sum, t) => sum + t.amount, 0)
+  const totalIncome = incomes.reduce((sum, t) => sum + t.amount, 0)
+  const totalTransfer = transfers.reduce((sum, t) => sum + t.amount, 0)
+
+  const onlyIncome =
+    realizedExpenses.length === 0 && scheduledExpenses.length === 0 && incomes.length > 0
+  const onlyTransfers =
+    realizedExpenses.length === 0 &&
+    scheduledExpenses.length === 0 &&
+    incomes.length === 0 &&
+    transfers.length > 0
+  const onlyScheduled =
+    realizedExpenses.length === 0 &&
+    scheduledExpenses.length > 0 &&
+    incomes.length === 0 &&
+    transfers.length === 0
+
+  const heroLabel = onlyIncome
+    ? 'Recibiste'
+    : onlyTransfers
+      ? 'Moviste'
+      : onlyScheduled
+        ? 'Programado'
+        : 'Gastaste'
+  const heroAmount = onlyIncome
+    ? totalIncome
+    : onlyTransfers
+      ? totalTransfer
+      : onlyScheduled
+        ? totalScheduledSpent
+        : totalRealizedSpent
+  const heroCount = onlyIncome
+    ? incomes.length
+    : onlyTransfers
+      ? transfers.length
+      : onlyScheduled
+        ? scheduledExpenses.length
+        : realizedExpenses.length
+  const heroUnit = onlyIncome
+    ? heroCount === 1
+      ? 'ingreso'
+      : 'ingresos'
+    : onlyTransfers
+      ? heroCount === 1
+        ? 'transferencia'
+        : 'transferencias'
+      : onlyScheduled
+        ? heroCount === 1
+          ? 'cargo futuro'
+          : 'cargos futuros'
+        : heroCount === 1
+          ? 'gasto'
+          : 'gastos'
+  const avgExpense =
+    !onlyIncome && !onlyTransfers && !onlyScheduled && realizedExpenses.length > 1
+      ? Math.round(totalRealizedSpent / realizedExpenses.length)
+      : null
 
   const groups = groupByDate(filtered, (t) => t.date)
 
   return (
-    <Card>
-      <div className="p-3">
-        {/* Summary line */}
-        <div className="mb-3 flex items-center justify-between px-1">
-          <span className="text-[11px] text-muted-foreground">
-            {filtered.length} movimiento{filtered.length !== 1 ? 's' : ''}
-          </span>
-          <SummaryAmounts items={filtered} />
-        </div>
+    <>
+      <FilterBar
+        categories={categories}
+        accounts={accounts}
+        activeChips={activeChips}
+        onDismissChip={onDismissChip}
+        onResetDismissedChips={onResetDismissedChips}
+        needsAgent={parsedQuery.needsAgent}
+        filteredCount={filtered.length}
+      />
 
-        {groups.map(({ date, items }) => {
-          const spent = items.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
-          const income = items.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-
-          return (
-            <div key={date}>
-              <DayGroupHeader date={date} totalSpent={spent} totalIncome={income} />
-              <div className="space-y-0.5">
-                {items.map((tx) => (
-                  <TransactionRow
-                    key={tx.id}
-                    transaction={tx}
-                    category={tx.categoryId ? categoryMap.get(tx.categoryId) : undefined}
-                    account={accountMap.get(tx.accountId)}
-                    transferAccount={
-                      tx.transferToAccountId ? accountMap.get(tx.transferToAccountId) : undefined
-                    }
-                    perspectiveAccountId={filters.accountId ?? undefined}
-                    showAccount
-                    onClick={() => onSelect(tx)}
-                  />
-                ))}
-              </div>
-            </div>
-          )
-        })}
-      </div>
-    </Card>
-  )
-}
-
-/** Inline spending / income summary for the filtered set. */
-function SummaryAmounts({ items }: { items: Transaction[] }) {
-  const spent = items.filter((t) => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
-  const income = items.filter((t) => t.type === 'income').reduce((s, t) => s + t.amount, 0)
-
-  return (
-    <span className="text-[11px] tabular-nums">
-      <span className="text-[hsl(var(--color-red))]">−{formatMoney(spent)}</span>
-      {income > 0 && (
-        <>
-          {' '}
-          <span className="text-[hsl(var(--color-green))]">+{formatMoney(income)}</span>
-        </>
+      {hasAnyFilter && (
+        <section aria-label="Resumen de búsqueda" className="pt-2">
+          <p className="text-[14px] text-[var(--mut)]">{heroLabel}</p>
+          <p className="mt-0.5 text-[42px] font-semibold leading-[1.12] tracking-[-0.04em] tabular-nums text-[var(--fg)]">
+            {formatMoney(heroAmount)}
+          </p>
+          <p className="mt-0.5 text-[14px] text-[var(--mut)]">
+            en {heroCount} {heroUnit}
+            {avgExpense !== null ? `, ${formatMoneyWhole(avgExpense)} en promedio` : ''}
+            {!onlyScheduled && totalScheduledSpent > 0
+              ? ` · ${formatMoney(totalScheduledSpent)} programados`
+              : ''}
+            {!onlyIncome && totalIncome > 0 ? ` · +${formatMoney(totalIncome)} ingresos` : ''}
+            {!onlyTransfers && transfers.length > 0
+              ? ` · ${transfers.length} ${transfers.length === 1 ? 'transferencia' : 'transferencias'}`
+              : ''}
+          </p>
+        </section>
       )}
-    </span>
+
+      {!hasAnyFilter && filtered.length > 0 && (
+        <section
+          aria-label="Resumen del mes"
+          className="flex flex-wrap items-center justify-between gap-2 px-1 pt-0.5 text-[12px] text-[var(--mut)]"
+        >
+          <span>
+            {filtered.length} {filtered.length === 1 ? 'movimiento' : 'movimientos'}
+          </span>
+          <span className="flex items-center gap-2.5 tabular-nums">
+            <span className="font-semibold text-[var(--fg)]">
+              {formatMoney(totalRealizedSpent)}
+            </span>
+            {totalScheduledSpent > 0 && <span>{formatMoney(totalScheduledSpent)} programados</span>}
+            {totalIncome > 0 && (
+              <span className="font-semibold text-[var(--pos)]">+{formatMoney(totalIncome)}</span>
+            )}
+          </span>
+        </section>
+      )}
+
+      {filtered.length === 0 ? (
+        <div className="rounded-[20px] bg-[var(--surf)] px-6 py-10 text-center">
+          <p className="text-[15px] font-semibold text-[var(--fg)]">Sin movimientos</p>
+          <p className="mt-1 text-[13px] text-[var(--mut)]">
+            {hasAnyFilter
+              ? 'Nada coincide. Quita un filtro o prueba con otra palabra.'
+              : 'No hay movimientos registrados en este mes.'}
+          </p>
+          <div className="mt-4 flex justify-center">
+            <Button
+              size="sm"
+              onClick={onAdd}
+              className="min-h-[44px] rounded-full bg-[var(--fg)] px-5 text-[13px] font-semibold text-[var(--inv)]"
+            >
+              Agregar movimiento
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-5 pt-1">
+          {groups.map(({ date, items }) => {
+            const spent = items
+              .filter((t) => t.type === 'expense')
+              .reduce((s, t) => s + t.amount, 0)
+            const income = items
+              .filter((t) => t.type === 'income')
+              .reduce((s, t) => s + t.amount, 0)
+
+            return (
+              <section key={date}>
+                <DayGroupHeader date={date} totalSpent={spent} totalIncome={income} />
+                <div className="overflow-hidden rounded-[20px] bg-[var(--surf)] py-1">
+                  {items.map((tx) => {
+                    const isOpen = expandedTxId === tx.id
+                    const category = tx.categoryId ? categoryMap.get(tx.categoryId) : undefined
+                    const account = accountMap.get(tx.accountId)
+                    const transferAccount = tx.transferToAccountId
+                      ? accountMap.get(tx.transferToAccountId)
+                      : undefined
+                    const showRulePrompt = rulePrompt?.txId === tx.id
+                    const promptCat = showRulePrompt
+                      ? categoryMap.get(rulePrompt.categoryId)
+                      : undefined
+                    const ruleLabel = (tx.merchant?.trim() || tx.description).trim()
+
+                    return (
+                      <div key={tx.id}>
+                        <TransactionRow
+                          transaction={tx}
+                          category={category}
+                          account={account}
+                          transferAccount={transferAccount}
+                          perspectiveAccountId={filters.accountId ?? undefined}
+                          showAccount
+                          expanded={isOpen}
+                          onClick={() => onToggleExpand(tx.id)}
+                        />
+
+                        {isOpen && (
+                          <div className="border-t border-[var(--line)]/50 px-4 pb-4 pt-3">
+                            {tx.type === 'expense' && !tx.msiPurchaseId && (
+                              <div>
+                                <p className="text-[13px] text-[var(--mut)]">Cambia la categoría</p>
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {expenseCategories.map((cat) => {
+                                    const active = tx.categoryId === cat.id
+                                    return (
+                                      <button
+                                        key={cat.id}
+                                        type="button"
+                                        aria-label={cat.name}
+                                        aria-pressed={active}
+                                        disabled={recategorizing}
+                                        onClick={() => onPickCategory(tx, cat.id)}
+                                        className="flex h-11 w-11 items-center justify-center rounded-full transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] disabled:opacity-50 motion-reduce:transition-none"
+                                      >
+                                        <CategoryAvatar
+                                          name={cat.icon}
+                                          color={cat.color}
+                                          size="md"
+                                          highlighted={active}
+                                        />
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
+                            {showRulePrompt && promptCat && (
+                              <div className="mt-3 flex items-center gap-3 rounded-[24px] bg-[var(--ctrl)] py-1.5 pl-4 pr-1.5">
+                                <span className="flex-1 text-[13px] text-[var(--fg)]">
+                                  ¿{ruleLabel} siempre en {promptCat.name}?
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={creatingRule}
+                                  onClick={() => onCreateRule(tx, promptCat.id)}
+                                  className="min-h-[44px] shrink-0 rounded-full bg-[var(--fg)] px-4 text-[13px] font-semibold text-[var(--inv)] transition-transform active:scale-95 disabled:opacity-50 motion-reduce:transition-none"
+                                >
+                                  Sí, siempre
+                                </button>
+                              </div>
+                            )}
+
+                            {recategorizeError && (
+                              <p role="alert" className="mt-2 text-xs text-[var(--neg)]">
+                                {recategorizeError}
+                              </p>
+                            )}
+
+                            <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--mut)]">
+                              <span>Fecha: {formatDate(tx.date)}</span>
+                              {tx.merchant && <span>Comercio: {tx.merchant}</span>}
+                              {!tx.isReconciled && <span>Estado: Pendiente</span>}
+                              <span>Creado el {formatDate(tx.createdAt)}</span>
+                            </div>
+
+                            {tx.msiPurchaseId ? (
+                              <p className="mt-3 text-[12px] text-[var(--mut)]">
+                                Edita o elimina la compra completa desde Cuentas.
+                              </p>
+                            ) : (
+                              <div className="mt-3 grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => onEdit(tx)}
+                                  className="flex h-12 items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
+                                >
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDelete(tx)}
+                                  className="flex h-12 items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--neg)] transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)] motion-reduce:transition-none"
+                                >
+                                  Eliminar
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </section>
+            )
+          })}
+        </div>
+      )}
+    </>
   )
 }

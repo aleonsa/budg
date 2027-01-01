@@ -198,7 +198,7 @@ function YieldReconciliationForm({ onClose, account, categories }: YieldReconcil
     <MockActionPanel
       open
       title="Conciliar rendimientos"
-      description={`Escribe el saldo que ves en ${account.institution}. La diferencia se registra como rendimiento.`}
+      description={`Escribe el saldo que ves en ${account.institution.trim() || account.name}. La diferencia se registra como rendimiento.`}
       submitLabel="Conciliar"
       submitting={reconcile.isPending}
       onClose={onClose}

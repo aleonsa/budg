@@ -12,7 +12,9 @@ function applyTheme(theme: ThemeChoice) {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   const prefersDark =
-    typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
   const isDark = theme === 'dark' || (theme === 'system' && prefersDark)
   root.classList.toggle('dark', isDark)
 }

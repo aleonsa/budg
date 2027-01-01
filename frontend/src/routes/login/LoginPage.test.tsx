@@ -55,15 +55,18 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin()
 
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    expect(screen.getByRole('heading', { name: 'Sabe en qué se va tu dinero' })).toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'budg' })).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     const error = screen.getByRole('alert')
     expect(error).toHaveTextContent('Ingresa email y contraseña.')
-    const email = screen.getByRole('textbox', { name: 'Email' })
+    const email = screen.getByRole('textbox', { name: 'Correo' })
     const password = screen.getByLabelText('Contraseña')
     expect(email).toHaveAttribute('aria-invalid', 'true')
     expect(password).toHaveAttribute('aria-invalid', 'true')
-    expect(screen.getByRole('button', { name: 'Iniciar sesión' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Entrar' })).toBeEnabled()
     expect(useAuth.getState().user).toBeNull()
   })
 
@@ -71,9 +74,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin()
 
-    const email = screen.getByRole('textbox', { name: 'Email' })
+    const email = screen.getByRole('textbox', { name: 'Correo' })
     await user.type(email, 'ana@example.com')
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(screen.getByRole('alert')).toHaveTextContent('Ingresa email y contraseña.')
     expect(email).not.toHaveAttribute('aria-invalid')
@@ -102,9 +105,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin()
 
-    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByRole('textbox', { name: 'Correo' }), 'ana@example.com')
     await user.type(screen.getByLabelText('Contraseña'), 'secret')
-    const submit = screen.getByRole('button', { name: 'Iniciar sesión' })
+    const submit = screen.getByRole('button', { name: 'Entrar' })
     await user.click(submit)
 
     expect(await screen.findByText('Dashboard destination')).toBeInTheDocument()
@@ -127,9 +130,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin()
 
-    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByRole('textbox', { name: 'Correo' }), 'ana@example.com')
     await user.type(screen.getByLabelText('Contraseña'), 'wrong')
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Invalid login credentials')
     expect(useAuth.getState().user).toBeNull()
@@ -142,9 +145,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin()
 
-    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByRole('textbox', { name: 'Correo' }), 'ana@example.com')
     await user.type(screen.getByLabelText('Contraseña'), 'secret')
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Supabase no está configurado. Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY.',
@@ -171,9 +174,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin({ from: '/oauth/consent?authorization_id=auth-42' })
 
-    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByRole('textbox', { name: 'Correo' }), 'ana@example.com')
     await user.type(screen.getByLabelText('Contraseña'), 'secret')
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(
       await screen.findByText('Consent destination /oauth/consent?authorization_id=auth-42'),
@@ -206,9 +209,9 @@ describe('LoginPage', () => {
     const user = userEvent.setup()
     renderLogin({ from: unsafeTarget })
 
-    await user.type(screen.getByRole('textbox', { name: 'Email' }), 'ana@example.com')
+    await user.type(screen.getByRole('textbox', { name: 'Correo' }), 'ana@example.com')
     await user.type(screen.getByLabelText('Contraseña'), 'secret')
-    await user.click(screen.getByRole('button', { name: 'Iniciar sesión' }))
+    await user.click(screen.getByRole('button', { name: 'Entrar' }))
 
     expect(await screen.findByText('Dashboard destination')).toBeInTheDocument()
   })

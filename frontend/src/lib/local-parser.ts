@@ -1,4 +1,5 @@
 import { today } from '@/lib/date'
+import { formatMoney, formatMoneyWhole } from '@/lib/format'
 import type {
   Account,
   Category,
@@ -1441,4 +1442,543 @@ export function parseCaptureText(
       msi: msiResult.ambiguous,
     },
   }
+}
+
+// ── Natural search query parser ─────────────────────────────
+
+export type SearchChipKind =
+  | 'minAmount'
+  | 'maxAmount'
+  | 'dateRange'
+  | 'accountType'
+  | 'account'
+  | 'txType'
+  | 'msi'
+  | 'category'
+  | 'term'
+
+export interface SearchFilterPredicateContext {
+  accountsById: ReadonlyMap<ID, Account>
+  categoriesById: ReadonlyMap<ID, Category>
+}
+
+export interface SearchFilterChip {
+  key: string
+  kind: SearchChipKind
+  label: string
+  predicate: (tx: Transaction, ctx: SearchFilterPredicateContext) => boolean
+}
+
+export interface SearchParserContext {
+  accounts: readonly Account[]
+  categories: readonly Category[]
+  transactions?: readonly Transaction[]
+  referenceDate?: ISODate
+}
+
+export interface ParsedSearchQuery {
+  chips: SearchFilterChip[]
+  /** True when the user asks for analysis, comparisons, or advice beyond local filtering. */
+  needsAgent: boolean
+}
+
+const SPANISH_MONTHS = [
+  { names: ['enero'], label: 'Enero', short: 'ene', month: 1 },
+  { names: ['febrero'], label: 'Febrero', short: 'feb', month: 2 },
+  { names: ['marzo'], label: 'Marzo', short: 'mar', month: 3 },
+  { names: ['abril'], label: 'Abril', short: 'abr', month: 4 },
+  { names: ['mayo'], label: 'Mayo', short: 'may', month: 5 },
+  { names: ['junio'], label: 'Junio', short: 'jun', month: 6 },
+  { names: ['julio'], label: 'Julio', short: 'jul', month: 7 },
+  { names: ['agosto'], label: 'Agosto', short: 'ago', month: 8 },
+  { names: ['septiembre', 'setiembre'], label: 'Septiembre', short: 'sep', month: 9 },
+  { names: ['octubre'], label: 'Octubre', short: 'oct', month: 10 },
+  { names: ['noviembre'], label: 'Noviembre', short: 'nov', month: 11 },
+  { names: ['diciembre'], label: 'Diciembre', short: 'dic', month: 12 },
+] as const
+
+const SEARCH_STOPWORDS = new Set([
+  'cuanto',
+  'cuanta',
+  'cuantos',
+  'cuantas',
+  'gaste',
+  'gasto',
+  'pague',
+  'compre',
+  'peso',
+  'pesos',
+  'mxn',
+  'este',
+  'esta',
+  'estos',
+  'estas',
+  'mes',
+  'los',
+  'las',
+  'del',
+  'por',
+  'que',
+  'con',
+  'para',
+  'cual',
+  'busca',
+  'buscar',
+  'fue',
+  'fueron',
+  'en',
+  'de',
+  'el',
+  'la',
+  'un',
+  'una',
+  'unos',
+  'unas',
+  'mi',
+  'mis',
+  'me',
+  'se',
+  'al',
+  'lo',
+  'como',
+  'todo',
+  'todos',
+  'todas',
+  'hay',
+  'tuve',
+])
+
+const AGENT_INTENT_RE =
+  /\b(?:por\s+que|como\s+voy|compara\w*|tendencia\w*|proyeccion\w*|recomiend\w*|consejo\w*|ahorrar|presupuesto\w*|metas?|prestamos?|suscripcion\w*|en\s+que\s+gaste\s+mas|cual\s+fue\s+(?:mi\s+)?mayor|mas\s+caro|resumen\s+del\s+mes|resumen\s+anual)\b/
+
+function formatSearchAmountLabel(cents: Cents): string {
+  return cents % 100 === 0 ? formatMoneyWhole(cents) : formatMoney(cents)
+}
+
+function isoMonthRange(year: number, month: number): { start: ISODate; end: ISODate } {
+  const mm = String(month).padStart(2, '0')
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  return {
+    start: `${year}-${mm}-01`,
+    end: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
+  }
+}
+
+function formatDateRangeLabel(start: ISODate, end: ISODate): string {
+  const [, sm, sd] = start.split('-').map(Number)
+  const [, em, ed] = end.split('-').map(Number)
+  if (sm === em) {
+    return `Del ${sd} al ${ed}`
+  }
+  const sShort = SPANISH_MONTHS[(sm || 1) - 1]?.short ?? ''
+  const eShort = SPANISH_MONTHS[(em || 1) - 1]?.short ?? ''
+  return `Del ${sd} ${sShort} al ${ed} ${eShort}`
+}
+
+function transactionHaystack(tx: Transaction, ctx: SearchFilterPredicateContext): string {
+  return normalizeText(
+    [
+      tx.description,
+      tx.merchant ?? '',
+      tx.categoryId ? (ctx.categoriesById.get(tx.categoryId)?.name ?? '') : '',
+      ctx.accountsById.get(tx.accountId)?.name ?? '',
+      tx.transferToAccountId ? (ctx.accountsById.get(tx.transferToAccountId)?.name ?? '') : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  )
+}
+
+function capitalizeWord(value: string): string {
+  return value ? value[0].toLocaleUpperCase('es-MX') + value.slice(1) : ''
+}
+
+function matchDictionaryCategoryAnyKind(
+  token: string,
+  categories: readonly Category[],
+): Category | null {
+  const expenseMatch = matchCategoryFromDictionary(
+    token,
+    categories.filter((c) => c.kind === 'expense'),
+    'expense',
+  )
+  if (expenseMatch.categoryId && !expenseMatch.ambiguous) {
+    return categories.find((c) => c.id === expenseMatch.categoryId) ?? null
+  }
+  const incomeMatch = matchCategoryFromDictionary(
+    token,
+    categories.filter((c) => c.kind === 'income'),
+    'income',
+  )
+  if (incomeMatch.categoryId && !incomeMatch.ambiguous) {
+    return categories.find((c) => c.id === incomeMatch.categoryId) ?? null
+  }
+  return null
+}
+
+/**
+ * Pure local parser for natural-language transaction search & queries.
+ * Produces individually toggleable filter chips and flags `needsAgent` when the
+ * user's query asks for analysis or advice beyond local filtering.
+ */
+export function parseSearchQuery(query: string, context: SearchParserContext): ParsedSearchQuery {
+  const trimmed = query.trim().normalize('NFC')
+  if (!trimmed) {
+    return { chips: [], needsAgent: false }
+  }
+
+  const refDate = context.referenceDate ?? today()
+  const [refYear, refMonth, refDay] = refDate.split('-').map(Number)
+  const mask: TextMask = {
+    original: trimmed,
+    normalized: toAlignedNormalized(trimmed),
+  }
+  const fullNormalized = mask.normalized
+  const chips: SearchFilterChip[] = []
+  const seenKeys = new Set<string>()
+
+  const pushChip = (chip: SearchFilterChip) => {
+    if (seenKeys.has(chip.key)) return
+    seenKeys.add(chip.key)
+    chips.push(chip)
+  }
+
+  const consume = (re: RegExp): RegExpMatchArray | null => {
+    const match = mask.normalized.match(re)
+    if (!match || match.index === undefined) return null
+    blankSpan(mask, match.index, match[0].length)
+    return match
+  }
+
+  // 1. Amount bounds (integer cents)
+  const minMatch =
+    consume(
+      /\b(?:mas\s+de|mayor(?:es)?\s+(?:a|que)|arriba\s+de)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/,
+    ) ??
+    consume(/(?:^|\s)(>=?)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/)
+  if (minMatch) {
+    const isSymbol = minMatch[1] === '>' || minMatch[1] === '>='
+    const inclusive = minMatch[1] === '>='
+    const numRaw = isSymbol ? minMatch[2] : minMatch[1]
+    const mult = (isSymbol ? minMatch[3] : minMatch[2]) ? 1000 : 1
+    const cents = parseAmountStringToCents(numRaw, mult)
+    if (cents !== null) {
+      pushChip({
+        key: 'min',
+        kind: 'minAmount',
+        label: `Más de ${formatSearchAmountLabel(cents)}`,
+        predicate: (tx) => (inclusive ? tx.amount >= cents : tx.amount > cents),
+      })
+    }
+  }
+
+  const maxMatch =
+    consume(
+      /\b(?:menos\s+de|menor(?:es)?\s+(?:a|que)|abajo\s+de|debajo\s+de)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/,
+    ) ??
+    consume(/(?:^|\s)(<=?)\s*\$?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*(mil|k)?(?:\s*(?:pesos?|mxn))?\b/)
+  if (maxMatch) {
+    const isSymbol = maxMatch[1] === '<' || maxMatch[1] === '<='
+    const inclusive = maxMatch[1] === '<='
+    const numRaw = isSymbol ? maxMatch[2] : maxMatch[1]
+    const mult = (isSymbol ? maxMatch[3] : maxMatch[2]) ? 1000 : 1
+    const cents = parseAmountStringToCents(numRaw, mult)
+    if (cents !== null) {
+      pushChip({
+        key: 'max',
+        kind: 'maxAmount',
+        label: `Menos de ${formatSearchAmountLabel(cents)}`,
+        predicate: (tx) => (inclusive ? tx.amount <= cents : tx.amount < cents),
+      })
+    }
+  }
+
+  // 2. Relative & calendar date ranges
+  const addDateChip = (start: ISODate, end: ISODate, label: string) => {
+    pushChip({
+      key: 'when',
+      kind: 'dateRange',
+      label,
+      predicate: (tx) => tx.date >= start && tx.date <= end,
+    })
+  }
+
+  const refUTC = new Date(Date.UTC(refYear, (refMonth || 1) - 1, refDay || 1))
+  const dayOfWeekMon0 = (refUTC.getUTCDay() + 6) % 7
+
+  if (consume(/\b(?:antier|anteayer)\b/)) {
+    const d = shiftISODate(refDate, -2)
+    addDateChip(d, d, 'Antier')
+  } else if (consume(/\bayer\b/)) {
+    const d = shiftISODate(refDate, -1)
+    addDateChip(d, d, 'Ayer')
+  } else if (consume(/\bhoy\b/)) {
+    addDateChip(refDate, refDate, 'Hoy')
+  } else if (consume(/\b(?:la\s+)?semana\s+pasada\b/)) {
+    const mondayThisWeek = shiftISODate(refDate, -dayOfWeekMon0)
+    const start = shiftISODate(mondayThisWeek, -7)
+    const end = shiftISODate(mondayThisWeek, -1)
+    addDateChip(start, end, formatDateRangeLabel(start, end))
+  } else if (consume(/\b(?:esta\s+)?semana\b/)) {
+    const start = shiftISODate(refDate, -dayOfWeekMon0)
+    addDateChip(start, refDate, 'Esta semana')
+  } else if (consume(/\b(?:la\s+|esta\s+)?quincena\b/)) {
+    const mm = String(refMonth).padStart(2, '0')
+    const startDay = refDay >= 15 ? 15 : 1
+    const start = `${refYear}-${mm}-${String(startDay).padStart(2, '0')}`
+    addDateChip(start, refDate, `Desde el ${startDay}`)
+  } else if (consume(/\beste\s+mes\b/)) {
+    const { start } = isoMonthRange(refYear, refMonth)
+    addDateChip(start, refDate, 'Este mes')
+  } else if (consume(/\b(?:el\s+)?mes\s+pasado\b/)) {
+    const prevYear = refMonth === 1 ? refYear - 1 : refYear
+    const prevMonth = refMonth === 1 ? 12 : refMonth - 1
+    const { start, end } = isoMonthRange(prevYear, prevMonth)
+    const label = SPANISH_MONTHS[prevMonth - 1]?.label ?? `${prevYear}-${prevMonth}`
+    addDateChip(start, end, label)
+  } else {
+    for (const entry of SPANISH_MONTHS) {
+      const pattern = new RegExp(
+        `\\b(?:en\\s+|de\\s+)?(?:${entry.names.join('|')})(?:\\s+(?:de\\s+)?(20\\d{2}))?\\b`,
+      )
+      const monthMatch = consume(pattern)
+      if (monthMatch) {
+        const explicitYear = monthMatch[1] ? Number(monthMatch[1]) : null
+        const targetYear = explicitYear ?? (entry.month > refMonth ? refYear - 1 : refYear)
+        const { start, end } = isoMonthRange(targetYear, entry.month)
+        const label =
+          explicitYear && explicitYear !== refYear ? `${entry.label} ${explicitYear}` : entry.label
+        addDateChip(start, end, label)
+        break
+      }
+    }
+  }
+
+  // 3. Account type or explicitly prefixed account ("con débito", "con crédito", "con BBVA")
+  // Check débito BEFORE crédito/tarjeta so "tarjeta de débito" never resolves as credit.
+  if (consume(/\b(?:(?:con|en|de)\s+)?(?:la\s+)?(?:tarjeta\s+de\s+)?debito\b/)) {
+    pushChip({
+      key: 'acc',
+      kind: 'accountType',
+      label: 'Débito',
+      predicate: (tx, ctx) =>
+        ctx.accountsById.get(tx.accountId)?.type === 'debit' ||
+        (tx.type === 'transfer' &&
+          tx.transferToAccountId != null &&
+          ctx.accountsById.get(tx.transferToAccountId)?.type === 'debit'),
+    })
+  } else if (
+    consume(
+      /\b(?:(?:con|en|de)\s+)?(?:la\s+)?(?:tarjeta\s+de\s+)?(?:credito|tarjeta)\b(?!\s+(?:hipotecari[oa]|infonavit|automotriz|de\s+auto|personal|educativ[oa]|de\s+regalo|metro|movilidad))/,
+    )
+  ) {
+    pushChip({
+      key: 'acc',
+      kind: 'accountType',
+      label: 'Crédito',
+      predicate: (tx, ctx) =>
+        ctx.accountsById.get(tx.accountId)?.type === 'credit' ||
+        (tx.type === 'transfer' &&
+          tx.transferToAccountId != null &&
+          ctx.accountsById.get(tx.transferToAccountId)?.type === 'credit'),
+    })
+  } else {
+    // Match specific account preceded by "con" or "en":
+    // 1) exact account name (longest first so "BBVA Platino" beats "BBVA", while "BBVA" picks exact "BBVA"),
+    // 2) exact last4 digits,
+    // 3) institution name matching ALL accounts of that institution.
+    const sortedByName = [...context.accounts].sort((a, b) => b.name.length - a.name.length)
+    let accountMatched = false
+
+    for (const acc of sortedByName) {
+      const normName = normalizeText(acc.name)
+      if (normName.length < 2) continue
+      const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(normName)}\\b`)
+      if (consume(re)) {
+        pushChip({
+          key: `acc:${acc.id}`,
+          kind: 'account',
+          label: acc.name,
+          predicate: (tx) =>
+            tx.accountId === acc.id ||
+            (tx.type === 'transfer' && tx.transferToAccountId === acc.id),
+        })
+        accountMatched = true
+        break
+      }
+    }
+
+    if (!accountMatched) {
+      for (const acc of sortedByName) {
+        const digits = acc.last4.trim()
+        if (digits.length !== 4) continue
+        const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(digits)}\\b`)
+        if (consume(re)) {
+          pushChip({
+            key: `acc:${acc.id}`,
+            kind: 'account',
+            label: acc.name,
+            predicate: (tx) =>
+              tx.accountId === acc.id ||
+              (tx.type === 'transfer' && tx.transferToAccountId === acc.id),
+          })
+          accountMatched = true
+          break
+        }
+      }
+    }
+
+    if (!accountMatched) {
+      const byInstitution = new Map<string, { label: string; ids: Set<ID> }>()
+      for (const acc of context.accounts) {
+        const normInst = normalizeText(acc.institution)
+        if (normInst.length < 2) continue
+        const existing = byInstitution.get(normInst)
+        if (existing) {
+          existing.ids.add(acc.id)
+        } else {
+          byInstitution.set(normInst, { label: acc.institution.trim(), ids: new Set([acc.id]) })
+        }
+      }
+      const sortedInsts = Array.from(byInstitution.entries()).sort(
+        (a, b) => b[0].length - a[0].length,
+      )
+      for (const [normInst, group] of sortedInsts) {
+        const re = new RegExp(`\\b(?:con|en)\\s+(?:la\\s+|mi\\s+)?${escapeRegex(normInst)}\\b`)
+        if (consume(re)) {
+          pushChip({
+            key: `inst:${normInst}`,
+            kind: 'account',
+            label: group.label,
+            predicate: (tx) =>
+              group.ids.has(tx.accountId) ||
+              (tx.type === 'transfer' &&
+                tx.transferToAccountId != null &&
+                group.ids.has(tx.transferToAccountId)),
+          })
+          break
+        }
+      }
+    }
+  }
+
+  // 4. Transaction type / MSI
+  if (consume(/\b(?:ingresos?|recibi|gane)\b/)) {
+    pushChip({
+      key: 'type:income',
+      kind: 'txType',
+      label: 'Ingresos',
+      predicate: (tx) => tx.type === 'income',
+    })
+  } else if (consume(/\btransferencias?\b/)) {
+    pushChip({
+      key: 'type:transfer',
+      kind: 'txType',
+      label: 'Transferencias',
+      predicate: (tx) => tx.type === 'transfer',
+    })
+  } else if (consume(/\b(?:gastos|egresos?)\b/)) {
+    pushChip({
+      key: 'type:expense',
+      kind: 'txType',
+      label: 'Gastos',
+      predicate: (tx) => tx.type === 'expense',
+    })
+  }
+
+  if (consume(/\bmsi\b/)) {
+    pushChip({
+      key: 'msi',
+      kind: 'msi',
+      label: 'MSI',
+      predicate: (tx) => Boolean(tx.msiPurchaseId),
+    })
+  }
+
+  // 5. Remaining tokens -> Categories (exact name or dictionary fallback) & free-text terms
+  const remainingCleaned = mask.normalized.replace(/[¿?¡!,.;:()"]/g, ' ')
+  const originalCleaned = mask.original.replace(/[¿?¡!,.;:()"]/g, ' ')
+
+  // Check multi-word category names first
+  const multiWordCategories = [...context.categories]
+    .filter((c) => normalizeText(c.name).includes(' '))
+    .sort((a, b) => b.name.length - a.name.length)
+  let remainingText = remainingCleaned
+  for (const cat of multiWordCategories) {
+    const normCat = normalizeText(cat.name)
+    const re = new RegExp(`\\b${escapeRegex(normCat)}\\b`)
+    if (re.test(remainingText)) {
+      remainingText = remainingText.replace(re, ' ')
+      pushChip({
+        key: `c:${cat.id}`,
+        kind: 'category',
+        label: cat.name,
+        predicate: (tx, ctx) =>
+          tx.categoryId === cat.id || transactionHaystack(tx, ctx).includes(normCat),
+      })
+    }
+  }
+
+  const normalizedTokens = remainingText.split(/\s+/).filter(Boolean)
+  const originalTokenLookup = new Map<string, string>()
+  for (const origToken of originalCleaned.split(/\s+/).filter(Boolean)) {
+    const norm = normalizeText(origToken)
+    if (norm && !originalTokenLookup.has(norm)) {
+      originalTokenLookup.set(norm, origToken)
+    }
+  }
+
+  const txs = context.transactions ?? []
+
+  for (const token of normalizedTokens) {
+    if (token.length < 2 || SEARCH_STOPWORDS.has(token)) continue
+
+    const byName = context.categories.find((c) => normalizeText(c.name) === token)
+    if (byName) {
+      pushChip({
+        key: `c:${byName.id}`,
+        kind: 'category',
+        label: byName.name,
+        predicate: (tx, ctx) =>
+          tx.categoryId === byName.id || transactionHaystack(tx, ctx).includes(token),
+      })
+      continue
+    }
+
+    const matchesExistingText =
+      txs.some(
+        (t) =>
+          normalizeText(t.description).includes(token) ||
+          (t.merchant ? normalizeText(t.merchant).includes(token) : false),
+      ) || context.accounts.some((a) => normalizeText(a.name).includes(token))
+
+    if (!matchesExistingText) {
+      const dictCategory = matchDictionaryCategoryAnyKind(token, context.categories)
+      if (dictCategory) {
+        pushChip({
+          key: `c:${dictCategory.id}`,
+          kind: 'category',
+          label: dictCategory.name,
+          predicate: (tx, ctx) =>
+            tx.categoryId === dictCategory.id || transactionHaystack(tx, ctx).includes(token),
+        })
+        continue
+      }
+    }
+
+    const displayToken = originalTokenLookup.get(token) ?? token
+    pushChip({
+      key: `w:${token}`,
+      kind: 'term',
+      label: capitalizeWord(displayToken),
+      predicate: (tx, ctx) => transactionHaystack(tx, ctx).includes(token),
+    })
+  }
+
+  const hasQuestionMark = trimmed.includes('?') || trimmed.includes('¿')
+  const needsAgent =
+    AGENT_INTENT_RE.test(fullNormalized) ||
+    (chips.length === 0 && (hasQuestionMark || fullNormalized.split(/\s+/).length >= 3))
+
+  return { chips, needsAgent }
 }

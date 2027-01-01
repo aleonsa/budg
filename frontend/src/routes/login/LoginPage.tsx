@@ -1,7 +1,64 @@
 import { useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
-import { Button, Card, Input, Label } from '@/components/ui'
+import { BudgLogo } from '@/components/common/BudgLogo'
 import { useAuth } from '@/stores/auth'
+
+interface BarSegment {
+  h: number
+  c: string
+}
+
+const LOGIN_BAR_COLUMNS: BarSegment[][] = [
+  [
+    { h: 128, c: 'var(--ocrv)' },
+    { h: 6, c: 'var(--pizv)' },
+  ],
+  [
+    { h: 38, c: 'var(--terrv)' },
+    { h: 20, c: 'var(--pizv)' },
+  ],
+  [{ h: 256, c: 'var(--salv)' }],
+  [{ h: 14, c: 'var(--terrv)' }],
+  [
+    { h: 114, c: 'var(--ocrv)' },
+    { h: 48, c: 'var(--petv)' },
+    { h: 60, c: 'var(--terrv)' },
+  ],
+  [{ h: 86, c: 'var(--salv)' }],
+  [{ h: 29, c: 'var(--cirv)' }],
+  [
+    { h: 135, c: 'var(--pizv)' },
+    { h: 14, c: 'var(--terrv)' },
+  ],
+  [{ h: 80, c: 'var(--rosv)' }],
+  [
+    { h: 204, c: 'var(--salv)' },
+    { h: 25, c: 'var(--terrv)' },
+  ],
+  [
+    { h: 52, c: 'var(--cirv)' },
+    { h: 24, c: 'var(--pizv)' },
+  ],
+  [
+    { h: 99, c: 'var(--terrv)' },
+    { h: 75, c: 'var(--petv)' },
+    { h: 28, c: 'var(--pizv)' },
+  ],
+  [
+    { h: 68, c: 'var(--ocrv)' },
+    { h: 76, c: 'var(--salv)' },
+  ],
+  [{ h: 14, c: 'var(--terrv)' }],
+  [{ h: 166, c: 'var(--rosv)' }],
+  [
+    { h: 25, c: 'var(--terrv)' },
+    { h: 10, c: 'var(--cirv)' },
+  ],
+  [
+    { h: 183, c: 'var(--salv)' },
+    { h: 30, c: 'var(--terrv)' },
+  ],
+]
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -69,58 +126,79 @@ export default function LoginPage() {
   const showCredentialsError = activeError !== null && !emailInvalid && !passwordInvalid
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[hsl(var(--sidebar-bg))] p-4">
-      <div className="w-full max-w-[340px] space-y-3.5">
-        {/* Brand */}
-        <div className="text-center">
-          <p className="text-xl font-semibold tracking-[-0.045em] text-foreground">budg</p>
-          <p className="mt-1 text-xs text-muted-foreground">Tu centro de control financiero</p>
+    <div className="flex min-h-screen flex-col items-center bg-[var(--bg)] text-[var(--fg)]">
+      <div className="flex min-h-screen w-full max-w-[420px] flex-col px-5 pb-7 pt-5">
+        {/* Stacked category bars illustration */}
+        <div
+          aria-hidden="true"
+          className="-mx-1 flex h-[clamp(140px,32vh,280px)] items-end gap-[6px] overflow-hidden"
+        >
+          {LOGIN_BAR_COLUMNS.map((segments, colIndex) => (
+            <span key={colIndex} className="flex h-full flex-1 flex-col justify-end gap-[3px]">
+              {segments.map((seg, segIndex) => (
+                <span
+                  key={segIndex}
+                  className="budg-anim-rise rounded-[4px]"
+                  style={{
+                    height: `${Math.min(100, Math.round((seg.h / 280) * 100))}%`,
+                    minHeight: '6px',
+                    backgroundColor: seg.c,
+                    animationDelay: `${colIndex * 35}ms`,
+                  }}
+                />
+              ))}
+            </span>
+          ))}
         </div>
 
-        <Card className="p-4 shadow-[0_8px_28px_rgba(0,0,0,0.05)]">
-          <form onSubmit={handleSubmit} className="space-y-3.5">
-            <div className="space-y-1.5">
-              <Label htmlFor="email">Email</Label>
-              <Input
-                id="email"
-                type="email"
-                autoComplete="username"
-                aria-invalid={emailInvalid ? true : undefined}
-                aria-describedby={emailInvalid ? 'login-error' : undefined}
-                placeholder="tu@correo.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="password">Contraseña</Label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                aria-invalid={passwordInvalid ? true : undefined}
-                aria-describedby={passwordInvalid ? 'login-error' : undefined}
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </div>
+        <h1 className="mt-8 text-[36px] font-semibold leading-[1.08] tracking-[-0.04em] text-[var(--fg)] sm:text-[38px]">
+          Sabe en qué se va tu dinero
+        </h1>
 
-            {activeError && (
-              <p id="login-error" role="alert" className="text-xs text-destructive">
-                {showCredentialsError ? activeError : 'Ingresa email y contraseña.'}
-              </p>
-            )}
+        <form onSubmit={handleSubmit} className="mt-6 flex flex-col gap-2.5">
+          <input
+            id="email"
+            type="email"
+            aria-label="Correo"
+            autoComplete="email"
+            aria-invalid={emailInvalid ? true : undefined}
+            aria-describedby={emailInvalid ? 'login-error' : undefined}
+            placeholder="Correo"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className="h-[54px] w-full rounded-[18px] border-0 bg-[var(--surf)] px-[18px] text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+          />
+          <input
+            id="password"
+            type="password"
+            aria-label="Contraseña"
+            autoComplete="current-password"
+            aria-invalid={passwordInvalid ? true : undefined}
+            aria-describedby={passwordInvalid ? 'login-error' : undefined}
+            placeholder="Contraseña"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className="h-[54px] w-full rounded-[18px] border-0 bg-[var(--surf)] px-[18px] text-[16px] text-[var(--fg)] placeholder:text-[var(--mut)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
+          />
 
-            <Button type="submit" className="w-full" disabled={submitting}>
-              {submitting ? 'Ingresando…' : 'Iniciar sesión'}
-            </Button>
-          </form>
-        </Card>
+          {activeError && (
+            <p id="login-error" role="alert" className="px-1 text-xs text-[var(--neg)]">
+              {showCredentialsError ? activeError : 'Ingresa email y contraseña.'}
+            </p>
+          )}
 
-        <p className="text-center text-[11px] text-muted-foreground">
-          Inicia sesión con tu cuenta Supabase
-        </p>
+          <button
+            type="submit"
+            disabled={submitting}
+            className="mt-1.5 flex h-[54px] w-full items-center justify-center rounded-full bg-[var(--fg)] text-[15px] font-semibold text-[var(--inv)] transition-transform active:scale-[0.98] disabled:opacity-50 motion-reduce:transition-none"
+          >
+            {submitting ? 'Entrando…' : 'Entrar'}
+          </button>
+        </form>
+
+        <div className="mt-auto flex justify-center pt-6">
+          <BudgLogo size={36} />
+        </div>
       </div>
     </div>
   )

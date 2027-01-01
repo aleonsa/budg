@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Account, SavingsGoal, SavingsOverview } from '@/types'
 import { api } from '@/lib/api'
+import { useQuickActionStore } from '@/stores/quickAction'
 import GoalsPage from './GoalsPage'
 
 const state = vi.hoisted(() => ({
@@ -36,7 +37,11 @@ vi.mock('@/hooks/useQueries', async () => {
 
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({ invalidateQueries: state.invalidate }),
-  useMutation: (options: { mutationFn?: (payload: never) => unknown; onSuccess?: () => void }) => {
+  useMutation: (options: {
+    mutationFn?: (payload: never) => unknown
+    onSuccess?: () => unknown
+    onError?: (err: Error) => unknown
+  }) => {
     const [isPending, setIsPending] = useState(false)
     const [error, setError] = useState<Error | null>(null)
     const mutate = (payload: unknown, callbacks?: { onSuccess?: () => void }) => {
@@ -46,10 +51,12 @@ vi.mock('@tanstack/react-query', () => ({
       void (async () => {
         try {
           await options.mutationFn?.(payload as never)
-          options.onSuccess?.()
+          await options.onSuccess?.()
           callbacks?.onSuccess?.()
         } catch (cause) {
-          setError(cause instanceof Error ? cause : new Error(String(cause)))
+          const err = cause instanceof Error ? cause : new Error(String(cause))
+          setError(err)
+          await options.onError?.(err)
         } finally {
           setIsPending(false)
         }
@@ -129,6 +136,7 @@ describe('GoalsPage', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 6, 20, 12))
+    useQuickActionStore.getState().closeQuickAction()
     state.goals = { data: [], isLoading: false, isError: false }
     state.accounts = { data: [], isLoading: false, isError: false }
     state.overview = {
@@ -161,7 +169,7 @@ describe('GoalsPage', () => {
 
     expect(screen.getByRole('heading', { name: 'Metas' })).toBeInTheDocument()
     expect(screen.queryByText('Sin metas activas')).not.toBeInTheDocument()
-    expect(screen.queryByText('Progreso total')).not.toBeInTheDocument()
+    expect(screen.queryByText('Sin asignar en Ahorro')).not.toBeInTheDocument()
   })
 
   it('announces a query failure instead of presenting loaded empty data', () => {
@@ -171,7 +179,6 @@ describe('GoalsPage', () => {
 
     expect(screen.getByRole('alert')).toHaveTextContent('No se pudieron cargar las metas')
     expect(screen.queryByText('Sin metas activas')).not.toBeInTheDocument()
-    expect(screen.queryByText('Progreso total')).not.toBeInTheDocument()
   })
 
   it('creates the first goal from its empty-state action', async () => {
@@ -239,13 +246,11 @@ describe('GoalsPage', () => {
 
     renderPage()
 
-    expect(screen.getByText('21 días · 10 ago 2026')).toBeInTheDocument()
+    expect(screen.getAllByText('21 días · 10 ago 2026').length).toBeGreaterThanOrEqual(1)
     expect(screen.getByText('Próxima')).toBeInTheDocument()
     expect(screen.getAllByText('Vencida')).not.toHaveLength(0)
     expect(screen.getByText('Viaje futuro')).toBeInTheDocument()
-    expect(screen.getByText('Objetivo agregado').parentElement).toHaveTextContent(
-      '3 activas · 1 completadas',
-    )
+    expect(screen.getByText(/3 activas · 1 completadas/)).toBeInTheDocument()
     expect(screen.getByText('Laptop pagada')).toBeInTheDocument()
     expect(screen.getByText('Sin cuenta vinculada')).toBeInTheDocument()
     expect(screen.getByText('41%')).toBeInTheDocument()
@@ -253,6 +258,298 @@ describe('GoalsPage', () => {
     expect(
       screen.getByRole('progressbar', { name: 'Progreso de la meta Viaje futuro' }),
     ).toBeInTheDocument()
+  })
+
+  it('previews goal slider allocation live and commits delta with stable Idempotency-Key on confirm/retry', async () => {
+    vi.mocked(api.allocateSavings)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(undefined)
+    state.accounts.data = [account, secondAccount]
+    state.overview.data = {
+      totalAllocated: 25_000,
+      totalAccountBalance: 100_000,
+      totalUnallocated: 75_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 60_000,
+          allocatedAmount: 25_000,
+          unallocatedAmount: 35_000,
+        },
+        {
+          accountId: 'account-2',
+          accountName: 'Inversión',
+          balance: 40_000,
+          allocatedAmount: 0,
+          unallocatedAmount: 40_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [goal({ currentAmount: 25_000, targetAmount: 100_000 })]
+
+    renderPage()
+
+    // Filter unallocated card by account pill
+    fireEvent.click(screen.getByRole('button', { name: 'Ahorro' }))
+    expect(screen.getByText('Sin asignar en Ahorro')).toBeInTheDocument()
+    expect(screen.getByText('$350')).toBeInTheDocument()
+
+    // Move slider — previews without calling API
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Emergencias' })
+    fireEvent.change(slider, { target: { value: '500' } })
+    expect(api.allocateSavings).not.toHaveBeenCalled()
+    expect(screen.getByText('$100')).toBeInTheDocument()
+
+    // Confirm allocation — first fails, keeps draft & same Idempotency-Key
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar $250 desde Ahorro' }))
+    await flushMutation()
+    expect(screen.getByRole('alert')).toHaveTextContent('No se pudo aplicar el reparto')
+
+    // Retry with same Idempotency-Key
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar $250 desde Ahorro' }))
+    await flushMutation()
+
+    expect(api.allocateSavings).toHaveBeenCalledTimes(2)
+    expect(api.allocateSavings).toHaveBeenCalledWith(
+      'goal-1',
+      { accountId: 'account-1', amount: 25_000, date: '2026-07-20' },
+      { idempotencyKey: expect.any(String) },
+    )
+    expect(vi.mocked(api.allocateSavings).mock.calls[0][2]).toEqual(
+      vi.mocked(api.allocateSavings).mock.calls[1][2],
+    )
+  })
+
+  it('keeps slider locked until invalidation settles and refreshes on error to prevent double allocation (B1-2)', async () => {
+    const resolvers: Array<() => void> = []
+    state.invalidate.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+    vi.mocked(api.allocateSavings).mockResolvedValueOnce(undefined)
+    state.accounts.data = [account]
+    state.overview.data = {
+      totalAllocated: 25_000,
+      totalAccountBalance: 100_000,
+      totalUnallocated: 75_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 100_000,
+          allocatedAmount: 25_000,
+          unallocatedAmount: 75_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [goal({ currentAmount: 25_000, targetAmount: 100_000 })]
+
+    renderPage()
+
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Emergencias' })
+    fireEvent.change(slider, { target: { value: '500' } })
+    fireEvent.click(screen.getByRole('button', { name: /Asignar \$250/ }))
+    await flushMutation()
+
+    // While refetch/invalidation is still in flight, slider stays disabled and draft stays locked
+    expect(slider).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Aplicando…' })).toBeDisabled()
+
+    // Once invalidation finishes, slider unlocks and draft clears
+    await act(async () => {
+      for (const resolve of resolvers) resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(slider).not.toBeDisabled()
+
+    // On network/lost-response error, queries are invalidated so stale state is refreshed
+    state.invalidate.mockReset()
+    vi.mocked(api.allocateSavings).mockRejectedValueOnce(new Error('lost response'))
+    fireEvent.change(slider, { target: { value: '600' } })
+    fireEvent.click(screen.getByRole('button', { name: /Asignar \$350/ }))
+    await flushMutation()
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['goals'] })
+    expect(state.invalidate).toHaveBeenCalledWith({ queryKey: ['goals', 'overview'] })
+  })
+
+  it('allocates from the goal linked eligible account even when not yet in overview.accounts and names the account (B1-3)', async () => {
+    vi.mocked(api.allocateSavings).mockResolvedValueOnce(undefined)
+    state.accounts.data = [account, secondAccount]
+    state.overview.data = {
+      totalAllocated: 10_000,
+      totalAccountBalance: 100_000,
+      totalUnallocated: 90_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 100_000,
+          allocatedAmount: 10_000,
+          unallocatedAmount: 90_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [
+      goal({
+        id: 'goal-2',
+        name: 'Viaje',
+        accountId: 'account-2',
+        currentAmount: 0,
+        targetAmount: 50_000,
+      }),
+    ]
+
+    renderPage()
+
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Viaje' })
+    fireEvent.change(slider, { target: { value: '200' } })
+    const confirmBtn = screen.getByRole('button', { name: /Asignar \$200 desde Inversión/ })
+    fireEvent.click(confirmBtn)
+    await flushMutation()
+
+    expect(api.allocateSavings).toHaveBeenCalledWith(
+      'goal-2',
+      { accountId: 'account-2', amount: 20_000, date: '2026-07-20' },
+      { idempotencyKey: expect.any(String) },
+    )
+  })
+
+  it('allows first-ever slider allocation using eligible debit account balance when overview.accounts is empty (B1-4)', async () => {
+    vi.mocked(api.allocateSavings).mockResolvedValueOnce(undefined)
+    state.accounts.data = [account]
+    state.overview.data = {
+      totalAllocated: 0,
+      totalAccountBalance: 0,
+      totalUnallocated: 0,
+      accounts: [],
+      recentActivity: [],
+    }
+    state.goals.data = [goal({ currentAmount: 0, targetAmount: 80_000, accountId: 'account-1' })]
+
+    renderPage()
+
+    expect(screen.getByText('$1,000')).toBeInTheDocument()
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Emergencias' })
+    fireEvent.change(slider, { target: { value: '300' } })
+    fireEvent.click(screen.getByRole('button', { name: /Asignar \$300 desde Ahorro/ }))
+    await flushMutation()
+
+    expect(api.allocateSavings).toHaveBeenCalledWith(
+      'goal-1',
+      { accountId: 'account-1', amount: 30_000, date: '2026-07-20' },
+      { idempotencyKey: expect.any(String) },
+    )
+  })
+
+  it('keeps overview totals free of unrelated payroll and USD accounts and excludes USD from sliders (R2-1)', () => {
+    const payrollAccount: Account = {
+      ...account,
+      id: 'payroll',
+      name: 'Nómina',
+      balance: 3_000_000,
+    }
+    const usdAccount: Account = {
+      ...account,
+      id: 'usd-acc',
+      name: 'Dólares',
+      currency: 'USD',
+      balance: 500_000,
+    }
+    state.accounts.data = [{ ...account, balance: 175_000 }, payrollAccount, usdAccount]
+    state.overview.data = {
+      totalAllocated: 0,
+      totalAccountBalance: 175_000,
+      totalUnallocated: 175_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 175_000,
+          allocatedAmount: 0,
+          unallocatedAmount: 175_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [
+      goal({ id: 'g-mxn', name: 'Emergencias', accountId: 'account-1', currentAmount: 0 }),
+      goal({ id: 'g-usd', name: 'Meta USD', accountId: 'usd-acc', currentAmount: 0, order: 1 }),
+    ]
+
+    renderPage()
+
+    // Totals must stay at overview ($1,750), never summing Nómina ($30,000) or USD ($5,000)
+    expect(screen.getByText('$1,750')).toBeInTheDocument()
+    expect(screen.queryByText('$36,750')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Dólares' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Nómina' })).not.toBeInTheDocument()
+    // USD-linked goal must not render an allocation slider
+    expect(
+      screen.queryByRole('slider', { name: 'Repartir ahorro en Meta USD' }),
+    ).not.toBeInTheDocument()
+  })
+
+  it('keeps slider locked while error refetch is in flight so a lost response cannot double allocate (R2-2)', async () => {
+    const resolvers: Array<() => void> = []
+    state.invalidate.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+    vi.mocked(api.allocateSavings).mockRejectedValueOnce(new Error('lost response'))
+    state.accounts.data = [account]
+    state.overview.data = {
+      totalAllocated: 25_000,
+      totalAccountBalance: 100_000,
+      totalUnallocated: 75_000,
+      accounts: [
+        {
+          accountId: 'account-1',
+          accountName: 'Ahorro',
+          balance: 100_000,
+          allocatedAmount: 25_000,
+          unallocatedAmount: 75_000,
+        },
+      ],
+      recentActivity: [],
+    }
+    state.goals.data = [goal({ currentAmount: 25_000, targetAmount: 100_000 })]
+
+    renderPage()
+
+    const slider = screen.getByRole('slider', { name: 'Repartir ahorro en Emergencias' })
+    fireEvent.change(slider, { target: { value: '500' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Asignar $250 desde Ahorro' }))
+    await flushMutation()
+
+    // Slider must remain disabled while error-triggered invalidation/refetch is pending
+    expect(slider).toBeDisabled()
+
+    await act(async () => {
+      for (const resolve of resolvers) resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(slider).not.toBeDisabled()
+  })
+
+  it('opens quick capture in transfer mode when tapping Pasar dinero', () => {
+    state.accounts.data = [account]
+    state.goals.data = [goal()]
+
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pasar dinero' }))
+    expect(useQuickActionStore.getState().isOpen).toBe(true)
+    expect(useQuickActionStore.getState().action).toBe('transfer')
   })
 
   it('creates a linked goal with normalized cents and invalidates goal summaries', async () => {
@@ -455,7 +752,6 @@ describe('GoalsPage', () => {
     expect(screen.getByText('30 días · 19 ago 2026')).toBeInTheDocument()
     expect(screen.getByText('20 ago 2026')).toBeInTheDocument()
     expect(screen.getAllByText('Próxima')).not.toHaveLength(0)
-    expect(screen.getAllByText('En progreso')).not.toHaveLength(0)
     expect(screen.getByText('Sin fecha')).toBeInTheDocument()
   })
 

@@ -29,6 +29,7 @@ export interface Category {
 
 // ── Account (debit/credit) ─────────────────────────────────
 export type AccountType = 'debit' | 'credit'
+export type AccountColor = 'black' | 'navy' | 'forest' | 'plum' | 'wine'
 
 export interface Account {
   id: ID
@@ -36,6 +37,7 @@ export interface Account {
   type: AccountType
   institution: string
   last4: string
+  color?: AccountColor | null
   currency: CurrencyCode
 
   // debit fields

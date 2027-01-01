@@ -14,6 +14,7 @@ export const StatsPage = lazy(() => import('@/routes/stats/StatsPage'))
 export const RecurringTransactionsPage = lazy(
   () => import('@/routes/recurring-transactions/RecurringTransactionsPage'),
 )
+export const MorePage = lazy(() => import('@/routes/more/MorePage'))
 export const LoginPage = lazy(() => import('@/routes/login/LoginPage'))
 export const OAuthConsentPage = lazy(() => import('@/routes/oauth/OAuthConsentPage'))
 

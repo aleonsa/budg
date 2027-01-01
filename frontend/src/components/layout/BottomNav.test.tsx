@@ -1,8 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
-import { afterEach, describe, expect, it } from 'vitest'
-import { useAgentStore } from '@/stores/agent'
+import { describe, expect, it } from 'vitest'
 import { BottomNav } from './BottomNav'
 
 function LocationProbe() {
@@ -19,10 +18,6 @@ function renderNavigation(path = '/') {
 }
 
 describe('BottomNav', () => {
-  afterEach(() => {
-    useAgentStore.getState().setOpen(false)
-  })
-
   it('marks and navigates primary destinations', async () => {
     const user = userEvent.setup()
     renderNavigation()
@@ -30,46 +25,27 @@ describe('BottomNav', () => {
     expect(screen.getByRole('link', { name: 'Inicio' })).toHaveAttribute('aria-current', 'page')
     await user.click(screen.getByRole('link', { name: 'Mov.' }))
     expect(screen.getByLabelText('Current path')).toHaveTextContent('/transactions')
-  })
 
-  it('navigates to a secondary destination and closes the more sheet', async () => {
-    const user = userEvent.setup()
-    renderNavigation('/categories/food')
-
-    await user.click(screen.getByRole('button', { name: 'Más' }))
-    expect(screen.getByRole('heading', { name: 'Más' })).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'Suscripciones' }))
-    expect(screen.getByLabelText('Current path')).toHaveTextContent('/subscriptions')
-
-    await user.click(screen.getByRole('button', { name: 'Más' }))
-    await user.click(screen.getByRole('button', { name: 'Reglas' }))
-    expect(screen.getByLabelText('Current path')).toHaveTextContent('/rules')
-    expect(screen.queryByRole('heading', { name: 'Más' })).not.toBeInTheDocument()
-  })
-
-  it('closes the more sheet with Escape without changing routes', async () => {
-    const user = userEvent.setup()
-    renderNavigation('/accounts')
-
-    await user.click(screen.getByRole('button', { name: 'Más' }))
-    await user.keyboard('{Escape}')
-
-    expect(screen.queryByRole('heading', { name: 'Más' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: 'Cuentas' }))
     expect(screen.getByLabelText('Current path')).toHaveTextContent('/accounts')
   })
 
-  it('exposes Préstamos and Habla con budg inside the Más sheet', async () => {
+  it('navigates directly to /more from the Más tab', async () => {
     const user = userEvent.setup()
     renderNavigation('/')
 
-    await user.click(screen.getByRole('button', { name: 'Más' }))
-    await user.click(screen.getByRole('button', { name: 'Préstamos' }))
-    expect(screen.getByLabelText('Current path')).toHaveTextContent('/loans')
+    const moreLink = screen.getByRole('link', { name: 'Más' })
+    expect(moreLink).toHaveAttribute('href', '/more')
 
-    await user.click(screen.getByRole('button', { name: 'Más' }))
-    await user.click(screen.getByRole('button', { name: 'Habla con budg' }))
-    expect(useAgentStore.getState().open).toBe(true)
-    expect(screen.queryByRole('heading', { name: 'Más' })).not.toBeInTheDocument()
+    await user.click(moreLink)
+    expect(screen.getByLabelText('Current path')).toHaveTextContent('/more')
+    expect(moreLink).toHaveAttribute('aria-current', 'page')
+  })
+
+  it('keeps the Más tab visually highlighted on secondary routes', () => {
+    renderNavigation('/loans')
+
+    const moreLink = screen.getByRole('link', { name: 'Más' })
+    expect(moreLink.querySelector('span')).toHaveClass('font-semibold')
   })
 })

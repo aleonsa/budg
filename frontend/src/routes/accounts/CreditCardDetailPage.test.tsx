@@ -8,6 +8,7 @@ import type { Account, CreditCardStatement, MSIPurchase, Transaction } from '@/t
 import CreditCardDetailPage from './CreditCardDetailPage'
 
 const state = vi.hoisted(() => ({
+  today: '2026-07-22',
   accounts: [] as Account[],
   transactions: [] as Transaction[],
   statements: [] as CreditCardStatement[],
@@ -15,7 +16,7 @@ const state = vi.hoisted(() => ({
   invalidate: vi.fn(),
 }))
 
-vi.mock('@/lib/date', () => ({ today: () => '2026-07-22' }))
+vi.mock('@/lib/date', () => ({ today: () => state.today }))
 
 vi.mock('@/hooks/useQueries', () => ({
   useAccounts: () => ({ data: state.accounts, isLoading: false, isError: false }),
@@ -60,6 +61,7 @@ vi.mock('@/lib/api', () => ({
     enableBalanceTracking: vi.fn(),
     reconcileBalance: vi.fn(),
     createTransaction: vi.fn(),
+    updateAccount: vi.fn(),
   },
 }))
 
@@ -152,6 +154,7 @@ async function flushMutation() {
 
 describe('CreditCardDetailPage', () => {
   beforeEach(() => {
+    state.today = '2026-07-22'
     state.accounts = [credit, debit]
     state.transactions = [
       transaction({}),
@@ -179,24 +182,23 @@ describe('CreditCardDetailPage', () => {
     vi.mocked(api.createTransaction)
       .mockReset()
       .mockResolvedValue(transaction({ type: 'transfer' }))
+    vi.mocked(api.updateAccount).mockReset().mockResolvedValue()
   })
 
   it('shows debt, open-cycle purchases, and Budg estimate for last cut', () => {
     renderPage()
 
     expect(screen.getByRole('heading', { name: 'Tarjeta Oro' })).toBeInTheDocument()
-    expect(screen.getByText('Deuda actual').nextElementSibling).toHaveTextContent('$800.00')
+    expect(screen.getByText('Debes hoy').nextElementSibling).toHaveTextContent('$800.00')
     expect(screen.getByText('Saldo estimado al corte').previousElementSibling).toHaveTextContent(
       '$175.00',
     )
     expect(screen.getByText('Compras netas al momento: $175.00')).toBeInTheDocument()
-    expect(screen.getByText('Estimación de Budg').previousElementSibling).toHaveTextContent(
-      '$300.00',
-    )
+    expect(screen.getByText(/Estimación de budg · \$300\.00/)).toBeInTheDocument()
     expect(screen.getByText('Saldo automático pendiente')).toBeInTheDocument()
     expect(screen.queryByText('Compra futura')).not.toBeInTheDocument()
     expect(
-      within(screen.getByText('Disposición de efectivo').closest('button')!).getByText('−$50.00'),
+      within(screen.getByText('Disposición de efectivo').closest('button')!).getByText('$50.00'),
     ).toBeInTheDocument()
   })
 
@@ -260,7 +262,7 @@ describe('CreditCardDetailPage', () => {
     expect(screen.getByRole('dialog', { name: 'Pagar tarjeta' })).toBeInTheDocument()
   })
 
-  it('collapses MSI purchases behind a summary until expanded', async () => {
+  it('shows MSI purchases with segmented progress and allows collapsing', async () => {
     state.msi = [
       msiPurchase({}),
       msiPurchase({ id: 'msi-2', description: 'Celular', installmentAmount: 8_000 }),
@@ -269,14 +271,13 @@ describe('CreditCardDetailPage', () => {
     renderPage()
 
     const toggle = screen.getByRole('button', { name: /Mostrar MSI de Tarjeta Oro/ })
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
-
-    await user.click(toggle)
-
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('Laptop')).toBeInTheDocument()
     expect(screen.getByText('Celular')).toBeInTheDocument()
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
   })
 
   it('confirms previous statement against bank amount', async () => {
@@ -342,8 +343,8 @@ describe('CreditCardDetailPage', () => {
     expect(api.enableBalanceTracking).toHaveBeenCalledWith('credit-1', 20_000)
   })
 
-  it('sends one idempotent payment transfer linked to statement', async () => {
-    state.statements = [statement]
+  it('lets user pick Mínimo, Sin intereses, or Todo and sends idempotent payment transfer', async () => {
+    state.statements = [{ ...statement, paidAmount: 1_000 }]
     state.accounts = [
       { ...credit, balanceTrackingEnabled: true },
       { ...debit, balanceTrackingEnabled: true },
@@ -351,9 +352,18 @@ describe('CreditCardDetailPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Pagar tarjeta' }))
+    // Switch to Mínimo ($40 - $10 already paid = $30.00) and verify explanation + button label
+    await user.click(screen.getByRole('button', { name: /Mínimo/ }))
+    expect(
+      screen.getByText('Evitas el recargo, pero el resto genera intereses.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Registrar pago de $30.00' })).toBeInTheDocument()
+
+    // Switch back to Sin intereses ($390.00) and pay
+    await user.click(screen.getByRole('button', { name: /Sin intereses/ }))
+    await user.click(screen.getByRole('button', { name: 'Registrar pago de $390.00' }))
     const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
-    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('300')
+    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('390')
     await user.click(within(dialog).getByRole('button', { name: 'Registrar pago' }))
     await flushMutation()
 
@@ -364,7 +374,7 @@ describe('CreditCardDetailPage', () => {
         transferToAccountId: 'credit-1',
         creditCardStatementId: 'statement-1',
         type: 'transfer',
-        amount: 30_000,
+        amount: 39_000,
         categoryId: null,
         date: '2026-07-22',
         description: 'Pago Tarjeta Oro',
@@ -397,8 +407,165 @@ describe('CreditCardDetailPage', () => {
     const user = userEvent.setup()
     renderPage()
 
-    await user.click(screen.getByRole('button', { name: 'Conciliar con PDF' }))
-    const dialog = screen.getByRole('dialog', { name: 'Conciliar estado de cuenta' })
+    await user.click(screen.getByRole('button', { name: /Comparar con el PDF del banco/ }))
+    const dialog = screen.getByRole('dialog', { name: 'Comparar con el banco' })
     expect(within(dialog).getByLabelText('Estado de cuenta (PDF)')).toBeInTheDocument()
+  })
+
+  it('omits empty last4 cleanly in header and edits card from Editar tarjeta button', async () => {
+    state.accounts = [{ ...credit, last4: '', institution: 'Banamex' }, debit]
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(screen.getByText('Banamex')).toBeInTheDocument()
+    expect(screen.queryByText(/••/)).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Editar tarjeta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Editar cuenta' })
+    await user.type(within(dialog).getByRole('textbox', { name: 'Últimos 4 (opcional)' }), '9988')
+    await user.click(within(dialog).getByRole('button', { name: 'Guardar cambios' }))
+    await flushMutation()
+
+    expect(api.updateAccount).toHaveBeenCalledWith(
+      'credit-1',
+      expect.objectContaining({ last4: '9988' }),
+    )
+  })
+
+  it('A3-1: paying Todo sends a single linked transfer and subtracts overpayment excess from open-cycle estimate', async () => {
+    state.statements = [statement] // statementBalance = $400, paidAmount = $100 -> remainder = $300
+    state.accounts = [
+      { ...credit, balanceTrackingEnabled: true }, // total debt = $800 (80_000)
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    const user = userEvent.setup()
+    const { unmount } = renderPage()
+
+    await user.click(screen.getByRole('button', { name: /Todo/ }))
+    await user.click(screen.getByRole('button', { name: 'Registrar pago de $800.00' }))
+    const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
+    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('800')
+    await user.click(within(dialog).getByRole('button', { name: 'Registrar pago' }))
+    await flushMutation()
+
+    // Single transfer matching bank PDF 1-to-1 (no split, no partial failure)
+    expect(api.createTransaction).toHaveBeenCalledTimes(1)
+    expect(api.createTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        creditCardStatementId: 'statement-1',
+        amount: 80_000,
+        type: 'transfer',
+        description: 'Pago Tarjeta Oro',
+      }),
+      { idempotencyKey: expect.any(String) },
+    )
+    unmount()
+
+    // After server records that single $800 payment linked to statement-1:
+    // paidAmount = 90_000 ($500 excess over $400), debt = $0 -> open-cycle estimate drops from $175 to $0.00
+    state.accounts = [
+      { ...credit, availableCredit: 100_000, balanceTrackingEnabled: true },
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    state.statements = [{ ...statement, paidAmount: 90_000, status: 'paid' }]
+    state.transactions.push(
+      transaction({
+        id: 'pay-all-1',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
+        type: 'transfer',
+        amount: 80_000,
+        date: '2026-07-22',
+        description: 'Pago Tarjeta Oro',
+      }),
+    )
+
+    renderPage()
+    expect(screen.getByText('Debes hoy').nextElementSibling).toHaveTextContent('$0.00')
+    expect(screen.getByText('Saldo estimado al corte').previousElementSibling).toHaveTextContent(
+      '$0.00',
+    )
+  })
+
+  it('A3-2: still allows paying open-cycle debt when the latest statement is already paid', async () => {
+    state.statements = [{ ...statement, status: 'paid', paidAmount: 40_000 }]
+    state.accounts = [
+      { ...credit, balanceTrackingEnabled: true }, // currentDebt = $800
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    const user = userEvent.setup()
+    renderPage()
+
+    expect(screen.getByText('Corte pagado')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Pagar tarjeta' }))
+    const dialog = screen.getByRole('dialog', { name: 'Pagar tarjeta' })
+    expect(within(dialog).getByRole('combobox', { name: 'Aplicar al estado' })).toHaveValue('')
+    expect(within(dialog).getByRole('textbox', { name: 'Monto' })).toHaveValue('800')
+  })
+
+  it('A3-4 & A3-5: subtracts post-cut payments from unconfirmed estimate and paid amount from minimum', () => {
+    // Unconfirmed cut with $300 estimate + $300 unallocated payment after cut -> $0.00 remaining, button disabled
+    state.accounts = [
+      { ...credit, balanceTrackingEnabled: true },
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    state.transactions.push(
+      transaction({
+        id: 'pay-after-cut',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        type: 'transfer',
+        amount: 30_000,
+        date: '2026-07-15',
+        description: 'Pago previo',
+      }),
+    )
+    const { unmount } = renderPage()
+
+    const payBtn = screen.getByRole('button', { name: 'Registrar pago de $0.00' })
+    expect(payBtn).toBeDisabled()
+    unmount()
+
+    // Confirmed statement with minimum $40 and $100 already paid -> minimum remaining is $0
+    state.statements = [statement] // minimumPayment: 4_000, paidAmount: 10_000
+    renderPage()
+    expect(screen.getByRole('button', { name: /Mínimo/ })).toHaveTextContent('$0')
+  })
+
+  it('keeps previousEstimate at $0.00 after crossing cut day when Todo overpaid the prior statement', () => {
+    // Day after next cut (2026-08-12 -> now 2026-08-13), before Aug 12 statement is confirmed:
+    // Jul 12 statement ($400) had $100 earlier + $800 "Todo" payment on Jul 22 ($500 excess),
+    // covering $500 of Jul 13..Aug 12 purchases. Debt is $0.00 and previousEstimate must be $0.00.
+    state.today = '2026-08-13'
+    state.accounts = [
+      { ...credit, availableCredit: 100_000, balanceTrackingEnabled: true },
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    state.statements = [{ ...statement, paidAmount: 90_000, status: 'paid' }]
+    state.transactions = [
+      transaction({
+        id: 'buy-jul20',
+        amount: 50_000,
+        date: '2026-07-20',
+        description: 'Compra julio',
+      }),
+      transaction({
+        id: 'pay-all-jul22',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
+        type: 'transfer',
+        amount: 80_000,
+        date: '2026-07-22',
+        description: 'Pago Tarjeta Oro',
+      }),
+    ]
+
+    renderPage()
+
+    expect(screen.getByText('Debes hoy').nextElementSibling).toHaveTextContent('$0.00')
+    expect(screen.getByText(/Estimación de budg · \$0\.00/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Registrar pago de $0.00' })).toBeDisabled()
   })
 })
