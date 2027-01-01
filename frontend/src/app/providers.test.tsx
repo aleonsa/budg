@@ -32,4 +32,20 @@ describe('Providers', () => {
     expect(await screen.findByRole('textbox', { name: 'Correo' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Entrar' })).toBeEnabled()
   })
+
+  it('applies the persisted theme on startup without opening SettingsPage', async () => {
+    localStorage.setItem(
+      'budg.mock.theme',
+      JSON.stringify({ state: { theme: 'dark' }, version: 0 }),
+    )
+    document.documentElement.classList.remove('dark')
+    try {
+      vi.resetModules()
+      await import('./providers')
+      expect(document.documentElement).toHaveClass('dark')
+    } finally {
+      localStorage.removeItem('budg.mock.theme')
+      document.documentElement.classList.remove('dark')
+    }
+  })
 })
