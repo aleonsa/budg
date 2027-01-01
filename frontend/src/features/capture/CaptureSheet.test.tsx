@@ -990,4 +990,136 @@ describe('CaptureSheet', () => {
     expect(screen.getByText('Confirma la cuenta de destino antes de guardar.')).toBeInTheDocument()
     ambiguous.unmount()
   })
+
+  it('82-opus R1: handles determiners and "(cuenta|tarjeta) de" wrappers without inverting or guessing', async () => {
+    const user = userEvent.setup()
+    const cuentaBbva: Account = {
+      id: 'acc-cuenta-bbva',
+      name: 'Cuenta BBVA',
+      type: 'debit',
+      institution: 'BBVA',
+      last4: '4021',
+      currency: 'MXN',
+      balance: 1_000_000,
+      isActive: true,
+    }
+    const ahorroNu: Account = {
+      id: 'acc-ahorro-nu',
+      name: 'Ahorro Nu',
+      type: 'debit',
+      institution: 'Nu',
+      last4: '1177',
+      currency: 'MXN',
+      balance: 500_000,
+      annualYieldBps: 900,
+      isActive: true,
+    }
+    const oroCredit: Account = {
+      id: 'acc-oro',
+      name: 'Oro',
+      type: 'credit',
+      institution: 'Citibanamex',
+      last4: '8830',
+      currency: 'MXN',
+      creditLimit: 3_000_000,
+      availableCredit: 2_500_000,
+      balanceTrackingEnabled: true,
+      isActive: true,
+    }
+    const hsbc: Account = {
+      id: 'acc-hsbc',
+      name: 'HSBC',
+      type: 'debit',
+      institution: 'HSBC',
+      last4: '9988',
+      currency: 'MXN',
+      balance: 800_000,
+      isActive: true,
+    }
+
+    // 1. "moví 500 a mi cuenta de ahorro" -> destination=Ahorro Nu, origin EMPTY (NOT ahorro -> Cuenta BBVA!)
+    const savingsDest = renderSheet({
+      initialType: 'transfer',
+      initialText: 'moví 500 a mi cuenta de ahorro',
+      accounts: [cuentaBbva, ahorroNu],
+      transactions: [],
+    })
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-ahorro-nu')
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+    expect(savingsDest.onSubmit).not.toHaveBeenCalled()
+    expect(screen.getByText('Selecciona una cuenta de origen.')).toBeInTheDocument()
+    savingsDest.unmount()
+
+    // 2. "moví 500 a la tarjeta de nu" -> destination=Ahorro Nu, origin EMPTY (NOT nu -> Oro!)
+    const nuCardDest = renderSheet({
+      initialType: 'transfer',
+      initialText: 'moví 500 a la tarjeta de nu',
+      accounts: [cuentaBbva, ahorroNu, oroCredit],
+      transactions: [],
+    })
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-ahorro-nu')
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+    expect(nuCardDest.onSubmit).not.toHaveBeenCalled()
+    nuCardDest.unmount()
+
+    // 3. "moví 500 a la cuenta de nu" -> destination=Ahorro Nu, origin EMPTY (NOT origin=Nu!)
+    const nuAccountDest = renderSheet({
+      initialType: 'transfer',
+      initialText: 'moví 500 a la cuenta de nu',
+      accounts: [hsbc, ahorroNu, cuentaBbva],
+      transactions: [],
+    })
+    expect(screen.getByLabelText('Cuenta origen')).toHaveValue('')
+    expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-ahorro-nu')
+    await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+    expect(nuAccountDest.onSubmit).not.toHaveBeenCalled()
+    nuAccountDest.unmount()
+
+    // 4. Both orders with "mi/la/el" and "(cuenta|tarjeta) de" resolve cleanly
+    for (const phrase of [
+      'moví 500 de mi cuenta de bbva a mi cuenta de ahorro',
+      'moví 500 a mi cuenta de ahorro desde la cuenta de bbva',
+      'moví 500 del bbva al ahorro',
+    ]) {
+      const both = renderSheet({
+        initialType: 'transfer',
+        initialText: phrase,
+        accounts: [ahorroNu, cuentaBbva, oroCredit],
+        transactions: [],
+      })
+      expect(screen.getByLabelText('Cuenta origen')).toHaveValue('acc-cuenta-bbva')
+      expect(screen.getByLabelText('Cuenta destino')).toHaveValue('acc-ahorro-nu')
+      await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+      expect(both.onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'transfer',
+          amount: 50_000,
+          accountId: 'acc-cuenta-bbva',
+          transferToAccountId: 'acc-ahorro-nu',
+        }),
+      )
+      both.unmount()
+    }
+
+    // 5. Bare "a mi cuenta" or unparsed/extra-preposition text leaves both empty and blocks Guardar
+    for (const phrase of [
+      'moví 500 a mi cuenta',
+      'moví 500 a fondo de emergencia de bbva',
+      'ayer moví 500 de bbva a nu',
+    ]) {
+      const uncertain = renderSheet({
+        initialType: 'transfer',
+        initialText: phrase,
+        accounts: [cuentaBbva, ahorroNu],
+        transactions: [],
+      })
+      expect(screen.getByLabelText('Cuenta origen')).toHaveValue('')
+      expect(screen.getByLabelText('Cuenta destino')).toHaveValue('')
+      await user.click(screen.getByRole('button', { name: 'Guardar movimiento ($500.00)' }))
+      expect(uncertain.onSubmit).not.toHaveBeenCalled()
+      uncertain.unmount()
+    }
+  })
 })
