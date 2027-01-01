@@ -10,6 +10,7 @@ import {
   useTransactions,
 } from '@/hooks/useQueries'
 import { api } from '@/lib/api'
+import { useToastStore } from '@/stores/toast'
 import type { Account, Category, RecurringTransaction, Transaction } from '@/types'
 import RecurringTransactionsPage from './RecurringTransactionsPage'
 
@@ -292,6 +293,21 @@ describe('RecurringTransactionsPage', () => {
       expect(vi.mocked(api.createRecurringTransaction).mock.calls[2][0].startDate).toBe(
         '2026-03-31',
       )
+      cleanup()
+
+      // M3 partial failure: if anchor realignment PUT fails, warn user to review start date
+      vi.setSystemTime(new Date(2026, 0, 31, 12))
+      vi.mocked(api.updateRecurringTransaction).mockRejectedValueOnce(new Error('network'))
+      useToastStore.getState().dismiss()
+      setQueries({
+        transactionData: endOfMonthCharges(['2026-01-31', '2025-12-31', '2025-11-30']),
+      })
+      renderPage()
+      await user.click(screen.getByRole('button', { name: 'Agregarla' }))
+      await waitFor(() => expect(api.createRecurringTransaction).toHaveBeenCalledTimes(4))
+      await waitFor(() => {
+        expect(useToastStore.getState().current?.message).toMatch(/revisa la fecha.*31/i)
+      })
     } finally {
       vi.useRealTimers()
     }

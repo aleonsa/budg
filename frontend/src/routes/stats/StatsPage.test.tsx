@@ -995,8 +995,20 @@ describe('StatsPage', () => {
         },
       ],
     })
-    // Overdue unpaid statement (due 2026-07-15 < today 2026-07-20) must NOT vanish from forecast (A2)
-    const overdueStatement: CreditCardStatement = {
+    // Multiple statements on the same card: an older unlinked overdue cycle (May) MUST NOT stack
+    // on top of the latest cycle (June); only the latest cycleEndDate statement counts (R2).
+    const oldOverdueStatement: CreditCardStatement = {
+      id: 'st-old-overdue',
+      accountId: 'card',
+      cycleStartDate: '2026-05-01',
+      cycleEndDate: '2026-05-31',
+      paymentDueDate: '2026-06-15',
+      statementBalance: 80_000,
+      paidAmount: 0,
+      status: 'overdue',
+      confirmedAt: '2026-06-01T00:00:00Z',
+    }
+    const latestOverdueStatement: CreditCardStatement = {
       id: 'st-overdue',
       accountId: 'card',
       cycleStartDate: '2026-06-01',
@@ -1007,15 +1019,18 @@ describe('StatsPage', () => {
       status: 'overdue',
       confirmedAt: '2026-07-01T00:00:00Z',
     }
-    vi.mocked(api.getCreditCardStatements).mockResolvedValue([overdueStatement])
+    vi.mocked(api.getCreditCardStatements).mockResolvedValue([
+      oldOverdueStatement,
+      latestOverdueStatement,
+    ])
     renderPage()
 
     await waitFor(() => {
       expect(screen.getByText('Pagas Tarjeta Azul (vencido)')).toBeInTheDocument()
       expect(screen.getByText('Pagas Auto K4 (vencido)')).toBeInTheDocument()
     })
-    // Early-paid Jul 25 installment must NOT be counted; exactly 3 scheduled events total:
-    // overdue loan ($450) + overdue card ($300) + 1 final loan installment ($1,005) = $1,755.00
+    // Early-paid Jul 25 installment and old May statement must NOT be counted; exactly 3 scheduled events:
+    // overdue loan ($450) + latest overdue card ($300) + 1 final loan installment ($1,005) = $1,755.00
     expect(screen.getByText('Calendario de pagos (3)')).toBeInTheDocument()
     expect(screen.getByText('Pagas Auto K4')).toBeInTheDocument()
     expect(screen.getByText('-$1,755.00')).toBeInTheDocument()

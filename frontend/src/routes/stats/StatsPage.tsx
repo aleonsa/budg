@@ -572,21 +572,30 @@ export default function StatsPage() {
   })
   activeCreditAccounts.forEach((card, index) => {
     const statements = statementQueries[index]?.data ?? []
+    let latestStatement = statements[0]
     for (const st of statements) {
-      if (st.status === 'paid') continue
-      const remaining = Math.max(0, st.statementBalance - st.paidAmount)
-      if (remaining <= 0) continue
-      if (st.paymentDueDate > forecastEndDate) continue
-      const isOverdue = st.paymentDueDate < currentDate
-      const effectiveDate = isOverdue ? currentDate : st.paymentDueDate
-      extraScheduledEvents.push({
-        date: effectiveDate,
-        type: 'card',
-        description: isOverdue ? `Pagas ${card.name} (vencido)` : `Pagas ${card.name}`,
-        amountCents: remaining,
-        accountId: card.id,
-      })
+      if (
+        !latestStatement ||
+        st.cycleEndDate > latestStatement.cycleEndDate ||
+        (st.cycleEndDate === latestStatement.cycleEndDate &&
+          st.paymentDueDate > latestStatement.paymentDueDate)
+      ) {
+        latestStatement = st
+      }
     }
+    if (!latestStatement || latestStatement.status === 'paid') return
+    const remaining = Math.max(0, latestStatement.statementBalance - latestStatement.paidAmount)
+    if (remaining <= 0) return
+    if (latestStatement.paymentDueDate > forecastEndDate) return
+    const isOverdue = latestStatement.paymentDueDate < currentDate
+    const effectiveDate = isOverdue ? currentDate : latestStatement.paymentDueDate
+    extraScheduledEvents.push({
+      date: effectiveDate,
+      type: 'card',
+      description: isOverdue ? `Pagas ${card.name} (vencido)` : `Pagas ${card.name}`,
+      amountCents: remaining,
+      accountId: card.id,
+    })
   })
   const hasForecastSourceError =
     recQ.isError ||

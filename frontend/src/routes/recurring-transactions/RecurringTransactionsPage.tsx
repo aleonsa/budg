@@ -389,6 +389,7 @@ export default function RecurringTransactionsPage() {
         ...baseInput,
         startDate: initialStartDate,
       })
+      let anchorRealignFailed = false
       if (anchorStartDate) {
         try {
           await api.updateRecurringTransaction(created.id, {
@@ -397,10 +398,11 @@ export default function RecurringTransactionsPage() {
             isActive: true,
           })
         } catch {
-          // Template is already created for next month without skipping it
+          // Template is already created for next month without skipping it, but anchor stayed clamped
+          anchorRealignFailed = true
         }
       }
-      return created
+      return { created, anchorRealignFailed }
     },
     onSuccess: async () => {
       await invalidateRecurringTransactions()
@@ -578,9 +580,14 @@ export default function RecurringTransactionsPage() {
     setSuggestionError(null)
     acceptSuggestionMut.reset()
     acceptSuggestionMut.mutate(candidate, {
-      onSuccess: () => {
+      onSuccess: ({ anchorRealignFailed }) => {
         setAcceptedKeys((prev) => (prev.includes(candidate.key) ? prev : [...prev, candidate.key]))
-        showToast(`Agregaste ${candidate.label}`)
+        showToast(
+          anchorRealignFailed
+            ? `Agregaste ${candidate.label}, pero revisa la fecha para conservar el día ${candidate.dayOfMonth}`
+            : `Agregaste ${candidate.label}`,
+          anchorRealignFailed ? 5000 : undefined,
+        )
       },
       onError: () => {
         setSuggestionError('No se pudo agregar la suscripción. Intenta de nuevo.')
