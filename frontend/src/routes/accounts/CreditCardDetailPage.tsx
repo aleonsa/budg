@@ -170,6 +170,7 @@ export default function CreditCardDetailPage() {
       cycles.previous.startDate,
       cycles.previous.endDate,
       refToday,
+      statements,
     ),
   )
   const previousStatement = statements.find(

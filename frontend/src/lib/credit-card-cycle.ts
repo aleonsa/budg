@@ -110,17 +110,31 @@ export function sumCycleTransactions(
   let overpaymentCredit = 0
   for (const st of statements) {
     if (st.accountId !== accountId) continue
-    const excess = Math.max(0, st.paidAmount - st.statementBalance)
-    if (excess <= 0) continue
-    const linkedInCycle = inWindow
-      .filter(
-        (tx) =>
-          tx.type === 'transfer' &&
-          tx.transferToAccountId === accountId &&
-          tx.creditCardStatementId === st.id,
-      )
+    if (st.paidAmount <= st.statementBalance) continue
+
+    const linkedAll = transactions.filter(
+      (tx) =>
+        tx.type === 'transfer' &&
+        tx.transferToAccountId === accountId &&
+        tx.creditCardStatementId === st.id &&
+        (upTo === undefined || tx.date <= upTo),
+    )
+    const totalLinkedTx = linkedAll.reduce((sum, tx) => sum + tx.amount, 0)
+    // Any portion of st.paidAmount not accounted for by linked transactions occurred earlier.
+    const priorImplicitPaid = Math.max(0, st.paidAmount - totalLinkedTx)
+    const linkedBeforeStart = linkedAll
+      .filter((tx) => tx.date < start)
       .reduce((sum, tx) => sum + tx.amount, 0)
-    overpaymentCredit += Math.min(excess, linkedInCycle)
+    const linkedInCycle = linkedAll
+      .filter((tx) => tx.date >= start && tx.date <= end)
+      .reduce((sum, tx) => sum + tx.amount, 0)
+    if (linkedInCycle <= 0) continue
+
+    const paidBeforeStart = priorImplicitPaid + linkedBeforeStart
+    const paidThroughCycle = paidBeforeStart + linkedInCycle
+    const excessBeforeStart = Math.max(0, paidBeforeStart - st.statementBalance)
+    const excessThroughCycle = Math.max(0, paidThroughCycle - st.statementBalance)
+    overpaymentCredit += Math.max(0, excessThroughCycle - excessBeforeStart)
   }
 
   return baseTotal - overpaymentCredit

@@ -8,6 +8,7 @@ import type { Account, CreditCardStatement, MSIPurchase, Transaction } from '@/t
 import CreditCardDetailPage from './CreditCardDetailPage'
 
 const state = vi.hoisted(() => ({
+  today: '2026-07-22',
   accounts: [] as Account[],
   transactions: [] as Transaction[],
   statements: [] as CreditCardStatement[],
@@ -15,7 +16,7 @@ const state = vi.hoisted(() => ({
   invalidate: vi.fn(),
 }))
 
-vi.mock('@/lib/date', () => ({ today: () => '2026-07-22' }))
+vi.mock('@/lib/date', () => ({ today: () => state.today }))
 
 vi.mock('@/hooks/useQueries', () => ({
   useAccounts: () => ({ data: state.accounts, isLoading: false, isError: false }),
@@ -153,6 +154,7 @@ async function flushMutation() {
 
 describe('CreditCardDetailPage', () => {
   beforeEach(() => {
+    state.today = '2026-07-22'
     state.accounts = [credit, debit]
     state.transactions = [
       transaction({}),
@@ -529,5 +531,41 @@ describe('CreditCardDetailPage', () => {
     state.statements = [statement] // minimumPayment: 4_000, paidAmount: 10_000
     renderPage()
     expect(screen.getByRole('button', { name: /Mínimo/ })).toHaveTextContent('$0')
+  })
+
+  it('keeps previousEstimate at $0.00 after crossing cut day when Todo overpaid the prior statement', () => {
+    // Day after next cut (2026-08-12 -> now 2026-08-13), before Aug 12 statement is confirmed:
+    // Jul 12 statement ($400) had $100 earlier + $800 "Todo" payment on Jul 22 ($500 excess),
+    // covering $500 of Jul 13..Aug 12 purchases. Debt is $0.00 and previousEstimate must be $0.00.
+    state.today = '2026-08-13'
+    state.accounts = [
+      { ...credit, availableCredit: 100_000, balanceTrackingEnabled: true },
+      { ...debit, balanceTrackingEnabled: true },
+    ]
+    state.statements = [{ ...statement, paidAmount: 90_000, status: 'paid' }]
+    state.transactions = [
+      transaction({
+        id: 'buy-jul20',
+        amount: 50_000,
+        date: '2026-07-20',
+        description: 'Compra julio',
+      }),
+      transaction({
+        id: 'pay-all-jul22',
+        accountId: 'debit-1',
+        transferToAccountId: 'credit-1',
+        creditCardStatementId: 'statement-1',
+        type: 'transfer',
+        amount: 80_000,
+        date: '2026-07-22',
+        description: 'Pago Tarjeta Oro',
+      }),
+    ]
+
+    renderPage()
+
+    expect(screen.getByText('Debes hoy').nextElementSibling).toHaveTextContent('$0.00')
+    expect(screen.getByText(/Estimación de budg · \$0\.00/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Registrar pago de $0.00' })).toBeDisabled()
   })
 })
