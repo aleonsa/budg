@@ -678,7 +678,15 @@ function ProposalCard({
 
       {proposal.resolution === 'uncertain' && (
         <p role="alert" className="text-[13px] font-medium text-[var(--ocri)]">
-          No sabemos si se registró. Revisa tus movimientos antes de repetir o reintenta.
+          {proposal.toolName.startsWith('create_') ||
+          proposal.toolName.startsWith('pay_') ||
+          proposal.toolName.startsWith('record_')
+            ? canAct
+              ? 'No sabemos si se registró. Revisa tus movimientos antes de repetir o reintenta.'
+              : 'Revisa tus movimientos: no sabemos si se registró.'
+            : canAct
+              ? 'No sabemos si se aplicó. Revisa tus datos antes de repetir o reintenta.'
+              : 'Revisa tus datos: no sabemos si se aplicó.'}
         </p>
       )}
 

@@ -300,7 +300,7 @@ describe('agent store', () => {
     expect(useAgentStore.getState().mutationExecutionCount).toBe(1)
   })
 
-  it('A4-2: binds each proposal to its own token and closes proposal A if confirming yields proposal B', async () => {
+  it('A4-2 & R5-1: binds each proposal to its own token, marks A uncertain + refreshes cache if confirming A yields B', async () => {
     const proposalA = { type: 'expense', amountCents: 18_000, description: 'Pizza' }
     const proposalB = { type: 'expense', amountCents: 9_500, description: 'Uber' }
 
@@ -335,11 +335,12 @@ describe('agent store', () => {
     const turnA = state.turns[1]
     const turnB = state.turns[3]
     expect(turnA.proposal?.token).toBe('tok-A')
-    expect(turnA.proposal?.resolution).toBe('cancelled')
+    expect(turnA.proposal?.resolution).toBe('uncertain')
+    expect(state.refreshCount).toBe(1)
     expect(turnB.proposal?.token).toBe('tok-B')
     expect(turnB.proposal?.resolution).toBe('pending')
 
-    // Confirming B marks ONLY B as confirmed
+    // Confirming B marks ONLY B as confirmed; A remains uncertain (never Cancelled or Confirmed)
     vi.mocked(streamAgentChat).mockImplementationOnce(async (_params, callbacks) => {
       callbacks.onCompleted?.({
         status: 'completed',
@@ -351,7 +352,7 @@ describe('agent store', () => {
     await useAgentStore.getState().send('Sí, confirmo.', { route: '/' }, 'tok-B')
 
     const afterB = useAgentStore.getState()
-    expect(afterB.turns[1].proposal?.resolution).toBe('cancelled')
+    expect(afterB.turns[1].proposal?.resolution).toBe('uncertain')
     expect(afterB.turns[3].proposal?.resolution).toBe('confirmed')
   })
 

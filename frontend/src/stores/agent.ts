@@ -288,7 +288,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                   const nextResolution: ProposalResolution = confirmedSuccess
                     ? 'confirmed'
                     : hasNewConfirmation
-                      ? 'cancelled'
+                      ? 'uncertain'
                       : 'failed'
                   return {
                     ...turn,
@@ -302,6 +302,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               mutationExecutionCount: confirmedSuccess
                 ? state.mutationExecutionCount + 1
                 : state.mutationExecutionCount,
+              refreshCount:
+                wasConfirmation && !confirmedSuccess ? state.refreshCount + 1 : state.refreshCount,
               pendingConfirmation: data.confirmationToken
                 ? {
                     toolName: data.confirmationTool ?? '',

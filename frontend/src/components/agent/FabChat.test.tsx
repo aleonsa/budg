@@ -284,6 +284,53 @@ describe('FabChat', () => {
     sendSpy.mockRestore()
   })
 
+  it('R5-1: renders closed uncertain proposal without buttons and without "o reintenta" when another proposal is active', () => {
+    useAgentStore.setState({
+      open: true,
+      loading: false,
+      turns: [
+        {
+          id: 'a-1',
+          role: 'assistant',
+          content: '¿Confirmas Tacos?',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            token: 'tok-A',
+            resolution: 'uncertain',
+            data: { type: 'expense', amountCents: 25_000, description: 'Tacos' },
+          },
+        },
+        {
+          id: 'a-2',
+          role: 'assistant',
+          content: '¿Confirmas Uber?',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            token: 'tok-B',
+            resolution: 'pending',
+            data: { type: 'expense', amountCents: 9_500, description: 'Uber' },
+          },
+        },
+      ],
+      pendingConfirmation: {
+        toolName: 'create_transaction',
+        token: 'tok-B',
+        expiresAt: null,
+        proposal: { type: 'expense', amountCents: 9_500, description: 'Uber' },
+      },
+    })
+
+    renderWithProviders()
+
+    expect(screen.getByText(/no sabemos si se registró/i)).toBeInTheDocument()
+    expect(screen.queryByText(/o reintenta/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reintentar' })).not.toBeInTheDocument()
+    // Only B has Registrar / Cancelar buttons
+    expect(screen.getAllByRole('button', { name: 'Registrar' })).toHaveLength(1)
+  })
+
   it('invalidates React Query caches when agent executes a confirmed mutation', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
     renderWithProviders()
