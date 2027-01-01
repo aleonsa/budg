@@ -282,6 +282,13 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
 
   const handleConfirmToken = (token: string) => {
     if (!pendingConfirmation || pendingConfirmation.token !== token || loading) return
+    if (
+      pendingConfirmation.expiresAt !== null &&
+      pendingConfirmation.expiresAt.getTime() <= Date.now()
+    ) {
+      setNowMs(Date.now())
+      return
+    }
     void send('Sí, confirmo.', viewContext, token)
   }
 
@@ -697,7 +704,7 @@ function ProposalCard({
         <p className="text-sm text-[var(--fg)]">Revisa la propuesta antes de confirmar.</p>
       )}
 
-      {proposal.resolution === 'uncertain' && (
+      {proposal.resolution === 'uncertain' && !(canAct && expired) && (
         <p role="alert" className="text-[13px] font-medium text-[var(--ocri)]">
           {proposal.toolName.startsWith('create_') ||
           proposal.toolName.startsWith('pay_') ||
@@ -715,7 +722,13 @@ function ProposalCard({
         canAct &&
         expired && (
           <p role="alert" className="text-[13px] font-medium text-[var(--neg)]">
-            Esta propuesta expiró. Pídelo de nuevo.
+            {proposal.resolution === 'uncertain'
+              ? proposal.toolName.startsWith('create_') ||
+                proposal.toolName.startsWith('pay_') ||
+                proposal.toolName.startsWith('record_')
+                ? 'Esta propuesta expiró y no sabemos si se registró. Revisa tus movimientos antes de repetir.'
+                : 'Esta propuesta expiró y no sabemos si se aplicó. Revisa tus datos antes de repetir.'
+              : 'Esta propuesta expiró. Pídelo de nuevo.'}
           </p>
         )}
 

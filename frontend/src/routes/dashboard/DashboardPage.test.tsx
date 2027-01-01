@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AccentColor, Account, Budget, Category, Transaction } from '@/types'
+import type { AccentColor, Account, Budget, Category, Rule, Transaction } from '@/types'
 import { useAgentStore } from '@/stores/agent'
 import { useQuickActionStore } from '@/stores/quickAction'
 import DashboardPage from './DashboardPage'
@@ -12,6 +12,7 @@ const state = vi.hoisted(() => ({
   transactions: { data: [] as Transaction[], isLoading: false, isError: false },
   budgets: { data: [] as Budget[], isLoading: false, isError: false },
   categories: { data: [] as Category[], isLoading: false, isError: false },
+  rules: { data: [] as Rule[], isLoading: false, isError: false },
 }))
 
 vi.mock('@/hooks/useQueries', async () => {
@@ -22,6 +23,7 @@ vi.mock('@/hooks/useQueries', async () => {
     useTransactions: () => state.transactions,
     useBudgets: () => state.budgets,
     useCategories: () => state.categories,
+    useRules: () => state.rules,
   }
 })
 
@@ -87,6 +89,7 @@ describe('DashboardPage', () => {
     state.transactions = { data: [], isLoading: false, isError: false }
     state.budgets = { data: [], isLoading: false, isError: false }
     state.categories = { data: [], isLoading: false, isError: false }
+    state.rules = { data: [], isLoading: false, isError: false }
     useQuickActionStore.getState().closeQuickAction()
     useAgentStore.getState().reset()
   })
@@ -736,5 +739,87 @@ describe('DashboardPage', () => {
     expect(screen.queryByText(/de tu ritmo/)).not.toBeInTheDocument()
     const slider = screen.getByRole('slider', { name: 'Día del mes' })
     expect(slider).toHaveClass('w-full')
+  })
+
+  it('77-carbon B2/M1/M6: routes incomes to income tab, questions with amounts to assistant, applies rules, has focus-within ring, and omits empty aside', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const food = makeCategory('cat-food', 'Comida', 'expense', 'orange')
+    const superCat = makeCategory('cat-super', 'Súper', 'expense', 'green')
+    const salary = makeCategory('cat-salary', 'Nómina', 'income', 'green')
+    state.categories.data = [food, superCat, salary]
+    state.rules.data = [
+      {
+        id: 'rule-1',
+        field: 'description',
+        operator: 'contains',
+        value: 'oxxo',
+        categoryId: 'cat-super',
+        priority: 1,
+        isActive: true,
+      },
+    ]
+    renderPage()
+
+    const input = screen.getByRole('textbox', { name: 'Registrar o buscar' })
+    expect(input.closest('form')).toHaveClass('focus-within:ring-2')
+
+    // Income phrase opens CaptureSheet in income mode (not expense!)
+    await user.type(input, 'recibí 15000 nómina hoy')
+    await user.click(screen.getByRole('button', { name: 'Guardar en Nómina' }))
+    expect(useQuickActionStore.getState()).toMatchObject({
+      isOpen: true,
+      action: 'income',
+      initialText: 'recibí 15000 nómina hoy',
+    })
+    useQuickActionStore.getState().closeQuickAction()
+
+    // Question with number routes to assistant (not CaptureSheet!)
+    await user.type(input, '¿gasté más de 500 en comida?')
+    await user.click(screen.getByRole('button', { name: 'Preguntar' }))
+    expect(useQuickActionStore.getState().isOpen).toBe(false)
+    expect(useAgentStore.getState()).toMatchObject({
+      open: true,
+      draft: '¿gasté más de 500 en comida?',
+    })
+    useAgentStore.getState().reset()
+
+    // Comparison query without question mark also routes to assistant
+    await user.type(input, 'más de 500')
+    await user.click(screen.getByRole('button', { name: 'Preguntar' }))
+    expect(useQuickActionStore.getState().isOpen).toBe(false)
+    expect(useAgentStore.getState().draft).toBe('más de 500')
+    useAgentStore.getState().reset()
+
+    // User rules apply to quick capture label
+    await user.type(input, '120 oxxo')
+    expect(screen.getByRole('button', { name: 'Guardar en Súper' })).toBeInTheDocument()
+  })
+
+  it('77-carbon M2 & M6: keeps slider DOM value synced on pointer clicks and omits empty aside without accounts', () => {
+    state.accounts.data = []
+    const { container } = renderPage('categories')
+    expect(container.querySelector('aside')).toBeNull()
+
+    const { unmount } = renderPage('days')
+    const sliders = screen.getAllByRole('slider', { name: 'Día del mes' })
+    const slider = sliders[sliders.length - 1] as HTMLInputElement
+    vi.spyOn(slider, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      width: 310,
+      top: 0,
+      right: 310,
+      bottom: 200,
+      height: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    })
+
+    // Today is 20/31. Click day 5 (x=45 -> floor(45/310 * 31) + 1 = 5), simulate browser setting wrong native value before pointerUp
+    fireEvent.pointerDown(slider, { clientX: 45, pointerId: 1 })
+    fireEvent.change(slider, { target: { value: '3' } })
+    fireEvent.pointerUp(slider, { clientX: 45, pointerId: 1 })
+    expect(slider.value).toBe('5')
+    unmount()
   })
 })

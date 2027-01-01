@@ -48,4 +48,11 @@ describe('Button', () => {
       'min-w-[44px]',
     )
   })
+
+  it('uses inverse foreground token on destructive variant for AA contrast in light and dark themes', () => {
+    render(<Button variant="destructive">Eliminar</Button>)
+    const btn = screen.getByRole('button', { name: 'Eliminar' })
+    expect(btn).toHaveClass('bg-[var(--neg)]', 'text-[var(--inv)]')
+    expect(btn).not.toHaveClass('text-white')
+  })
 })

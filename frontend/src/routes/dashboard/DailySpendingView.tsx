@@ -292,6 +292,8 @@ export function DailySpendingView({
     if (rect.width <= 0) return
     const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
     const nextDay = Math.min(clampedMaxDay, Math.max(1, Math.floor(ratio * daysInMonth) + 1))
+    // Keep native range input DOM value synced with the bar-mapped day even when React state is unchanged.
+    event.currentTarget.value = String(nextDay)
     onSelectDay(nextDay)
   }
 
@@ -435,7 +437,11 @@ export function DailySpendingView({
           aria-label="Día del mes"
           aria-valuetext={`${dayHeading}, gasto del día ${formatMoney(dayExpenseTotal)}`}
           onChange={(event) => {
-            if (!draggingRef.current) onSelectDay(Number(event.target.value))
+            if (draggingRef.current) {
+              event.currentTarget.value = String(clampedSelectedDay)
+              return
+            }
+            onSelectDay(Number(event.target.value))
           }}
           onPointerDown={(event) => {
             draggingRef.current = true
@@ -449,11 +455,13 @@ export function DailySpendingView({
           onPointerMove={(event) => {
             if (draggingRef.current) scrubFromPointer(event)
           }}
-          onPointerUp={() => {
+          onPointerUp={(event) => {
             draggingRef.current = false
+            event.currentTarget.value = String(clampedSelectedDay)
           }}
-          onPointerCancel={() => {
+          onPointerCancel={(event) => {
             draggingRef.current = false
+            event.currentTarget.value = String(clampedSelectedDay)
           }}
           className="absolute inset-0 m-0 h-full w-full cursor-ew-resize opacity-0"
           style={{

@@ -10,6 +10,7 @@ import {
   useAccounts,
   useBudgets,
   useCategories,
+  useRules,
   useTransactions,
 } from '@/hooks/useQueries'
 import {
@@ -20,11 +21,11 @@ import {
 import { accountCardBackground } from '@/lib/colors'
 import { capitalizeFirst, today } from '@/lib/date'
 import { formatMoney, formatMoneyWhole } from '@/lib/format'
-import { parseCaptureText } from '@/lib/local-parser'
+import { normalizeText, parseCaptureText } from '@/lib/local-parser'
 import { cn } from '@/lib/utils'
 import { useAgentStore } from '@/stores/agent'
 import { useQuickActionStore } from '@/stores/quickAction'
-import type { Account, Budget, Category, Cents, Transaction } from '@/types'
+import type { Account, Budget, Category, Cents, Rule, Transaction } from '@/types'
 import { CalendarView } from './CalendarView'
 import { CategoryMosaicView, type MosaicCategoryItem } from './CategoryMosaicView'
 import {
@@ -41,6 +42,59 @@ const EMPTY_ACCOUNTS: Account[] = []
 const EMPTY_TRANSACTIONS: Transaction[] = []
 const EMPTY_BUDGETS: Budget[] = []
 const EMPTY_CATEGORIES: Category[] = []
+const EMPTY_RULES: Rule[] = []
+
+type QuickInputKind = 'question' | 'expense' | 'income' | 'transfer'
+
+function classifyQuickInput(raw: string, categories: readonly Category[]): QuickInputKind {
+  const trimmed = raw.trim()
+  if (!trimmed) return 'question'
+  if (trimmed.includes('?') || trimmed.includes('¿')) return 'question'
+
+  const norm = normalizeText(trimmed)
+  if (
+    /^(?:cuant[oa]s?|cual(?:es)?|como|donde|cuando|que|quien|por\s+que|busca|muestra|dime|lista|resume|resumen|compara)\b/.test(
+      norm,
+    ) ||
+    /\b(?:mas\s+de|menos\s+de|mayor(?:es)?\s+(?:a|que)|menor(?:es)?\s+(?:a|que)|arriba\s+de|abajo\s+de)\b/.test(
+      norm,
+    )
+  ) {
+    return 'question'
+  }
+
+  if (/^(?:transferi|traspase|movi|transferencia|traspaso)\b/.test(norm)) {
+    return 'transfer'
+  }
+
+  if (/^(?:gaste|pague|compre)\b/.test(norm)) {
+    return 'expense'
+  }
+
+  if (
+    /^(?:recibi|cobre|ingrese|gane|me\s+pagaron|me\s+depositaron|deposito|reembolso)\b/.test(
+      norm,
+    ) ||
+    /\b(?:nomina|sueldo|salario|aguinaldo|reembolso|dividendo|dividendos|rendimiento|rendimientos)\b/.test(
+      norm,
+    )
+  ) {
+    return 'income'
+  }
+
+  for (const cat of categories) {
+    if (cat.kind !== 'income') continue
+    const normCat = normalizeText(cat.name)
+    if (
+      normCat.length >= 3 &&
+      new RegExp(`\\b${normCat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(norm)
+    ) {
+      return 'income'
+    }
+  }
+
+  return 'expense'
+}
 
 const VIEW_OPTIONS = [
   { value: 'days' as const, label: 'Por día' },
@@ -139,6 +193,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
   const transactionsQ = useTransactions()
   const budgetsQ = useBudgets()
   const categoriesQ = useCategories()
+  const rulesQ = useRules()
 
   const todayIso = today()
   const baseDate = useMemo(() => parseLocalDate(todayIso), [todayIso])
@@ -159,6 +214,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
   const transactions = transactionsQ.data ?? EMPTY_TRANSACTIONS
   const budgets = budgetsQ.data ?? EMPTY_BUDGETS
   const categories = categoriesQ.data ?? EMPTY_CATEGORIES
+  const rules = rulesQ.data ?? EMPTY_RULES
 
   const categoryMap = useMemo(
     () => new Map(categories.map((category) => [category.id, category])),
@@ -424,34 +480,51 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
   )
 
   const trimmedQuickInput = quickInput.trim()
+  const quickInputKind = useMemo(
+    () => (trimmedQuickInput ? classifyQuickInput(trimmedQuickInput, categories) : 'question'),
+    [trimmedQuickInput, categories],
+  )
   const parsedQuickInput = useMemo(() => {
-    if (!trimmedQuickInput) return null
+    if (!trimmedQuickInput || quickInputKind === 'question') return null
     return parseCaptureText(trimmedQuickInput, {
       accounts,
       categories,
+      rules,
       transactions,
-      kind: 'expense',
+      kind: quickInputKind === 'income' ? 'income' : 'expense',
       referenceDate: todayIso,
     })
-  }, [trimmedQuickInput, accounts, categories, transactions, todayIso])
+  }, [trimmedQuickInput, quickInputKind, accounts, categories, rules, transactions, todayIso])
 
   const quickMatchedCategory = parsedQuickInput?.categoryId
     ? categoryMap.get(parsedQuickInput.categoryId)
     : undefined
-  const quickHasAmount = Boolean(parsedQuickInput?.amountCents && parsedQuickInput.amountCents > 0)
+  const quickHasAmount =
+    quickInputKind !== 'question' &&
+    Boolean(parsedQuickInput?.amountCents && parsedQuickInput.amountCents > 0)
   const quickActionLabel = !trimmedQuickInput
     ? 'Guardar'
     : quickHasAmount
-      ? quickMatchedCategory
-        ? `Guardar en ${quickMatchedCategory.name}`
-        : 'Registrar'
+      ? quickInputKind === 'transfer'
+        ? 'Mover dinero'
+        : quickMatchedCategory
+          ? `Guardar en ${quickMatchedCategory.name}`
+          : quickInputKind === 'income'
+            ? 'Registrar ingreso'
+            : 'Registrar'
       : 'Preguntar'
 
   const handleQuickSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!trimmedQuickInput) return
     if (quickHasAmount) {
-      useQuickActionStore.getState().openQuickAction('movement', undefined, trimmedQuickInput)
+      const actionType =
+        quickInputKind === 'income'
+          ? 'income'
+          : quickInputKind === 'transfer'
+            ? 'transfer'
+            : 'movement'
+      useQuickActionStore.getState().openQuickAction(actionType, undefined, trimmedQuickInput)
     } else {
       useAgentStore.getState().openWithDraft(trimmedQuickInput)
     }
@@ -525,6 +598,9 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
   }
 
   const calendarMonthDate = new Date(monthCtx.year, monthCtx.month, monthCtx.todayDayInMonth ?? 1)
+  const showReceiptAside = !monthCtx.isFutureMonth && primaryView === 'days'
+  const showAccountsAside = activeAccountCards.length > 0
+  const showRightAside = !calendarOpen && (showReceiptAside || showAccountsAside)
 
   return (
     <div
@@ -540,7 +616,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
         {!calendarOpen && (
           <form
             onSubmit={handleQuickSubmit}
-            className="hidden h-[60px] items-center gap-3 rounded-[30px] bg-[var(--surf)] pl-[22px] pr-2 lg:flex"
+            className="hidden h-[60px] items-center gap-3 rounded-[30px] bg-[var(--surf)] pl-[22px] pr-2 focus-within:ring-2 focus-within:ring-[var(--fg)] focus-within:ring-offset-2 focus-within:ring-offset-[var(--bg)] lg:flex"
           >
             <input
               type="text"
@@ -698,9 +774,14 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
       </div>
 
       {/* Right Column on Desktop (stacked below on mobile): Day Receipt + Accounts */}
-      {!calendarOpen && (
-        <aside className="mt-3 space-y-5 lg:sticky lg:top-5 lg:mt-0">
-          {!monthCtx.isFutureMonth && primaryView === 'days' && (
+      {showRightAside && (
+        <aside
+          className={cn(
+            'mt-3 space-y-5 lg:sticky lg:top-5 lg:mt-0',
+            !showReceiptAside && 'hidden lg:block',
+          )}
+        >
+          {showReceiptAside && (
             <DayReceiptCard
               year={monthCtx.year}
               month={monthCtx.month}
@@ -716,7 +797,7 @@ export default function DashboardPage({ initialView = 'days' }: DashboardPagePro
             />
           )}
 
-          {activeAccountCards.length > 0 && (
+          {showAccountsAside && (
             <section aria-label="Resumen de cuentas" className="hidden lg:block">
               <h2 className="mb-2.5 text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
                 Cuentas

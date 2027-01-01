@@ -168,8 +168,10 @@ export function FilterBar({
         ))}
       </div>
 
-      {/* Month selector — active when not doing a global search */}
-      {!hasSearch && <MonthSelector value={filters.month} onChange={filters.setMonth} />}
+      {/* Month selector — active whenever no search chips override the month filter */}
+      {!(hasSearch && activeChips.length > 0) && (
+        <MonthSelector value={filters.month} onChange={filters.setMonth} />
+      )}
 
       {/* Advanced filters sheet: preserves account, category & type (incl. transfers) */}
       <Sheet

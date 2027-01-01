@@ -384,4 +384,64 @@ describe('FabChat', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Esta propuesta expiró. Pídelo de nuevo.')
     expect(screen.getByRole('button', { name: 'Registrar' })).toBeDisabled()
   })
+
+  it('77-carbon M3: renders a single alert for an expired uncertain proposal and blocks late clicks after expiry', async () => {
+    const sendSpy = vi.fn().mockResolvedValue(undefined)
+    const now = Date.now()
+    useAgentStore.setState({
+      send: sendSpy,
+      turns: [
+        {
+          id: 'a-exp-uncertain',
+          role: 'assistant',
+          content: '¿Confirmas Pizza?',
+          status: 'done',
+          proposal: {
+            toolName: 'create_transaction',
+            token: 'tok-exp-u',
+            resolution: 'uncertain',
+            data: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+          },
+        },
+      ],
+      pendingConfirmation: {
+        toolName: 'create_transaction',
+        token: 'tok-exp-u',
+        expiresAt: new Date(now - 1_000),
+        proposal: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+      },
+    })
+
+    const { rerender } = renderWithProviders()
+
+    const alerts = screen.getAllByRole('alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toHaveTextContent(/expiró y no sabemos si se registró/i)
+    expect(screen.getByRole('button', { name: 'Reintentar' })).toBeDisabled()
+
+    // Simulate click arriving after expiry before setTimeout fired
+    const futureExpiry = new Date(Date.now() + 500)
+    act(() => {
+      useAgentStore.setState({
+        pendingConfirmation: {
+          toolName: 'create_transaction',
+          token: 'tok-exp-u',
+          expiresAt: futureExpiry,
+          proposal: { type: 'expense', amountCents: 18_000, description: 'Pizza' },
+        },
+      })
+    })
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <FabChat />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(futureExpiry.getTime() + 100)
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }))
+    expect(sendSpy).not.toHaveBeenCalled()
+    nowSpy.mockRestore()
+  })
 })

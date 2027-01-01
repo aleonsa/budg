@@ -370,7 +370,7 @@ function AccountFormBody({
               className="flex h-11 w-11 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--fg)]"
             >
               <span
-                className="block h-[26px] w-[26px] rounded-full border border-black/15 transition-shadow dark:border-white/25"
+                className="block h-[26px] w-[26px] rounded-full border border-[var(--line)] transition-shadow"
                 style={{
                   background: swatch.bg,
                   boxShadow: active ? '0 0 0 3px var(--surf), 0 0 0 5px var(--fg)' : 'none',

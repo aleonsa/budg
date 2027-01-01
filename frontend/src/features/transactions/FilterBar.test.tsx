@@ -121,6 +121,14 @@ describe('FilterBar', () => {
     expect(useTransactionFilters.getState().month).toBe('2026-01')
   })
 
+  it('77-carbon M4: keeps MonthSelector visible when search produces no active chips', () => {
+    useTransactionFilters.setState({ month: '2026-01', search: 'de' })
+    render(<FilterBar categories={categories} accounts={accounts} activeChips={[]} />)
+
+    expect(screen.getByText('Enero de 2026')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mes anterior' })).toBeInTheDocument()
+  })
+
   it('selects type, account, and expense-category filters from sheet, then clears their chips', async () => {
     resetFilters()
     const user = userEvent.setup()
