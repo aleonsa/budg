@@ -347,9 +347,9 @@ describe('StatsPage', () => {
       name: 'Gastos por categoría',
     }).parentElement!
     expect(within(expenseSection).getByText('Comida')).toBeInTheDocument()
-    expect(within(expenseSection).getByText('67%')).toBeInTheDocument()
+    expect(within(expenseSection).getByText('63%')).toBeInTheDocument()
     expect(within(expenseSection).getByText('Renta')).toBeInTheDocument()
-    expect(within(expenseSection).getByText('33%')).toBeInTheDocument()
+    expect(within(expenseSection).getByText('31%')).toBeInTheDocument()
     expect(
       within(expenseSection).getByRole('progressbar', {
         name: 'Participación de Comida en gastos por categoría',
@@ -834,5 +834,33 @@ describe('StatsPage', () => {
   it('hides the yields section without yield accounts', () => {
     renderPage()
     expect(screen.queryByRole('heading', { name: 'Rendimientos' })).not.toBeInTheDocument()
+  })
+
+  it('B5: displays exact category amounts on mobile and divides category percentages by total including uncategorized', () => {
+    setQueries({
+      transactionData: [
+        tx('inc-cat', { type: 'income', amount: 50_000, categoryId: 'salary', date: '2026-07-10' }),
+        tx('inc-uncat', { type: 'income', amount: 50_000, categoryId: null, date: '2026-07-11' }),
+        tx('exp-cat', { type: 'expense', amount: 30_000, categoryId: 'food', date: '2026-07-12' }),
+        tx('exp-uncat', { type: 'expense', amount: 30_000, categoryId: null, date: '2026-07-13' }),
+      ],
+    })
+    renderPage()
+
+    const incomeSection = screen.getByRole('heading', {
+      name: 'Ingresos por categoría',
+    }).parentElement!
+    expect(within(incomeSection).getAllByText('$500.00')).toHaveLength(2)
+    expect(within(incomeSection).getAllByText('$500.00')[0]).not.toHaveClass('hidden')
+    expect(within(incomeSection).getByText('Sin categoría')).toBeInTheDocument()
+    expect(within(incomeSection).getAllByText('50%')).toHaveLength(2)
+
+    const expenseSection = screen.getByRole('heading', {
+      name: 'Gastos por categoría',
+    }).parentElement!
+    expect(within(expenseSection).getAllByText('$300.00')).toHaveLength(2)
+    expect(within(expenseSection).getAllByText('$300.00')[0]).not.toHaveClass('hidden')
+    expect(within(expenseSection).getByText('Sin categoría')).toBeInTheDocument()
+    expect(within(expenseSection).getAllByText('50%')).toHaveLength(2)
   })
 })

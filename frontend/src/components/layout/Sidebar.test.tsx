@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, describe, expect, it } from 'vitest'
+import { useAgentStore } from '@/stores/agent'
 import { useAuth } from '@/stores/auth'
 import { Sidebar } from './Sidebar'
 
@@ -19,7 +20,10 @@ function renderSidebar(path = '/transactions') {
 }
 
 describe('Sidebar', () => {
-  afterEach(() => useAuth.setState({ status: 'unauthenticated', user: null, error: null }))
+  afterEach(() => {
+    useAuth.setState({ status: 'unauthenticated', user: null, error: null })
+    useAgentStore.getState().setOpen(false)
+  })
 
   it('marks the current destination and navigates among primary routes', async () => {
     const user = userEvent.setup()
@@ -102,5 +106,17 @@ describe('Sidebar', () => {
 
     expect(screen.getAllByText('Invitado')).toHaveLength(2)
     expect(screen.getAllByText('sesión no iniciada')).toHaveLength(2)
+  })
+
+  it('toggles the assistant panel from Habla con budg', async () => {
+    const user = userEvent.setup()
+    renderSidebar()
+
+    const chatButton = screen.getByRole('button', { name: 'Habla con budg' })
+    expect(chatButton).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(chatButton)
+    expect(useAgentStore.getState().open).toBe(true)
+    expect(chatButton).toHaveAttribute('aria-expanded', 'true')
   })
 })

@@ -1,5 +1,7 @@
 import { render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useAgentStore } from '@/stores/agent'
 import { Header, PageSection, SectionTitle } from './Header'
 
 vi.mock('./MobileUserMenu', () => ({
@@ -7,6 +9,10 @@ vi.mock('./MobileUserMenu', () => ({
 }))
 
 describe('Header', () => {
+  afterEach(() => {
+    useAgentStore.getState().setOpen(false)
+  })
+
   it('shows page context, action, and account access by default', () => {
     render(
       <Header title="Movimientos" subtitle="Julio de 2026" action={<button>Agregar</button>} />,
@@ -23,6 +29,18 @@ describe('Header', () => {
 
     expect(screen.getByRole('heading', { name: 'Acceso' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mobile account' })).not.toBeInTheDocument()
+  })
+
+  it('shows the Habla con budg trigger when showAssistant is enabled', async () => {
+    const user = userEvent.setup()
+    render(<Header title="Inicio financiero" showAssistant />)
+
+    const button = screen.getByRole('button', { name: 'Habla con budg' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(button)
+    expect(useAgentStore.getState().open).toBe(true)
+    expect(button).toHaveAttribute('aria-expanded', 'true')
   })
 })
 

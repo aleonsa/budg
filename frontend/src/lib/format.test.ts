@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { centsToInput, formatMoney, formatMoneyCompact, toCents } from './format'
+import {
+  centsToInput,
+  formatMoney,
+  formatMoneyCompact,
+  formatMoneyWhole,
+  splitMoneyParts,
+  toCents,
+} from './format'
 
 describe('money formatting', () => {
   it('formats MXN and USD cents without losing precision', () => {
@@ -28,5 +35,17 @@ describe('money formatting', () => {
 
   it('converts cents to fixed decimal input', () => {
     expect(centsToInput(1_999)).toBe('19.99')
+  })
+
+  it('formats rounded whole currency amounts', () => {
+    expect(formatMoneyWhole(388_840)).toBe('$3,888')
+    expect(formatMoneyWhole(388_850)).toBe('$3,889')
+    expect(formatMoneyWhole(-12_500, 'USD')).toBe('-US$125')
+    expect(formatMoneyWhole(-40)).toBe('$0')
+  })
+
+  it('splits formatted currency into integer and decimal parts', () => {
+    expect(splitMoneyParts(1_030_260)).toEqual({ integer: '$10,302', decimal: '.60' })
+    expect(splitMoneyParts(0)).toEqual({ integer: '$0', decimal: '.00' })
   })
 })

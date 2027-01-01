@@ -13,9 +13,12 @@ import {
   Settings,
   LogOut,
   Car,
+  MessageCircle,
 } from 'lucide-react'
+import { BudgLogo } from '@/components/common/BudgLogo'
 import { apiBaseUrl } from '@/lib/api/backend'
 import { cn } from '@/lib/utils'
+import { useAgentStore } from '@/stores/agent'
 import { useAuth } from '@/stores/auth'
 
 interface NavItem {
@@ -25,17 +28,20 @@ interface NavItem {
   secondary?: boolean
 }
 
-const NAV_ITEMS: NavItem[] = [
+const PRIMARY_ITEMS: NavItem[] = [
   { to: '/', label: 'Inicio', icon: LayoutDashboard },
   { to: '/transactions', label: 'Movimientos', icon: ArrowLeftRight },
   { to: '/accounts', label: 'Cuentas', icon: CreditCard },
   { to: '/budgets', label: 'Presupuestos', icon: Wallet },
   { to: '/goals', label: 'Metas', icon: Target },
+  { to: '/subscriptions', label: 'Suscripciones', icon: Repeat2 },
   { to: '/loans', label: 'Préstamos', icon: Car },
+  { to: '/stats', label: 'Estadísticas', icon: BarChart3 },
+]
+
+const SECONDARY_ITEMS: NavItem[] = [
   { to: '/categories', label: 'Categorías', icon: Tags, secondary: true },
   { to: '/rules', label: 'Reglas', icon: Zap, secondary: true },
-  { to: '/subscriptions', label: 'Suscripciones', icon: Repeat2, secondary: true },
-  { to: '/stats', label: 'Estadísticas', icon: BarChart3, secondary: true },
   { to: '/settings', label: 'Ajustes', icon: Settings, secondary: true },
 ]
 
@@ -46,6 +52,8 @@ export function Sidebar() {
   const navigate = useNavigate()
   const user = useAuth((s) => s.user)
   const signOut = useAuth((s) => s.signOut)
+  const chatOpen = useAgentStore((s) => s.open)
+  const toggleChat = useAgentStore((s) => s.toggle)
 
   const displayName = user?.name ?? 'Invitado'
   const displayEmail = user?.email ?? 'sesión no iniciada'
@@ -79,55 +87,91 @@ export function Sidebar() {
 
   return (
     <aside
-      className="fixed inset-y-0 left-0 z-40 hidden flex-col border-r border-border bg-[hsl(var(--sidebar-bg))] sm:flex"
+      className="fixed inset-y-0 left-0 z-40 hidden flex-col bg-[var(--nav)] text-[var(--fg)] sm:flex"
       style={{ width: 'var(--sidebar-width)' }}
     >
       {/* Logo / Brand */}
-      <div className="flex h-12 items-center border-b border-[hsl(var(--sidebar-border))] px-4">
-        <span className="text-[15px] font-semibold tracking-[-0.045em] text-foreground">budg</span>
+      <div className="flex items-center gap-2.5 px-5 pt-6 pb-4">
+        <BudgLogo size={34} decorative />
+        <span className="text-[17px] font-semibold tracking-[-0.04em] text-[var(--fg)]">budg</span>
       </div>
 
       {/* Nav */}
-      <nav className="flex flex-1 flex-col gap-0.5 px-2 py-2.5">
-        {NAV_ITEMS.map((item, idx) => (
-          <div key={item.to}>
-            {item.secondary && idx === NAV_ITEMS.findIndex((i) => i.secondary) && (
-              <div className="mx-2 my-2 border-t border-[hsl(var(--sidebar-border))]" />
+      <nav
+        aria-label="Menú lateral"
+        className="flex flex-1 flex-col gap-1 overflow-y-auto px-3.5 py-1"
+      >
+        {PRIMARY_ITEMS.map((item) => (
+          <NavLink
+            key={item.to}
+            to={item.to}
+            end={item.to === '/'}
+            className={({ isActive }) =>
+              cn(
+                'flex min-h-[44px] items-center gap-3 rounded-[14px] px-3.5 text-[14px] font-medium transition-colors',
+                isActive
+                  ? 'bg-[var(--ctrl)] text-[var(--fg)]'
+                  : 'text-[var(--mut)] hover:bg-[var(--ctrl)]/60 hover:text-[var(--fg)]',
+              )
+            }
+          >
+            <item.icon className="h-[19px] w-[19px] shrink-0" strokeWidth={1.9} />
+            <span className="truncate">{item.label}</span>
+          </NavLink>
+        ))}
+
+        <div className="mt-auto space-y-1 pt-3">
+          <button
+            type="button"
+            onClick={(event) => toggleChat(event.currentTarget)}
+            aria-controls="budg-agent-dialog"
+            aria-expanded={chatOpen}
+            className={cn(
+              'flex min-h-[44px] w-full items-center gap-3 rounded-[14px] px-3.5 text-left text-[14px] font-medium transition-colors',
+              chatOpen
+                ? 'bg-[var(--fg)] text-[var(--inv)]'
+                : 'text-[var(--mut)] hover:bg-[var(--ctrl)]/60 hover:text-[var(--fg)]',
             )}
+          >
+            <MessageCircle className="h-[19px] w-[19px] shrink-0" strokeWidth={1.9} />
+            <span className="truncate">Habla con budg</span>
+          </button>
+
+          {SECONDARY_ITEMS.map((item) => (
             <NavLink
+              key={item.to}
               to={item.to}
-              end={item.to === '/'}
               className={({ isActive }) =>
                 cn(
-                  'flex h-8 items-center gap-2.5 rounded-[7px] px-2.5 text-[13px] transition-colors',
+                  'flex min-h-[44px] items-center gap-3 rounded-[14px] px-3.5 text-[14px] font-medium transition-colors',
                   isActive
-                    ? 'bg-[hsl(var(--sidebar-accent))] font-medium text-[hsl(var(--sidebar-accent-foreground))]'
-                    : 'text-[hsl(var(--sidebar-foreground))] opacity-65 hover:bg-[hsl(var(--sidebar-accent))] hover:opacity-100',
+                    ? 'bg-[var(--ctrl)] text-[var(--fg)]'
+                    : 'text-[var(--mut)] hover:bg-[var(--ctrl)]/60 hover:text-[var(--fg)]',
                 )
               }
             >
-              <item.icon className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
-              {item.label}
+              <item.icon className="h-[19px] w-[19px] shrink-0" strokeWidth={1.9} />
+              <span className="truncate">{item.label}</span>
             </NavLink>
-          </div>
-        ))}
+          ))}
+        </div>
       </nav>
 
       {/* User menu */}
-      <div ref={userMenuRef} className="relative border-t border-[hsl(var(--sidebar-border))] p-2">
+      <div ref={userMenuRef} className="relative border-t border-[var(--line)]/60 p-2.5">
         {isUserMenuOpen && (
-          <div className="absolute bottom-[3.75rem] left-2 right-2 rounded-[10px] border border-border bg-card p-3 text-card-foreground shadow-[0_8px_24px_rgba(0,0,0,0.08)]">
+          <div className="absolute bottom-[4.25rem] left-2.5 right-2.5 rounded-2xl border border-[var(--line)] bg-[var(--surf)] p-3 text-[var(--fg)] shadow-[0_8px_24px_var(--sh)]">
             <div className="flex items-start gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary text-sm font-semibold text-primary-foreground">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[var(--fg)] text-sm font-semibold text-[var(--inv)]">
                 {initial}
               </div>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{displayName}</p>
-                <p className="truncate text-xs text-muted-foreground">{displayEmail}</p>
+                <p className="truncate text-xs text-[var(--mut)]">{displayEmail}</p>
               </div>
             </div>
 
-            <div className="mt-3 rounded-md bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
+            <div className="mt-3 rounded-lg bg-[var(--ctrl)] px-2.5 py-1.5 text-xs text-[var(--mut)]">
               Producción · {apiBaseUrl || 'mismo origen'}
             </div>
 
@@ -135,7 +179,7 @@ export function Sidebar() {
               <Link
                 to="/settings"
                 onClick={() => setIsUserMenuOpen(false)}
-                className="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="flex min-h-[40px] items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--mut)] hover:bg-[var(--ctrl)] hover:text-[var(--fg)]"
               >
                 <Settings className="h-3.5 w-3.5" />
                 Ajustes
@@ -143,7 +187,7 @@ export function Sidebar() {
               <button
                 type="button"
                 onClick={handleSignOut}
-                className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="flex min-h-[40px] w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-[var(--mut)] hover:bg-[var(--ctrl)] hover:text-[var(--fg)]"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 Cerrar sesión
@@ -155,17 +199,15 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => setIsUserMenuOpen((open) => !open)}
-          className="flex w-full items-center gap-2.5 rounded-[7px] px-2 py-1.5 text-left hover:bg-[hsl(var(--sidebar-accent))]"
+          className="flex min-h-[44px] w-full items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--ctrl)]"
           aria-expanded={isUserMenuOpen}
         >
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-semibold text-primary-foreground">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--fg)] text-xs font-semibold text-[var(--inv)]">
             {initial}
           </div>
           <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-medium text-[hsl(var(--sidebar-foreground))]">
-              {displayName}
-            </p>
-            <p className="truncate text-[11px] text-muted-foreground">{displayEmail}</p>
+            <p className="truncate text-sm font-medium text-[var(--fg)]">{displayName}</p>
+            <p className="truncate text-[11px] text-[var(--mut)]">{displayEmail}</p>
           </div>
         </button>
       </div>

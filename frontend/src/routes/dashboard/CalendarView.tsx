@@ -43,6 +43,9 @@ export interface CalendarViewProps {
   transactions: Transaction[]
   categories: Map<string, Category>
   initialDate?: Date
+  /** Optional controlled month synced with parent (e.g. Inicio month selector). */
+  monthDate?: Date
+  onMonthChange?: (date: Date) => void
   onAddTransactionForDate?: (dateStr: string, type?: TransactionType) => void
 }
 
@@ -50,11 +53,16 @@ export function CalendarView({
   transactions,
   categories,
   initialDate,
+  monthDate,
+  onMonthChange,
   onAddTransactionForDate,
 }: CalendarViewProps) {
-  const [currentDate, setCurrentDate] = useState(() => initialDate ?? new Date())
+  const [uncontrolledDate, setUncontrolledDate] = useState(
+    () => monthDate ?? initialDate ?? new Date(),
+  )
+  const currentDate = monthDate ?? uncontrolledDate
   const [selectedDate, setSelectedDate] = useState<string>(() => {
-    const init = initialDate ?? new Date()
+    const init = monthDate ?? initialDate ?? new Date()
     return toLocalDateStr(init.getFullYear(), init.getMonth(), init.getDate())
   })
 
@@ -64,12 +72,17 @@ export function CalendarView({
   const monthLabel = formatMonthLabel(currentDate)
 
   // Navigate months
+  const updateMonth = (next: Date) => {
+    if (onMonthChange) onMonthChange(next)
+    else setUncontrolledDate(next)
+  }
+
   const handlePrevMonth = () => {
-    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() - 1, 1))
+    updateMonth(new Date(year, month - 1, 1))
   }
 
   const handleNextMonth = () => {
-    setCurrentDate((prev) => new Date(prev.getFullYear(), prev.getMonth() + 1, 1))
+    updateMonth(new Date(year, month + 1, 1))
   }
 
   // Days calculations for calendar grid
@@ -158,114 +171,109 @@ export function CalendarView({
   const selectedDayTxs = selectedDayData?.txs ?? []
 
   return (
-    <div className="space-y-3">
-      {/* 1. Month Navigator Header */}
-      <Card className="p-2.5">
+    <div className="space-y-2.5">
+      {/* 1. Compact Month Navigator + Metrics Summary in a single surface card */}
+      <Card className="rounded-[20px] border-0 bg-[var(--surf)] p-2.5 sm:p-3">
         <div className="flex items-center justify-between gap-2">
           <Button
             variant="ghost"
             size="icon"
-            className="h-9 w-9 rounded-lg border border-border bg-background"
+            className="h-11 w-11 rounded-full bg-[var(--ctrl)] text-[var(--fg)] hover:bg-[var(--seg)]"
             onClick={handlePrevMonth}
             aria-label="Mes anterior"
           >
             <ChevronLeft className="h-4 w-4" />
           </Button>
 
-          <div className="flex items-center gap-2 font-semibold text-foreground text-sm capitalize">
-            <CalendarIcon className="h-4 w-4 text-[hsl(var(--color-green))]" />
+          <div className="flex items-center gap-1.5 text-sm font-semibold capitalize text-[var(--fg)]">
+            <CalendarIcon className="h-4 w-4 text-[var(--pos)]" aria-hidden="true" />
             <span>{monthLabel}</span>
           </div>
 
           <Button
             variant="ghost"
             size="icon"
-            className="h-9 w-9 rounded-lg border border-border bg-background"
+            className="h-11 w-11 rounded-full bg-[var(--ctrl)] text-[var(--fg)] hover:bg-[var(--seg)]"
             onClick={handleNextMonth}
             aria-label="Mes siguiente"
           >
             <ChevronRight className="h-4 w-4" />
           </Button>
         </div>
-      </Card>
 
-      {/* 2. Metrics Summary Card */}
-      <Card className="p-3.5 space-y-3">
-        {/* Top row: Gastos, Ingresos, Ahorro */}
-        <div className="grid grid-cols-3 gap-2 text-center divide-x divide-border/60">
-          <div className="px-1">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+        {/* Top metrics row: Gastos, Ingresos, Ahorro */}
+        <div className="mt-2 grid grid-cols-3 gap-1 border-t border-[var(--line)]/60 pt-2 text-center divide-x divide-[var(--line)]/60">
+          <div className="min-w-0 px-1">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-[var(--mut)]">
               Gastos
             </p>
-            <p className="mt-1 text-xs sm:text-sm font-semibold tabular-nums text-[hsl(var(--color-red))] truncate">
+            <p className="mt-0.5 truncate text-xs font-semibold tabular-nums text-[var(--neg)] sm:text-sm">
               {formatMoney(-totals.expense)}
             </p>
           </div>
 
-          <div className="px-1">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          <div className="min-w-0 px-1">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-[var(--mut)]">
               Ingresos
             </p>
-            <p className="mt-1 text-xs sm:text-sm font-semibold tabular-nums text-[hsl(var(--color-green))] truncate">
+            <p className="mt-0.5 truncate text-xs font-semibold tabular-nums text-[var(--pos)] sm:text-sm">
               +{formatMoney(totals.income)}
             </p>
           </div>
 
-          <div className="px-1">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+          <div className="min-w-0 px-1">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-[var(--mut)]">
               Ahorro
             </p>
-            <p className="mt-1 text-xs sm:text-sm font-semibold tabular-nums text-[hsl(var(--color-purple))] truncate">
+            <p className="mt-0.5 truncate text-xs font-semibold tabular-nums text-[var(--ciri)] sm:text-sm">
               {formatMoney(totals.savings)}
             </p>
           </div>
         </div>
 
-        {/* Bottom row: Balance, Prom. diario */}
-        <div className="grid grid-cols-2 gap-2 pt-1 border-t border-border/60">
-          <div className="rounded-lg bg-muted/30 p-2.5 text-center">
-            <p className="text-[11px] font-medium text-muted-foreground">Balance</p>
-            <div className="mt-1 flex items-center justify-center gap-1">
-              <TrendingUp className="h-3.5 w-3.5 text-[hsl(var(--color-green))]" />
-              <p
+        {/* Bottom compact inline row: Balance, Prom. diario */}
+        <div className="mt-2 grid grid-cols-2 gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 rounded-xl bg-[var(--bg)] px-2.5 py-1.5">
+            <span className="text-[11px] font-medium text-[var(--mut)]">Balance</span>
+            <span className="flex min-w-0 items-center gap-1">
+              <TrendingUp className="h-3 w-3 shrink-0 text-[var(--pos)]" aria-hidden="true" />
+              <span
                 className={cn(
-                  'text-xs sm:text-sm font-semibold tabular-nums',
-                  totals.netBalance >= 0
-                    ? 'text-[hsl(var(--color-green))]'
-                    : 'text-[hsl(var(--color-red))]',
+                  'truncate text-xs font-semibold tabular-nums',
+                  totals.netBalance >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]',
                 )}
               >
                 {totals.netBalance >= 0 ? '+' : ''}
                 {formatMoney(totals.netBalance)}
-              </p>
-            </div>
+              </span>
+            </span>
           </div>
 
-          <div className="rounded-lg bg-muted/30 p-2.5 text-center">
-            <p className="text-[11px] font-medium text-muted-foreground">Prom. diario</p>
-            <p className="mt-1 text-xs sm:text-sm font-semibold tabular-nums text-[hsl(var(--color-red))]">
+          <div className="flex items-center justify-between gap-1.5 rounded-xl bg-[var(--bg)] px-2.5 py-1.5">
+            <span className="text-[11px] font-medium text-[var(--mut)]">Prom. diario</span>
+            <span className="truncate text-xs font-semibold tabular-nums text-[var(--neg)]">
               {formatMoney(-totals.dailyAvgExpense)}
-            </p>
+            </span>
           </div>
         </div>
       </Card>
 
-      {/* 3. Calendar Grid Card */}
-      <Card className="p-3 sm:p-4">
+      {/* 2. Compact Calendar Grid Card */}
+      <Card className="rounded-[20px] border-0 bg-[var(--surf)] p-2.5 sm:p-3.5">
         {/* Days of week header */}
-        <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+        <div className="mb-1 grid grid-cols-7 gap-0.5 text-center text-[10px] font-semibold uppercase tracking-wider text-[var(--mut)]">
           {WEEKDAYS.map((day) => (
-            <div key={day} className="py-1">
+            <div key={day} className="py-0.5">
               {day}
             </div>
           ))}
         </div>
 
-        {/* Calendar days grid */}
-        <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center">
+        {/* Calendar days grid — >=44px cells with tight internal vertical density */}
+        <div className="grid grid-cols-7 gap-0.5 text-center sm:gap-1">
           {/* Empty padding slots before 1st day of month */}
           {Array.from({ length: firstDayOfWeek }).map((_, idx) => (
-            <div key={`empty-${idx}`} className="h-12 sm:h-14" />
+            <div key={`empty-${idx}`} className="h-11 sm:h-12" />
           ))}
 
           {/* Month day slots */}
@@ -296,86 +304,80 @@ export function CalendarView({
                 type="button"
                 onClick={() => setSelectedDate(dateStr)}
                 className={cn(
-                  'flex flex-col items-center justify-between py-1 px-0.5 rounded-xl h-12 sm:h-14 transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+                  'relative flex h-11 flex-col items-center justify-center gap-0.5 rounded-xl px-0.5 py-0.5 transition-colors sm:h-12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--fg)]',
                   isSelected
-                    ? 'bg-muted/70 ring-1 ring-border'
-                    : 'hover:bg-muted/30 active:bg-muted/50',
+                    ? 'bg-[var(--ctrl)] ring-1 ring-[var(--line)]'
+                    : 'hover:bg-[var(--bg)] active:bg-[var(--ctrl)]',
                 )}
               >
                 {/* Day Number Circle */}
                 <span
                   className={cn(
-                    'text-xs font-medium w-6 h-6 flex items-center justify-center rounded-full transition-all',
+                    'flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-medium leading-none transition-all',
                     isSelected
-                      ? 'bg-[hsl(var(--color-green))] text-white font-semibold shadow-xs'
+                      ? 'bg-[var(--pos)] font-semibold text-[var(--inv)] shadow-xs'
                       : isHighestExpense
-                        ? 'border-2 border-[hsl(var(--color-red))] text-[hsl(var(--color-red))] font-semibold'
-                        : 'text-foreground',
+                        ? 'border-2 border-[var(--neg)] font-semibold text-[var(--neg)]'
+                        : 'text-[var(--fg)]',
                   )}
                 >
                   {dayNum}
                 </span>
 
                 {/* Sub-label Amount */}
-                {displayAmount > 0 ? (
+                {displayAmount > 0 && (
                   <span
                     className={cn(
-                      'text-[9px] sm:text-[10px] font-semibold tabular-nums truncate max-w-full leading-tight',
+                      'max-w-full truncate text-[9px] font-semibold leading-none tabular-nums sm:text-[10px]',
                       isHighestExpense
-                        ? 'text-[hsl(var(--color-red))]'
+                        ? 'text-[var(--neg)]'
                         : dayInfo?.expense
-                          ? 'text-muted-foreground'
+                          ? 'text-[var(--mut)]'
                           : dayInfo?.income
-                            ? 'text-[hsl(var(--color-green))]'
-                            : 'text-[hsl(var(--color-purple))]',
+                            ? 'text-[var(--pos)]'
+                            : 'text-[var(--ciri)]',
                     )}
                   >
                     {formatMoneyCompact(displayAmount)}
                   </span>
-                ) : (
-                  <span className="h-3" />
                 )}
 
-                {/* Category/Type colored underline indicators */}
-                <div className="flex items-center justify-center gap-0.5 h-1">
-                  {hasExpense && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[hsl(var(--color-red))]" />
-                  )}
-                  {hasIncome && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[hsl(var(--color-green))]" />
-                  )}
-                  {hasSavings && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-[hsl(var(--color-purple))]" />
-                  )}
-                </div>
+                {/* Category/Type colored dot indicators */}
+                {(hasExpense || hasIncome || hasSavings) && (
+                  <div className="flex h-1 items-center justify-center gap-0.5">
+                    {hasExpense && <span className="h-1 w-1 rounded-full bg-[var(--neg)]" />}
+                    {hasIncome && <span className="h-1 w-1 rounded-full bg-[var(--pos)]" />}
+                    {hasSavings && <span className="h-1 w-1 rounded-full bg-[var(--cirv)]" />}
+                  </div>
+                )}
               </button>
             )
           })}
         </div>
 
         {/* Legend at bottom of calendar card */}
-        <div className="mt-4 pt-3 border-t border-border/60 flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-[11px] text-muted-foreground">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[hsl(var(--color-red))]" />
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-t border-[var(--line)]/60 pt-2 text-[11px] text-[var(--mut)]">
+          <div className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[var(--neg)]" />
             <span>Gastos</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[hsl(var(--color-green))]" />
+          <div className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[var(--pos)]" />
             <span>Ingresos</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[hsl(var(--color-purple))]" />
+          <div className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-[var(--cirv)]" />
             <span>Ahorro</span>
           </div>
-          <div className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full border-2 border-[hsl(var(--color-red))]" />
+          <div className="flex items-center gap-1">
+            <span className="h-2.5 w-2.5 rounded-full border-2 border-[var(--neg)]" />
             <span>Mayor gasto</span>
           </div>
         </div>
       </Card>
 
-      {/* 4. Selected Day Movements Detail Card */}
-      <Card className="p-3.5 space-y-3">
+      {/* 3. Selected Day Movements Detail Card */}
+      <Card className="space-y-2.5 rounded-[20px] border-0 bg-[var(--surf)] p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <p className="text-sm font-semibold capitalize">{formatDayFullLabel(selectedDate)}</p>
@@ -388,7 +390,7 @@ export function CalendarView({
             <Button
               size="sm"
               variant="outline"
-              className="h-8 gap-1 text-xs"
+              className="min-h-[44px] gap-1.5 rounded-full px-3.5 text-xs"
               onClick={() => onAddTransactionForDate(selectedDate)}
             >
               <Plus className="h-3.5 w-3.5" />

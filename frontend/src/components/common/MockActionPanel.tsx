@@ -95,7 +95,7 @@ export function MockActionPanel({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/25 p-3 backdrop-blur-[1px] sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <Card
@@ -104,31 +104,50 @@ export function MockActionPanel({
         aria-labelledby={titleId}
         aria-describedby={descriptionId}
         onKeyDown={handleKeyDown}
-        className="max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto bg-[hsl(var(--card))] p-3.5 shadow-[0_16px_48px_rgba(0,0,0,0.14)]"
+        className="budg-anim-sheet max-h-[calc(100dvh-1.5rem)] w-full max-w-md overflow-y-auto rounded-t-[28px] border-[var(--line)] bg-[var(--surf)] p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[var(--fg)] shadow-[0_16px_48px_var(--sh)] sm:rounded-[24px] sm:p-5"
         onClick={(e: React.MouseEvent) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <h2 id={titleId} className="text-[13px] font-semibold">
+          <div className="pt-1">
+            <h2 id={titleId} className="text-[15px] font-semibold text-[var(--fg)]">
               {title}
             </h2>
-            <p id={descriptionId} className="mt-1 text-xs text-muted-foreground">
+            <p id={descriptionId} className="mt-1 text-xs text-[var(--mut)]">
               {description}
             </p>
           </div>
-          <Button ref={closeButtonRef} type="button" variant="ghost" size="sm" onClick={onClose}>
+          <Button
+            ref={closeButtonRef}
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={onClose}
+            className="min-h-11 rounded-full px-4"
+          >
             Cerrar
           </Button>
         </div>
 
-        <div className="mt-3.5 space-y-3">{children}</div>
+        <div className="mt-4 space-y-3">{children}</div>
 
         {onSubmit && (
-          <div className="mt-3.5 flex justify-end gap-1.5">
-            <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>
+          <div className="mt-5 flex justify-end gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onClose}
+              disabled={submitting}
+              className="min-h-11 rounded-full px-4"
+            >
               Cancelar
             </Button>
-            <Button variant={submitVariant} size="sm" onClick={handleSubmit} disabled={submitting}>
+            <Button
+              variant={submitVariant}
+              size="sm"
+              onClick={handleSubmit}
+              disabled={submitting}
+              className="min-h-11 rounded-full px-5"
+            >
               {submitting ? 'Guardando…' : submitLabel}
             </Button>
           </div>

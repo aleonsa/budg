@@ -8,7 +8,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from 'react'
-import { ArrowUp, MessageCircle, Paperclip, Square, SquarePen, X } from 'lucide-react'
+import { ArrowUp, Paperclip, Square, SquarePen, X } from 'lucide-react'
 import { ToolActivity } from '@/components/agent/ToolActivity'
 import { useViewContext } from '@/hooks/useViewContext'
 import {
@@ -36,11 +36,9 @@ const AgentMarkdown = lazy(() =>
 
 export function FabChat() {
   const open = useAgentStore((state) => state.open)
-  const toggle = useAgentStore((state) => state.toggle)
   const setOpen = useAgentStore((state) => state.setOpen)
   const mutationExecutionCount = useAgentStore((state) => state.mutationExecutionCount)
   const queryClient = useQueryClient()
-  const launcherRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     if (mutationExecutionCount > 0) {
@@ -56,36 +54,9 @@ export function FabChat() {
     }
   }, [mutationExecutionCount, queryClient])
 
-  const close = () => {
-    setOpen(false)
-    window.setTimeout(() => launcherRef.current?.focus(), 0)
-  }
+  if (!open) return null
 
-  return (
-    <>
-      {open && <ChatPanel onClose={close} />}
-      <button
-        ref={launcherRef}
-        type="button"
-        onClick={toggle}
-        aria-label={open ? 'Cerrar asistente budg' : 'Abrir asistente budg'}
-        aria-controls="budg-agent-dialog"
-        aria-expanded={open}
-        className={cn(
-          'fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3 z-50',
-          'h-12 w-12 items-center justify-center rounded-full bg-foreground text-background shadow-lg',
-          'transition-transform hover:scale-105 active:scale-90 sm:bottom-6 sm:right-6 sm:h-14 sm:w-14',
-          open ? 'hidden sm:flex' : 'flex',
-        )}
-      >
-        {open ? (
-          <X className="h-5 w-5 sm:h-6 sm:w-6" />
-        ) : (
-          <MessageCircle className="h-5 w-5 sm:h-6 sm:w-6" />
-        )}
-      </button>
-    </>
-  )
+  return <ChatPanel onClose={() => setOpen(false)} />
 }
 
 function ChatPanel({ onClose }: { onClose: () => void }) {
@@ -94,12 +65,14 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
   const confirmationInFlight = useAgentStore((state) => state.confirmationInFlight)
   const pendingConfirmation = useAgentStore((state) => state.pendingConfirmation)
   const error = useAgentStore((state) => state.error)
+  const draft = useAgentStore((state) => state.draft)
+  const clearDraft = useAgentStore((state) => state.clearDraft)
   const send = useAgentStore((state) => state.send)
   const stop = useAgentStore((state) => state.stop)
   const reset = useAgentStore((state) => state.reset)
   const viewContext = useViewContext()
 
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(() => draft)
   const [attachments, setAttachments] = useState<AttachedImage[]>([])
   const [attachError, setAttachError] = useState<string | null>(null)
   const [mobileModal, setMobileModal] = useState(() => window.innerWidth < 640)
@@ -116,11 +89,31 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
   const lastToolCount = lastTurn?.toolActivity?.length ?? 0
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (!draft) return
+    setInput((current) => {
+      if (!current.trim()) return draft
+      if (current.trim() === draft.trim()) return current
+      return `${current.trimEnd()}\n${draft}`
+    })
+    clearDraft()
+  }, [draft, clearDraft])
+
+  useEffect(() => {
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    bottomRef.current?.scrollIntoView({ behavior: prefersReducedMotion ? 'auto' : 'smooth' })
   }, [turns.length, lastContentSize, lastToolCount, loading])
 
   useEffect(() => {
+    const savedTrigger = useAgentStore.getState().triggerEl
+    const previousFocus =
+      savedTrigger ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null)
     panelRef.current?.focus()
+    return () => {
+      if (previousFocus?.isConnected) previousFocus.focus()
+    }
   }, [])
 
   useEffect(() => {
@@ -278,18 +271,18 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
         aria-labelledby="budg-agent-title"
         tabIndex={-1}
         className={cn(
-          'fixed z-50 flex flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-2xl outline-none',
+          'budg-anim-sheet fixed z-50 flex flex-col overflow-hidden rounded-[24px] border border-[var(--line)] bg-[var(--surf)] text-[var(--fg)] shadow-2xl outline-none',
           'inset-x-3 bottom-[calc(6rem+env(safe-area-inset-bottom))] top-16',
           'sm:inset-auto sm:bottom-24 sm:right-6 sm:h-[42.5rem] sm:max-h-[calc(100dvh-7.5rem)] sm:w-[30rem]',
         )}
       >
-        <header className="flex h-14 shrink-0 items-center justify-between border-b border-border px-4 pt-safe sm:pt-0">
+        <header className="flex min-h-14 shrink-0 items-center justify-between border-b border-[var(--line)] px-4 pt-safe sm:pt-0">
           <div className="flex items-center gap-2.5">
             <span className="relative flex h-2 w-2" aria-hidden="true">
-              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-500 opacity-60" />
-              <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--salv)] opacity-60 motion-reduce:animate-none" />
+              <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--pos)]" />
             </span>
-            <span id="budg-agent-title" className="text-sm font-medium tracking-tight">
+            <span id="budg-agent-title" className="text-sm font-semibold tracking-tight">
               Asistente budg
             </span>
           </div>
@@ -298,7 +291,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
               type="button"
               onClick={handleReset}
               disabled={turns.length === 0 || confirmationInFlight}
-              className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--mut)] transition-colors hover:bg-[var(--ctrl)] hover:text-[var(--fg)] disabled:opacity-30"
               aria-label="Nueva conversación"
               title="Nueva conversación"
             >
@@ -308,7 +301,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
               type="button"
               onClick={onClose}
               disabled={confirmationInFlight}
-              className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:hidden"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-[var(--mut)] transition-colors hover:bg-[var(--ctrl)] hover:text-[var(--fg)] disabled:opacity-30"
               aria-label="Cerrar asistente budg"
             >
               <X className="h-4 w-4" />
@@ -350,14 +343,14 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
               <button
                 type="button"
                 onClick={() => void send('Sí, confirmo.', viewContext, pendingConfirmation.token)}
-                className="rounded-lg bg-foreground px-3 py-1.5 text-xs font-medium text-background"
+                className="min-h-[44px] rounded-full bg-[var(--fg)] px-4 py-2 text-xs font-semibold text-[var(--inv)]"
               >
                 Confirmar
               </button>
               <button
                 type="button"
                 onClick={() => void send('No, cancela esa acción.', viewContext)}
-                className="rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-accent"
+                className="min-h-[44px] rounded-full border border-[var(--line)] px-4 py-2 text-xs font-semibold hover:bg-[var(--ctrl)]"
               >
                 Cancelar
               </button>
@@ -393,7 +386,7 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={loading || attachments.length >= MAX_IMAGES_PER_MESSAGE}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent disabled:opacity-40"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:bg-accent disabled:opacity-40"
                 aria-label="Adjuntar imagen"
               >
                 <Paperclip className="h-4 w-4" />
@@ -407,29 +400,29 @@ function ChatPanel({ onClose }: { onClose: () => void }) {
                 placeholder="Escribe un mensaje..."
                 aria-label="Mensaje"
                 rows={1}
-                className="field-sizing-content max-h-44 min-h-9 flex-1 resize-none bg-transparent px-2 py-2 text-sm leading-5 outline-none placeholder:text-muted-foreground disabled:opacity-50"
+                className="field-sizing-content max-h-44 min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-sm leading-5 outline-none placeholder:text-muted-foreground disabled:opacity-50"
               />
               {loading && !confirmationInFlight ? (
                 <button
                   type="button"
                   onClick={stop}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-secondary-foreground"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
                   aria-label="Detener respuesta"
                 >
                   <Square className="h-3.5 w-3.5 fill-current" />
                 </button>
               ) : loading ? (
                 <span
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground"
                   aria-label="Confirmando acción"
                 >
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-current" />
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-current motion-reduce:animate-none" />
                 </span>
               ) : (
                 <button
                   type="submit"
                   disabled={!canSend}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-foreground text-background disabled:opacity-40"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-foreground text-background disabled:opacity-40"
                   aria-label="Enviar mensaje"
                 >
                   <ArrowUp className="h-4 w-4" />
@@ -461,11 +454,11 @@ function Message({ turn }: { turn: ChatTurn }) {
             </div>
           )}
           {turn.content ? (
-            <div className="rounded-2xl bg-muted px-4 py-2.5 text-sm leading-6 break-words whitespace-pre-wrap shadow-sm ring-1 ring-border">
+            <div className="rounded-[20px] rounded-br-[6px] bg-[var(--fg)] px-4 py-2.5 text-sm leading-6 break-words whitespace-pre-wrap text-[var(--inv)] shadow-sm">
               {turn.content}
             </div>
           ) : (
-            <span className="text-xs text-muted-foreground">Imagen adjunta</span>
+            <span className="text-xs text-[var(--mut)]">Imagen adjunta</span>
           )}
         </div>
       </div>
@@ -548,7 +541,7 @@ function EmptyState({
             type="button"
             disabled={disabled}
             onClick={() => onSuggestion(suggestion)}
-            className="rounded-full border border-border px-3.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+            className="min-h-[44px] rounded-full border border-border px-4 py-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
           >
             {suggestion}
           </button>
@@ -582,9 +575,11 @@ function AttachmentPreview({
                 type="button"
                 onClick={() => onRemove(image.id)}
                 aria-label={`Quitar ${image.name}`}
-                className="absolute -right-1.5 -top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-foreground text-background opacity-100 shadow ring-1 ring-border transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
+                className="absolute -right-3 -top-3 flex h-11 w-11 items-center justify-center rounded-full opacity-100 transition-opacity sm:opacity-0 sm:group-focus-within:opacity-100 sm:group-hover:opacity-100"
               >
-                <X className="h-3 w-3" />
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-foreground text-background shadow ring-1 ring-border">
+                  <X className="h-3 w-3" />
+                </span>
               </button>
             </div>
           ))}

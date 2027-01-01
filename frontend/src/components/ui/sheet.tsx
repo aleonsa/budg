@@ -81,9 +81,12 @@ export function Sheet({ open, onClose, title, description, children, className }
   if (!open) return null
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center sm:items-center">
+    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-4">
       {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/40 animate-in fade-in" onClick={onClose} />
+      <div
+        className="absolute inset-0 bg-black/45 transition-opacity duration-200 motion-reduce:transition-none"
+        onClick={onClose}
+      />
       {/* Content */}
       <div
         role="dialog"
@@ -93,24 +96,25 @@ export function Sheet({ open, onClose, title, description, children, className }
         aria-describedby={description ? descriptionId : undefined}
         onKeyDown={handleKeyDown}
         className={cn(
-          'relative z-10 w-full sm:max-w-md',
-          'max-h-[90vh] overflow-y-auto',
-          'rounded-b-[10px] border border-border bg-card p-3.5 shadow-[0_12px_40px_rgba(0,0,0,0.12)]',
-          'mt-0 sm:mt-0',
-          'sm:rounded-[10px] sm:border',
-          'animate-in slide-in-from-top',
+          'budg-anim-sheet relative z-10 w-full sm:max-w-md',
+          'max-h-[90dvh] overflow-y-auto',
+          'rounded-t-[28px] border-t border-[var(--line)] bg-[var(--surf)] p-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] text-[var(--fg)] shadow-[0_12px_40px_var(--sh)]',
+          'sm:rounded-[24px] sm:border sm:p-5 sm:pb-5',
           className,
         )}
       >
         <div className="mb-3.5 flex items-start justify-between gap-2">
-          <div>
+          <div className="pt-1">
             {title && (
-              <h2 id={titleId} className="text-[13px] font-semibold tracking-tight">
+              <h2
+                id={titleId}
+                className="text-[16px] font-semibold tracking-tight text-[var(--fg)]"
+              >
                 {title}
               </h2>
             )}
             {description && (
-              <p id={descriptionId} className="mt-1 text-xs text-muted-foreground">
+              <p id={descriptionId} className="mt-1 text-xs text-[var(--mut)]">
                 {description}
               </p>
             )}
@@ -119,10 +123,10 @@ export function Sheet({ open, onClose, title, description, children, className }
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground hover:bg-accent"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-[var(--ctrl)] text-[var(--fg)] transition-transform active:scale-95 motion-reduce:transition-none"
             aria-label="Cerrar"
           >
-            <X className="h-4 w-4" />
+            <X className="h-5 w-5" />
           </button>
         </div>
         {children}

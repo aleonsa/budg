@@ -104,6 +104,11 @@ describe('CalendarView', () => {
     expect(screen.getByText('Dinner')).toBeInTheDocument()
 
     const addBtn = screen.getByRole('button', { name: 'Agregar' })
+    expect(addBtn).toHaveClass('min-h-[44px]')
+    expect(day15Btn).toHaveClass('h-11')
+    expect(screen.getByRole('button', { name: 'Mes anterior' })).toHaveClass('h-11', 'w-11')
+    expect(screen.getByRole('button', { name: 'Mes siguiente' })).toHaveClass('h-11', 'w-11')
+
     fireEvent.click(addBtn)
 
     expect(onAdd).toHaveBeenCalledWith('2026-02-15')

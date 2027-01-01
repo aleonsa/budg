@@ -1,39 +1,62 @@
 import type { AccentColor } from '@/types'
 
 /**
- * Accent color system — maps color names to CSS variables.
- * Used by badges, icons, progress bars, and category tags.
+ * Accent color system — maps persisted AccentColor names to the redesign
+ * tonal category families (soft surface, ink text/icon, vivid chart/bar)
+ * without modifying persisted category data.
  */
 
-/** Full CSS color value (for inline styles, e.g. SVG fills). */
+export interface CategoryTone {
+  soft: string
+  ink: string
+  vivid: string
+}
+
+const CATEGORY_TONES: Record<AccentColor, CategoryTone> = {
+  orange: { soft: 'var(--terr)', ink: 'var(--terri)', vivid: 'var(--terrv)' },
+  green: { soft: 'var(--sal)', ink: 'var(--sali)', vivid: 'var(--salv)' },
+  blue: { soft: 'var(--piz)', ink: 'var(--pizi)', vivid: 'var(--pizv)' },
+  yellow: { soft: 'var(--ocr)', ink: 'var(--ocri)', vivid: 'var(--ocrv)' },
+  purple: { soft: 'var(--cir)', ink: 'var(--ciri)', vivid: 'var(--cirv)' },
+  pink: { soft: 'var(--ros)', ink: 'var(--rosi)', vivid: 'var(--rosv)' },
+  red: { soft: 'var(--ros)', ink: 'var(--rosi)', vivid: 'var(--rosv)' },
+  cyan: { soft: 'var(--pet)', ink: 'var(--peti)', vivid: 'var(--petv)' },
+  gray: { soft: 'var(--neutro)', ink: 'var(--neutroi)', vivid: 'var(--neutrov)' },
+}
+
+export function categoryPalette(color: AccentColor = 'gray'): CategoryTone {
+  return CATEGORY_TONES[color]
+}
+
+/** Full CSS color value (for inline styles, e.g. SVG fills and bars). */
 export const accentSolid: Record<AccentColor, string> = {
-  blue: 'hsl(var(--color-blue))',
-  green: 'hsl(var(--color-green))',
-  red: 'hsl(var(--color-red))',
-  purple: 'hsl(var(--color-purple))',
-  yellow: 'hsl(var(--color-yellow))',
-  orange: 'hsl(var(--color-orange))',
-  cyan: 'hsl(var(--color-cyan))',
-  pink: 'hsl(var(--color-pink))',
-  gray: 'hsl(var(--muted-foreground))',
+  blue: CATEGORY_TONES.blue.vivid,
+  green: CATEGORY_TONES.green.vivid,
+  red: CATEGORY_TONES.red.vivid,
+  purple: CATEGORY_TONES.purple.vivid,
+  yellow: CATEGORY_TONES.yellow.vivid,
+  orange: CATEGORY_TONES.orange.vivid,
+  cyan: CATEGORY_TONES.cyan.vivid,
+  pink: CATEGORY_TONES.pink.vivid,
+  gray: CATEGORY_TONES.gray.vivid,
 }
 
 /** Soft background CSS value (for pill backgrounds, icon circles). */
 export const accentSoft: Record<AccentColor, string> = {
-  blue: 'hsl(var(--color-blue-soft))',
-  green: 'hsl(var(--color-green-soft))',
-  red: 'hsl(var(--color-red-soft))',
-  purple: 'hsl(var(--color-purple-soft))',
-  yellow: 'hsl(var(--color-yellow-soft))',
-  orange: 'hsl(var(--color-orange-soft))',
-  cyan: 'hsl(var(--color-cyan-soft))',
-  pink: 'hsl(var(--color-pink-soft))',
-  gray: 'hsl(var(--muted))',
+  blue: CATEGORY_TONES.blue.soft,
+  green: CATEGORY_TONES.green.soft,
+  red: CATEGORY_TONES.red.soft,
+  purple: CATEGORY_TONES.purple.soft,
+  yellow: CATEGORY_TONES.yellow.soft,
+  orange: CATEGORY_TONES.orange.soft,
+  cyan: CATEGORY_TONES.cyan.soft,
+  pink: CATEGORY_TONES.pink.soft,
+  gray: CATEGORY_TONES.gray.soft,
 }
 
 /**
  * Tailwind class combos for accent-colored elements.
- * Returns solid text color + soft background for badges/pills.
+ * Returns ink text color, soft background, and vivid bar fill.
  */
 export function accentClasses(color: AccentColor): {
   text: string
@@ -41,50 +64,50 @@ export function accentClasses(color: AccentColor): {
   solid: string
 } {
   const map: Record<AccentColor, { text: string; bg: string; solid: string }> = {
-    blue: {
-      text: 'text-[hsl(var(--color-blue))]',
-      bg: 'bg-[hsl(var(--color-blue-soft))]',
-      solid: 'bg-[hsl(var(--color-blue))]',
+    orange: {
+      text: 'text-[var(--terri)]',
+      bg: 'bg-[var(--terr)]',
+      solid: 'bg-[var(--terrv)]',
     },
     green: {
-      text: 'text-[hsl(var(--color-green))]',
-      bg: 'bg-[hsl(var(--color-green-soft))]',
-      solid: 'bg-[hsl(var(--color-green))]',
+      text: 'text-[var(--sali)]',
+      bg: 'bg-[var(--sal)]',
+      solid: 'bg-[var(--salv)]',
     },
-    red: {
-      text: 'text-[hsl(var(--color-red))]',
-      bg: 'bg-[hsl(var(--color-red-soft))]',
-      solid: 'bg-[hsl(var(--color-red))]',
-    },
-    purple: {
-      text: 'text-[hsl(var(--color-purple))]',
-      bg: 'bg-[hsl(var(--color-purple-soft))]',
-      solid: 'bg-[hsl(var(--color-purple))]',
+    blue: {
+      text: 'text-[var(--pizi)]',
+      bg: 'bg-[var(--piz)]',
+      solid: 'bg-[var(--pizv)]',
     },
     yellow: {
-      text: 'text-[hsl(var(--color-yellow))]',
-      bg: 'bg-[hsl(var(--color-yellow-soft))]',
-      solid: 'bg-[hsl(var(--color-yellow))]',
+      text: 'text-[var(--ocri)]',
+      bg: 'bg-[var(--ocr)]',
+      solid: 'bg-[var(--ocrv)]',
     },
-    orange: {
-      text: 'text-[hsl(var(--color-orange))]',
-      bg: 'bg-[hsl(var(--color-orange-soft))]',
-      solid: 'bg-[hsl(var(--color-orange))]',
-    },
-    cyan: {
-      text: 'text-[hsl(var(--color-cyan))]',
-      bg: 'bg-[hsl(var(--color-cyan-soft))]',
-      solid: 'bg-[hsl(var(--color-cyan))]',
+    purple: {
+      text: 'text-[var(--ciri)]',
+      bg: 'bg-[var(--cir)]',
+      solid: 'bg-[var(--cirv)]',
     },
     pink: {
-      text: 'text-[hsl(var(--color-pink))]',
-      bg: 'bg-[hsl(var(--color-pink-soft))]',
-      solid: 'bg-[hsl(var(--color-pink))]',
+      text: 'text-[var(--rosi)]',
+      bg: 'bg-[var(--ros)]',
+      solid: 'bg-[var(--rosv)]',
+    },
+    red: {
+      text: 'text-[var(--rosi)]',
+      bg: 'bg-[var(--ros)]',
+      solid: 'bg-[var(--rosv)]',
+    },
+    cyan: {
+      text: 'text-[var(--peti)]',
+      bg: 'bg-[var(--pet)]',
+      solid: 'bg-[var(--petv)]',
     },
     gray: {
-      text: 'text-muted-foreground',
-      bg: 'bg-muted',
-      solid: 'bg-muted-foreground',
+      text: 'text-[var(--neutroi)]',
+      bg: 'bg-[var(--neutro)]',
+      solid: 'bg-[var(--neutrov)]',
     },
   }
   return map[color]
