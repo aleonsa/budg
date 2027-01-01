@@ -44,6 +44,7 @@ interface CaptureSheetProps {
   open: boolean
   initialType: TransactionType
   defaultDate?: string
+  initialText?: string
   accounts: Account[]
   categories: Category[]
   rules: Rule[]
@@ -209,6 +210,7 @@ export function CaptureSheet({
   open,
   initialType,
   defaultDate,
+  initialText,
   accounts,
   categories,
   rules,
@@ -256,7 +258,7 @@ export function CaptureSheet({
   )
 
   const [type, setType] = useState<TransactionType>(initialType)
-  const [freeText, setFreeText] = useState('')
+  const [freeText, setFreeText] = useState(initialText ?? '')
   const [manual, setManual] = useState<ManualOverrides>({})
   const [prefill, setPrefill] = useState<PrefillValues | null>(null)
   const [showDatePicker, setShowDatePicker] = useState(Boolean(defaultDate))

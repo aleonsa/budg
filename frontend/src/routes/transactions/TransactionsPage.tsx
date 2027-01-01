@@ -403,7 +403,7 @@ export default function TransactionsPage() {
 
   if (hasQueryError) {
     return (
-      <div className="mx-auto max-w-2xl space-y-4 pb-6">
+      <div className="mx-auto max-w-2xl space-y-4 pb-6 lg:max-w-3xl">
         <PageHeaderBar />
         <div className="flex h-64 items-center justify-center px-4">
           <p role="alert" className="text-center text-sm text-[var(--neg)]">
@@ -416,7 +416,7 @@ export default function TransactionsPage() {
 
   if (isLoading) {
     return (
-      <div className="mx-auto max-w-2xl space-y-4 pb-6">
+      <div className="mx-auto max-w-2xl space-y-4 pb-6 lg:max-w-3xl">
         <PageHeaderBar onAdd={() => openAdd()} />
         <div className="flex h-64 items-center justify-center">
           <span className="text-xs text-[var(--mut)]">Cargando…</span>
@@ -454,7 +454,7 @@ export default function TransactionsPage() {
           : undefined
 
   return (
-    <div className="mx-auto max-w-2xl space-y-3 pb-8">
+    <div className="mx-auto max-w-2xl space-y-3 pb-8 lg:max-w-3xl">
       <PageHeaderBar onAdd={() => openAdd()} />
 
       <TransactionsContent

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccentColor, Account, Budget, Category, Transaction } from '@/types'
+import { useAgentStore } from '@/stores/agent'
 import { useQuickActionStore } from '@/stores/quickAction'
 import DashboardPage from './DashboardPage'
 
@@ -87,6 +88,7 @@ describe('DashboardPage', () => {
     state.budgets = { data: [], isLoading: false, isError: false }
     state.categories = { data: [], isLoading: false, isError: false }
     useQuickActionStore.getState().closeQuickAction()
+    useAgentStore.getState().reset()
   })
 
   afterEach(() => {
@@ -645,5 +647,69 @@ describe('DashboardPage', () => {
     expect(screen.getByText('Café')).toBeInTheDocument()
     expect(titleBtn).toHaveFocus()
     expect(closeBtn).not.toHaveFocus()
+  })
+
+  it('desktop quick bar routes expenses to CaptureSheet with prefilled text and questions to assistant', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const food = makeCategory('cat-food', 'Comida', 'expense', 'orange')
+    state.categories.data = [food]
+    renderPage()
+
+    const input = screen.getByRole('textbox', { name: 'Registrar o buscar' })
+    const submitBtn = screen.getByRole('button', { name: 'Guardar' })
+    expect(submitBtn).toBeDisabled()
+
+    await user.type(input, '250 tacos ayer')
+    const saveCatBtn = screen.getByRole('button', { name: 'Guardar en Comida' })
+    expect(saveCatBtn).toBeEnabled()
+
+    await user.click(saveCatBtn)
+    expect(useQuickActionStore.getState()).toMatchObject({
+      isOpen: true,
+      action: 'movement',
+      initialText: '250 tacos ayer',
+    })
+    expect(input).toHaveValue('')
+
+    await user.type(input, '¿cuánto gasté en comida?')
+    const askBtn = screen.getByRole('button', { name: 'Preguntar' })
+    await user.click(askBtn)
+    expect(useAgentStore.getState()).toMatchObject({
+      open: true,
+      draft: '¿cuánto gasté en comida?',
+    })
+  })
+
+  it('renders desktop Cuentas aside with active debit balance and credit debt links', () => {
+    state.accounts.data = [
+      makeAccount('acc-debit', 'Débito'),
+      {
+        id: 'acc-credit',
+        name: 'Crédito',
+        type: 'credit',
+        institution: 'Nu',
+        last4: '8830',
+        currency: 'MXN',
+        balance: -684_030,
+        creditLimit: 3_000_000,
+        availableCredit: 2_315_970,
+        isActive: true,
+      },
+      {
+        ...makeAccount('acc-inactive', 'Archivada'),
+        isActive: false,
+      },
+    ]
+    renderPage()
+
+    const debitLink = screen.getByRole('link', { name: /Débito/ })
+    expect(debitLink).toHaveAttribute('href', '/accounts')
+    expect(debitLink).toHaveTextContent('$20,000.00')
+
+    const creditLink = screen.getByRole('link', { name: /Crédito/ })
+    expect(creditLink).toHaveAttribute('href', '/accounts/acc-credit')
+    expect(creditLink).toHaveTextContent('$6,840.30')
+
+    expect(screen.queryByRole('link', { name: /Archivada/ })).not.toBeInTheDocument()
   })
 })

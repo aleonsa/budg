@@ -23,7 +23,9 @@ export function HeroAmount({ value, currency = 'MXN', size = 'lg', className }: 
       <span
         className={cn(
           'font-semibold leading-[1.08] tracking-[-0.045em] text-[var(--fg)]',
-          size === 'lg' ? 'text-[44px] sm:text-[54px]' : 'text-[34px] sm:text-[42px]',
+          size === 'lg'
+            ? 'text-[44px] sm:text-[54px] lg:text-[64px]'
+            : 'text-[34px] sm:text-[42px]',
         )}
       >
         {integer}
@@ -32,7 +34,9 @@ export function HeroAmount({ value, currency = 'MXN', size = 'lg', className }: 
         <span
           className={cn(
             'font-semibold tracking-[-0.02em] text-[var(--mut)]',
-            size === 'lg' ? 'text-[22px] sm:text-[24px]' : 'text-[18px] sm:text-[20px]',
+            size === 'lg'
+              ? 'text-[22px] sm:text-[24px] lg:text-[28px]'
+              : 'text-[18px] sm:text-[20px]',
           )}
         >
           {decimal}

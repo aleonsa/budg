@@ -81,6 +81,7 @@ export function QuickActionModal() {
 
 function QuickActionModalContent({ action }: { action: NonNullable<QuickActionType> }) {
   const defaultDate = useQuickActionStore((s) => s.defaultDate)
+  const initialText = useQuickActionStore((s) => s.initialText)
   const closeQuickAction = useQuickActionStore((s) => s.closeQuickAction)
   const showToast = useToastStore((s) => s.show)
 
@@ -496,6 +497,7 @@ function QuickActionModalContent({ action }: { action: NonNullable<QuickActionTy
       open
       initialType={initialType}
       defaultDate={defaultDate}
+      initialText={initialText}
       accounts={accounts}
       categories={categories}
       rules={rules}
