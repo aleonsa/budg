@@ -431,7 +431,7 @@ export default function StatsPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
@@ -445,7 +445,7 @@ export default function StatsPage() {
 
   if (txQ.isError || catQ.isError || accQ.isError || budQ.isError) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
         <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
           <p role="alert" className="text-sm font-medium text-[var(--neg)]">
@@ -475,7 +475,7 @@ export default function StatsPage() {
 
   if (transactions.length === 0) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <StatsTopBar />
         <EmptyState
           className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
@@ -634,6 +634,8 @@ export default function StatsPage() {
   const currentScrubPoint = timeline[activeScrubIdx]
   const lastTimelinePoint = timeline[maxScrubIdx]
   const currentScrubVal = scrubValues[activeScrubIdx] ?? forecast.startingLiquidBalanceCents
+  const scrubDotLeftPct = (scrubX(activeScrubIdx) / 314) * 100
+  const scrubDotTopPct = (scrubY(currentScrubVal) / 110) * 100
   const eventsByDate = new Map<string, string[]>()
   for (const ev of forecast.events) {
     const existing = eventsByDate.get(ev.date) ?? []
@@ -742,7 +744,7 @@ export default function StatsPage() {
     : forecast.minScheduledBalanceCents < 0
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="mx-auto max-w-4xl space-y-4 pb-6">
       <StatsTopBar />
 
       {/* Range & Period Selector */}
@@ -966,8 +968,13 @@ export default function StatsPage() {
               )}
             </div>
           </div>
-          <div className="scrub relative rounded-[10px]">
-            <svg aria-hidden="true" viewBox="0 0 314 110" className="block w-full">
+          <div className="scrub relative h-[132px] w-full rounded-[10px] sm:h-[160px]">
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 314 110"
+              preserveAspectRatio="none"
+              className="block h-full w-full"
+            >
               <path d={scrubArea} fill="var(--pizv)" fillOpacity={0.18} />
               {includeDiscretionary && (
                 <path
@@ -977,6 +984,7 @@ export default function StatsPage() {
                   strokeWidth={1.75}
                   strokeDasharray="4 4"
                   strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
                 />
               )}
               <path
@@ -985,21 +993,20 @@ export default function StatsPage() {
                 stroke="var(--pizi)"
                 strokeWidth={2.5}
                 strokeLinejoin="round"
-              />
-              <path
-                d={`M${scrubX(activeScrubIdx).toFixed(1)} 4 V106`}
-                stroke="var(--fg)"
-                strokeWidth={1.5}
-              />
-              <circle
-                cx={scrubX(activeScrubIdx)}
-                cy={scrubY(currentScrubVal)}
-                r={6}
-                fill="var(--fg)"
-                stroke="var(--surf)"
-                strokeWidth={3}
+                vectorEffect="non-scaling-stroke"
               />
             </svg>
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-1 top-1 w-[1.5px] -translate-x-1/2 bg-[var(--fg)]"
+              style={{ left: `${scrubDotLeftPct}%` }}
+            />
+            <span
+              aria-hidden="true"
+              data-testid="scrubber-dot"
+              className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-[var(--surf)] bg-[var(--fg)] shadow-sm"
+              style={{ left: `${scrubDotLeftPct}%`, top: `${scrubDotTopPct}%` }}
+            />
             <input
               type="range"
               min={0}
@@ -1219,109 +1226,112 @@ export default function StatsPage() {
         </div>
       </section>
 
-      {/* Dónde más compras */}
-      {shops.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-            Dónde más compras
-          </h2>
-          <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
-            {shops.map((shop) => (
-              <div key={shop.name} className="py-2.5">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate font-medium text-[var(--fg)]">
-                    {shop.name}{' '}
-                    <span className="font-normal text-[var(--mut)]">
-                      {shop.count === 1 ? '1 vez' : `${shop.count} veces`}
+      {/* Dónde más compras & Lo que cambió */}
+      <div className={`grid gap-4 ${shops.length > 0 ? 'lg:grid-cols-2 lg:items-start' : ''}`}>
+        {shops.length > 0 && (
+          <section className="space-y-2.5">
+            <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+              Dónde más compras
+            </h2>
+            <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
+              {shops.map((shop) => (
+                <div key={shop.name} className="py-2.5">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate font-medium text-[var(--fg)]">
+                      {shop.name}{' '}
+                      <span className="font-normal text-[var(--mut)]">
+                        {shop.count === 1 ? '1 vez' : `${shop.count} veces`}
+                      </span>
                     </span>
-                  </span>
-                  <span className="shrink-0 font-semibold tabular-nums text-[var(--fg)]">
-                    {formatMoney(shop.amount)}
-                  </span>
+                    <span className="shrink-0 font-semibold tabular-nums text-[var(--fg)]">
+                      {formatMoney(shop.amount)}
+                    </span>
+                  </div>
+                  <span
+                    aria-hidden="true"
+                    className="mt-2 block h-1.5 rounded-[3px]"
+                    style={{
+                      width: `${Math.max(4, Math.round((shop.amount / maxShopAmount) * 100))}%`,
+                      backgroundColor: categoryPalette(shop.color).vivid,
+                    }}
+                  />
                 </div>
-                <span
-                  aria-hidden="true"
-                  className="mt-2 block h-1.5 rounded-[3px]"
-                  style={{
-                    width: `${Math.max(4, Math.round((shop.amount / maxShopAmount) * 100))}%`,
-                    backgroundColor: categoryPalette(shop.color).vivid,
-                  }}
-                />
-              </div>
-            ))}
+              ))}
+            </div>
+          </section>
+        )}
+
+        {/* Lo que cambió */}
+        <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
+          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+            Lo que cambió
+          </h2>
+          <div className="mt-2 space-y-1.5 text-[14px] text-[var(--fg)]">
+            {topCat ? (
+              <p>
+                Tu mayor gasto es <strong>{topCat.category.name}</strong>, con{' '}
+                {Math.round(topCat.pct * 100)}% del total.
+              </p>
+            ) : (
+              <p className="text-[var(--mut)]">Sin gastos categorizados en este periodo.</p>
+            )}
+            {biggestJump && (
+              <p>
+                <strong>{biggestJump.name}</strong> subió {formatStatAmount(biggestJump.diff)}{' '}
+                respecto al periodo anterior
+                {biggestJump.topTx ? ` (${biggestJump.topTx})` : ''}.
+              </p>
+            )}
+            {yieldInSelectedRange > 0 && (
+              <p>
+                Ahorro te dio <strong>{formatStatAmount(yieldInSelectedRange)}</strong> de
+                rendimiento{' '}
+                {preset === 'month' && monthKey === currentMonthKey
+                  ? 'este mes'
+                  : preset === 'month'
+                    ? `en ${heroMonthLabel}`
+                    : 'en este periodo'}
+                .
+              </p>
+            )}
+          </div>
+
+          <div className="mt-3 divide-y divide-[var(--line)]/40 border-t border-[var(--line)]/50 pt-1">
+            {topCat && (
+              <InsightRow
+                label="Mayor categoría de gasto"
+                value={`${topCat.category.name} · ${formatMoney(topCat.amount)}`}
+                accent={topCat.category.color}
+              />
+            )}
+            {topExceeded && (
+              <InsightRow
+                label="Presupuesto más excedido"
+                value={`${
+                  topExceeded.categoryId
+                    ? (catMap.get(topExceeded.categoryId)?.name ?? '—')
+                    : 'General'
+                } · ${Math.round(topExceeded.progress * 100)}%`}
+                accent="red"
+              />
+            )}
+            {topAccount && (
+              <InsightRow
+                label="Cuenta más usada"
+                value={`${topAccount.name} · ${accountUsage.get(topAccount.id)} movs.`}
+                accent="blue"
+              />
+            )}
+            <InsightRow
+              label={preset === 'month' ? 'Carga MSI mensual' : 'Carga MSI del periodo'}
+              value={formatMoney(
+                rangeTxs.filter((t) => t.msiPurchaseId).reduce((s, t) => s + t.amount, 0),
+              )}
+              accent="purple"
+            />
           </div>
         </section>
-      )}
-
-      {/* Lo que cambió */}
-      <section className="rounded-[20px] bg-[var(--surf)] p-[18px]">
-        <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-          Lo que cambió
-        </h2>
-        <div className="mt-2 space-y-1.5 text-[14px] text-[var(--fg)]">
-          {topCat ? (
-            <p>
-              Tu mayor gasto es <strong>{topCat.category.name}</strong>, con{' '}
-              {Math.round(topCat.pct * 100)}% del total.
-            </p>
-          ) : (
-            <p className="text-[var(--mut)]">Sin gastos categorizados en este periodo.</p>
-          )}
-          {biggestJump && (
-            <p>
-              <strong>{biggestJump.name}</strong> subió {formatStatAmount(biggestJump.diff)}{' '}
-              respecto al periodo anterior
-              {biggestJump.topTx ? ` (${biggestJump.topTx})` : ''}.
-            </p>
-          )}
-          {yieldInSelectedRange > 0 && (
-            <p>
-              Ahorro te dio <strong>{formatStatAmount(yieldInSelectedRange)}</strong> de rendimiento{' '}
-              {preset === 'month' && monthKey === currentMonthKey
-                ? 'este mes'
-                : preset === 'month'
-                  ? `en ${heroMonthLabel}`
-                  : 'en este periodo'}
-              .
-            </p>
-          )}
-        </div>
-
-        <div className="mt-3 divide-y divide-[var(--line)]/40 border-t border-[var(--line)]/50 pt-1">
-          {topCat && (
-            <InsightRow
-              label="Mayor categoría de gasto"
-              value={`${topCat.category.name} · ${formatMoney(topCat.amount)}`}
-              accent={topCat.category.color}
-            />
-          )}
-          {topExceeded && (
-            <InsightRow
-              label="Presupuesto más excedido"
-              value={`${
-                topExceeded.categoryId
-                  ? (catMap.get(topExceeded.categoryId)?.name ?? '—')
-                  : 'General'
-              } · ${Math.round(topExceeded.progress * 100)}%`}
-              accent="red"
-            />
-          )}
-          {topAccount && (
-            <InsightRow
-              label="Cuenta más usada"
-              value={`${topAccount.name} · ${accountUsage.get(topAccount.id)} movs.`}
-              accent="blue"
-            />
-          )}
-          <InsightRow
-            label={preset === 'month' ? 'Carga MSI mensual' : 'Carga MSI del periodo'}
-            value={formatMoney(
-              rangeTxs.filter((t) => t.msiPurchaseId).reduce((s, t) => s + t.amount, 0),
-            )}
-            accent="purple"
-          />
-        </div>
-      </section>
+      </div>
 
       {/* Detailed Key Metrics */}
       <section className="space-y-3 pt-1">
@@ -1459,48 +1469,55 @@ export default function StatsPage() {
         </section>
       )}
 
-      {/* Gastos por categoría */}
-      {expenseDist.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-            Gastos por categoría
-          </h2>
-          <div className="rounded-[20px] bg-[var(--surf)] p-4">
-            {expenseDist.slice(0, 8).map((item) => (
-              <CategoryBarRow
-                key={item.category.id}
-                name={item.category.name}
-                metric="gastos por categoría"
-                color={item.category.color}
-                amount={item.amount}
-                pct={item.pct}
-                maxAmount={maxExpense}
-              />
-            ))}
-          </div>
-        </section>
-      )}
+      {/* Gastos e Ingresos por categoría */}
+      {(expenseDist.length > 0 || incomeDist.length > 0) && (
+        <div
+          className={`grid gap-4 ${
+            expenseDist.length > 0 && incomeDist.length > 0 ? 'lg:grid-cols-2 lg:items-start' : ''
+          }`}
+        >
+          {expenseDist.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                Gastos por categoría
+              </h2>
+              <div className="rounded-[20px] bg-[var(--surf)] p-4">
+                {expenseDist.slice(0, 8).map((item) => (
+                  <CategoryBarRow
+                    key={item.category.id}
+                    name={item.category.name}
+                    metric="gastos por categoría"
+                    color={item.category.color}
+                    amount={item.amount}
+                    pct={item.pct}
+                    maxAmount={maxExpense}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
 
-      {/* Ingresos por categoría */}
-      {incomeDist.length > 0 && (
-        <section className="space-y-2.5">
-          <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-            Ingresos por categoría
-          </h2>
-          <div className="rounded-[20px] bg-[var(--surf)] p-4">
-            {incomeDist.map((item) => (
-              <CategoryBarRow
-                key={item.category.id}
-                name={item.category.name}
-                metric="ingresos por categoría"
-                color={item.category.color}
-                amount={item.amount}
-                pct={item.pct}
-                maxAmount={maxIncome}
-              />
-            ))}
-          </div>
-        </section>
+          {incomeDist.length > 0 && (
+            <section className="space-y-2.5">
+              <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                Ingresos por categoría
+              </h2>
+              <div className="rounded-[20px] bg-[var(--surf)] p-4">
+                {incomeDist.map((item) => (
+                  <CategoryBarRow
+                    key={item.category.id}
+                    name={item.category.name}
+                    metric="ingresos por categoría"
+                    color={item.category.color}
+                    amount={item.amount}
+                    pct={item.pct}
+                    maxAmount={maxIncome}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
       )}
 
       {/* Tendencia mensual */}

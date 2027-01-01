@@ -459,7 +459,7 @@ export default function LoansPage() {
   }, [payments, pending])
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="mx-auto max-w-4xl space-y-4 pb-6">
       <LoansTopBar
         title={loan?.description ?? 'Préstamos'}
         backTo={loanId ? '/loans' : '/more'}
@@ -601,85 +601,107 @@ export default function LoansPage() {
             </p>
           </section>
 
-          {/* Interactive Prepayment Simulator Card */}
-          {pending.length > 0 && loan.remainingCents > 0 && (
-            <LoanCalculator
-              key={`${loan.id}-${loan.remainingCents}-${pending.length}`}
-              loan={loan}
-              pending={pending}
-              onApplyExtra={(amountCents, simulatedDate) =>
-                open('extra', undefined, amountCents, simulatedDate)
-              }
-            />
-          )}
-
-          {/* Tus pagos */}
-          {recentPaymentsForCard.length > 0 && (
-            <section className="space-y-2.5">
-              <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
-                Tus pagos
-              </h2>
-              <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
-                {recentPaymentsForCard.map((p) => {
-                  const principalPart = p.paidPrincipalCents ?? p.principalCents
-                  const interestPart = p.paidInterestCents ?? p.interestCents
-                  const denom = Math.max(1, principalPart + interestPart)
-                  const principalPct = Math.min(100, Math.max(0, (principalPart / denom) * 100))
-                  const isNext = p.status === 'pending'
-                  const statusLabel =
-                    p.status === 'pending' ? 'Siguiente' : p.status === 'paid' ? 'Pagado' : 'Ajuste'
-                  const statusColor =
-                    p.status === 'paid'
-                      ? 'text-[var(--pos)]'
-                      : p.status === 'adjustment'
-                        ? 'text-[var(--warn)]'
-                        : 'text-[var(--mut)]'
-
-                  return (
-                    <div key={p.id} className="py-3">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-medium text-[var(--fg)]">
-                          {p.sequence > 0
-                            ? formatLongDayMonth(p.paidAt ?? p.dueDate)
-                            : p.status === 'adjustment'
-                              ? `Conciliación · ${formatLongDayMonth(p.paidAt ?? p.dueDate)}`
-                              : `Abono a capital · ${formatLongDayMonth(p.paidAt ?? p.dueDate)}`}
-                        </span>
-                        <span className={`text-[13px] font-semibold ${statusColor}`}>
-                          {statusLabel}
-                        </span>
-                      </div>
-                      <div aria-hidden="true" className="my-2 flex h-2 gap-[2px]">
-                        <span
-                          className="rounded-[4px] bg-[var(--petv)]"
-                          style={{ width: `${principalPct}%` }}
-                        />
-                        {interestPart > 0 && (
-                          <span className="flex-1 rounded-[4px] bg-[var(--terrv)]" />
-                        )}
-                      </div>
-                      <p className="text-[13px] tabular-nums text-[var(--mut)]">
-                        {formatLoanAmount(principalPart)} a capital
-                        {interestPart > 0 ? `, ${formatLoanAmount(interestPart)} de interés` : ''}
-                        {isNext && p.totalCents > principalPart + interestPart
-                          ? ` · Total ${formatMoney(p.totalCents)}`
-                          : ''}
-                      </p>
-                    </div>
-                  )
-                })}
-              </div>
-
-              {pending[0] && (
-                <button
-                  type="button"
-                  onClick={() => open('pay', pending[0])}
-                  className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
-                >
-                  Registrar el pago de {formatLongMonthOnly(pending[0].dueDate)}
-                </button>
+          {/* Interactive Prepayment Simulator & Recent Payments */}
+          {((pending.length > 0 && loan.remainingCents > 0) ||
+            recentPaymentsForCard.length > 0) && (
+            <div
+              className={`grid gap-5 ${
+                pending.length > 0 && loan.remainingCents > 0 && recentPaymentsForCard.length > 0
+                  ? 'lg:grid-cols-12 lg:items-start'
+                  : ''
+              }`}
+            >
+              {pending.length > 0 && loan.remainingCents > 0 && (
+                <div className={recentPaymentsForCard.length > 0 ? 'lg:col-span-7' : ''}>
+                  <LoanCalculator
+                    key={`${loan.id}-${loan.remainingCents}-${pending.length}`}
+                    loan={loan}
+                    pending={pending}
+                    onApplyExtra={(amountCents, simulatedDate) =>
+                      open('extra', undefined, amountCents, simulatedDate)
+                    }
+                  />
+                </div>
               )}
-            </section>
+
+              {recentPaymentsForCard.length > 0 && (
+                <section
+                  className={`space-y-2.5 ${
+                    pending.length > 0 && loan.remainingCents > 0 ? 'lg:col-span-5' : ''
+                  }`}
+                >
+                  <h2 className="text-[16px] font-semibold tracking-[-0.01em] text-[var(--fg)]">
+                    Tus pagos
+                  </h2>
+                  <div className="divide-y divide-[var(--line)]/40 rounded-[20px] bg-[var(--surf)] px-[18px] py-1.5">
+                    {recentPaymentsForCard.map((p) => {
+                      const principalPart = p.paidPrincipalCents ?? p.principalCents
+                      const interestPart = p.paidInterestCents ?? p.interestCents
+                      const denom = Math.max(1, principalPart + interestPart)
+                      const principalPct = Math.min(100, Math.max(0, (principalPart / denom) * 100))
+                      const isNext = p.status === 'pending'
+                      const statusLabel =
+                        p.status === 'pending'
+                          ? 'Siguiente'
+                          : p.status === 'paid'
+                            ? 'Pagado'
+                            : 'Ajuste'
+                      const statusColor =
+                        p.status === 'paid'
+                          ? 'text-[var(--pos)]'
+                          : p.status === 'adjustment'
+                            ? 'text-[var(--warn)]'
+                            : 'text-[var(--mut)]'
+
+                      return (
+                        <div key={p.id} className="py-3">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span className="font-medium text-[var(--fg)]">
+                              {p.sequence > 0
+                                ? formatLongDayMonth(p.paidAt ?? p.dueDate)
+                                : p.status === 'adjustment'
+                                  ? `Conciliación · ${formatLongDayMonth(p.paidAt ?? p.dueDate)}`
+                                  : `Abono a capital · ${formatLongDayMonth(p.paidAt ?? p.dueDate)}`}
+                            </span>
+                            <span className={`text-[13px] font-semibold ${statusColor}`}>
+                              {statusLabel}
+                            </span>
+                          </div>
+                          <div aria-hidden="true" className="my-2 flex h-2 gap-[2px]">
+                            <span
+                              className="rounded-[4px] bg-[var(--petv)]"
+                              style={{ width: `${principalPct}%` }}
+                            />
+                            {interestPart > 0 && (
+                              <span className="flex-1 rounded-[4px] bg-[var(--terrv)]" />
+                            )}
+                          </div>
+                          <p className="text-[13px] tabular-nums text-[var(--mut)]">
+                            {formatLoanAmount(principalPart)} a capital
+                            {interestPart > 0
+                              ? `, ${formatLoanAmount(interestPart)} de interés`
+                              : ''}
+                            {isNext && p.totalCents > principalPart + interestPart
+                              ? ` · Total ${formatMoney(p.totalCents)}`
+                              : ''}
+                          </p>
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {pending[0] && (
+                    <button
+                      type="button"
+                      onClick={() => open('pay', pending[0])}
+                      className="flex h-12 w-full items-center justify-center rounded-full bg-[var(--ctrl)] text-[14px] font-semibold text-[var(--fg)] transition-transform active:scale-[0.98] motion-reduce:transition-none"
+                    >
+                      Registrar el pago de {formatLongMonthOnly(pending[0].dueDate)}
+                    </button>
+                  )}
+                </section>
+              )}
+            </div>
           )}
 
           {/* Preserved Summary & Management Controls */}
@@ -1046,31 +1068,43 @@ function LoanCalculator({
         </span>
       </div>
 
-      <svg
-        role="img"
-        aria-label="Curva de saldo con y sin abono"
-        viewBox="0 0 314 150"
-        className="mt-3 block w-full"
-      >
-        <path d={areaPath} fill="var(--petv)" fillOpacity={0.22} />
-        <path
-          d={basePath}
-          fill="none"
-          stroke="var(--mut)"
-          strokeWidth={2}
-          strokeDasharray="3 5"
-          strokeLinecap="round"
+      <div className="relative mt-3 h-[156px] w-full sm:h-[180px]">
+        <svg
+          role="img"
+          aria-label="Curva de saldo con y sin abono"
+          viewBox="0 0 314 150"
+          preserveAspectRatio="none"
+          className="block h-full w-full"
+        >
+          <path d={areaPath} fill="var(--petv)" fillOpacity={0.22} />
+          <path
+            d={basePath}
+            fill="none"
+            stroke="var(--mut)"
+            strokeWidth={2}
+            strokeDasharray="3 5"
+            strokeLinecap="round"
+            vectorEffect="non-scaling-stroke"
+          />
+          <path
+            d={fastPath}
+            fill="none"
+            stroke="var(--peti)"
+            strokeWidth={2.5}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--peti)]"
+          style={{
+            left: `${(fastEndX / 314) * 100}%`,
+            top: `${(146 / 150) * 100}%`,
+          }}
         />
-        <path
-          d={fastPath}
-          fill="none"
-          stroke="var(--peti)"
-          strokeWidth={3}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle cx={fastEndX} cy={146} r={4} fill="var(--peti)" />
-      </svg>
+      </div>
 
       <div className="mt-1 flex justify-between text-xs text-[var(--mut)]">
         <span>Hoy</span>

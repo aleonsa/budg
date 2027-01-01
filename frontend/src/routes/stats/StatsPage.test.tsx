@@ -767,9 +767,12 @@ describe('StatsPage', () => {
 
     // Scrub Saldo que viene to day 5 (2026-07-25 -> Internet Fibra)
     const scrubber = screen.getByRole('slider', { name: 'Día proyectado' })
+    const dot = screen.getByTestId('scrubber-dot')
+    const initialLeft = dot.style.left
     fireEvent.change(scrubber, { target: { value: '5' } })
     expect(screen.getByText('25 jul')).toBeInTheDocument()
     expect(screen.getAllByText('Internet Fibra').length).toBeGreaterThanOrEqual(2)
+    expect(dot.style.left).not.toBe(initialLeft)
   })
 
   it('compares month hero against the exact previous calendar month without bleeding into two months back (B4-1)', () => {

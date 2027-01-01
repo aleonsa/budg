@@ -466,7 +466,7 @@ export default function GoalsPage() {
 
   if (goalsQuery.isError || accountsQuery.isError || overviewQuery.isError) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <GoalsTopBar />
         <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
           <p role="alert" className="text-sm font-medium text-[var(--neg)]">
@@ -492,7 +492,7 @@ export default function GoalsPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <GoalsTopBar onCreate={() => openGoalPanel()} />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
@@ -616,7 +616,7 @@ export default function GoalsPage() {
 
   if (goals.length === 0) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-4xl space-y-4 pb-6">
         <GoalsTopBar onCreate={() => openGoalPanel()} />
         <EmptyState
           className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
@@ -738,7 +738,7 @@ export default function GoalsPage() {
     ''
 
   return (
-    <div className="space-y-3 pb-6">
+    <div className="mx-auto max-w-4xl space-y-3.5 pb-6">
       <GoalsTopBar />
 
       {/* Top Unallocated Savings Card */}
@@ -833,7 +833,12 @@ export default function GoalsPage() {
       </section>
 
       {/* Active Goal Tonal Cards */}
-      <section aria-label="Metas activas" className="space-y-2.5">
+      <section
+        aria-label="Metas activas"
+        className={
+          activeGoals.length > 1 ? 'grid gap-3 lg:grid-cols-2 lg:items-start' : 'space-y-2.5'
+        }
+      >
         {activeGoals.length === 0 ? (
           <div className="rounded-[20px] bg-[var(--surf)] p-4">
             <p className="text-sm font-semibold text-[var(--fg)]">Sin metas pendientes</p>
@@ -1079,7 +1084,7 @@ export default function GoalsPage() {
       </section>
 
       {/* Bottom Primary Actions */}
-      <div className="grid grid-cols-2 gap-2 pt-1">
+      <div className="mx-auto grid max-w-lg grid-cols-2 gap-2 pt-1">
         <button
           type="button"
           onClick={() => openQuickAction('transfer')}

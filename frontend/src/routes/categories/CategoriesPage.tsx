@@ -616,7 +616,7 @@ export default function CategoriesPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
@@ -631,7 +631,7 @@ export default function CategoriesPage() {
 
   if (catQ.isError || txQ.isError || budQ.isError) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <CategoriesTopBar />
         <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
           <p role="alert" className="text-sm font-medium text-[var(--neg)]">
@@ -655,7 +655,7 @@ export default function CategoriesPage() {
 
   if (categories.length === 0) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
         <EmptyState
           className="rounded-[20px] border-[var(--line)] bg-[var(--surf)] px-6 py-10"
@@ -904,7 +904,7 @@ export default function CategoriesPage() {
   }
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="mx-auto max-w-3xl space-y-4 pb-6">
       <CategoriesTopBar onCreateCategory={openCreateCategoryPanel} />
 
       {/* Live Rule Tester ("Prueba una compra") */}

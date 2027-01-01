@@ -763,7 +763,7 @@ export default function RecurringTransactionsPage() {
 
   if (isLoading) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <SubscriptionsTopBar onCreate={openCreatePanel} />
         <div role="status" aria-live="polite" className="space-y-2.5">
           <p className="text-xs text-[var(--mut)]">Cargando…</p>
@@ -777,7 +777,7 @@ export default function RecurringTransactionsPage() {
 
   if (isError) {
     return (
-      <div className="space-y-4 pb-6">
+      <div className="mx-auto max-w-3xl space-y-4 pb-6">
         <SubscriptionsTopBar onCreate={openCreatePanel} />
         <div className="space-y-3 rounded-[20px] bg-[var(--surf)] px-5 py-8 text-center">
           <p role="alert" className="text-sm font-medium text-[var(--neg)]">
@@ -808,7 +808,7 @@ export default function RecurringTransactionsPage() {
   const timelinePins = computeTimelinePins(recurringItems, categoryMap, currentDate)
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="mx-auto max-w-3xl space-y-4 pb-6">
       <SubscriptionsTopBar onCreate={openCreatePanel} />
 
       {recurringItems.length === 0 ? (
